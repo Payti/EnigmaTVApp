@@ -1,5 +1,6 @@
 import base64
 import datetime
+import hashlib
 import html
 import io
 import json
@@ -261,20 +262,42 @@ _CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x85\x88\x89\x8b-\
 _HTML_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 
 
+UPDATE_API_HOST = "api.github.com"
+UPDATE_DOWNLOAD_HOSTS = ("github.com", "githubusercontent.com")
+
+
 def _urlopen_https(req, timeout=10):
-    """Bezpieczne HTTPS na Androidzie (fallback przy braku certyfikatów CA w p4a)."""
+    """HTTPS z pełną weryfikacją certyfikatu (CA z certifi, bo p4a nie dostarcza systemowych)."""
     try:
         import certifi
         ctx = ssl.create_default_context(cafile=certifi.where())
     except Exception:
         ctx = ssl.create_default_context()
+    return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+
+
+def _is_trusted_https_url(url, allowed_hosts):
+    """True tylko dla https:// i hosta równego (lub będącego subdomeną) jednemu z allowed_hosts."""
     try:
-        return urllib.request.urlopen(req, timeout=timeout, context=ctx)
-    except (ssl.SSLError, urllib.error.URLError) as err:
-        reason = getattr(err, "reason", err)
-        if isinstance(err, ssl.SSLError) or isinstance(reason, ssl.SSLError) or "certificate" in str(err).lower():
-            return urllib.request.urlopen(req, timeout=timeout, context=ssl._create_unverified_context())
-        raise
+        parsed = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host:
+        return False
+    return any(host == h or host.endswith("." + h) for h in allowed_hosts)
+
+
+def version_key(ver):
+    """Klucz porównania wersji zgodny z numeracją projektu (1.7 < 1.71 < 1.8 < 2.0).
+
+    Drugi człon jest traktowany jak część dziesiętna (8 == 80 > 71), kolejne jako liczby całkowite.
+    """
+    parts = re.findall(r"\d+", str(ver or ""))
+    if not parts:
+        return (0, "")
+    minor = parts[1].rstrip("0") if len(parts) > 1 else ""
+    return (int(parts[0]), minor) + tuple(int(x) for x in parts[2:])
 
 
 def clean_epg_text(val, single_line=False):
@@ -5950,25 +5973,29 @@ class EnigmaTVApp(App):
             Clock.schedule_once(lambda dt: self._finish_update_error("Brak tagu wersji w odpowiedzi GitHuba."))
             return
 
-        def _ver_tuple(v):
-            return tuple(int(x) for x in re.findall(r"\d+", v))
-
-        if _ver_tuple(tag) <= _ver_tuple(APP_VERSION):
+        if version_key(tag) <= version_key(APP_VERSION):
             info_msg = f"Masz już najnowszą wersję (v{APP_VERSION})."
             Clock.schedule_once(lambda dt, m=info_msg: self._finish_update_info(m))
             return
 
         apk_url = None
+        apk_sha256 = ""
         for asset in data.get("assets", []):
             if (asset.get("name") or "").endswith(".apk"):
                 apk_url = asset.get("browser_download_url")
+                digest = str(asset.get("digest") or "")
+                if digest.lower().startswith("sha256:"):
+                    apk_sha256 = digest.split(":", 1)[1].strip().lower()
                 break
 
         if not apk_url:
             Clock.schedule_once(lambda dt: self._finish_update_error("Wydanie nie zawiera pliku APK."))
             return
+        if not _is_trusted_https_url(apk_url, UPDATE_DOWNLOAD_HOSTS):
+            Clock.schedule_once(lambda dt: self._finish_update_error("Nieprawidłowy adres pliku APK w wydaniu."))
+            return
 
-        Clock.schedule_once(lambda dt, t=tag, u=apk_url: self._show_update_confirm(t, u))
+        Clock.schedule_once(lambda dt, t=tag, u=apk_url, h=apk_sha256: self._show_update_confirm(t, u, h))
 
     def _finish_update_error(self, msg):
         self._updating = False
@@ -5992,14 +6019,14 @@ class EnigmaTVApp(App):
         self.main_screen.subinfo_lbl.text = msg
         Clock.schedule_once(self.main_screen._restore_subinfo_color, duration + 0.05)
 
-    def _show_update_confirm(self, new_version, apk_url):
+    def _show_update_confirm(self, new_version, apk_url, apk_sha256=""):
         self._updating = False
         if self.main_screen.active_modal:
             try:
                 self.main_screen.active_modal.dismiss()
             except Exception:
                 pass
-        modal = UpdateConfirmModal(new_version, lambda: self._download_and_install_apk(apk_url))
+        modal = UpdateConfirmModal(new_version, lambda: self._download_and_install_apk(apk_url, apk_sha256))
         modal.bind(on_dismiss=lambda *a: setattr(self.main_screen, "active_modal", None))
         self.main_screen.active_modal = modal
         modal.open()
@@ -6015,19 +6042,24 @@ class EnigmaTVApp(App):
                 pass
         return os.path.join(self.user_data_dir, "update.apk")
 
-    def _download_and_install_apk(self, url):
+    def _download_and_install_apk(self, url, expected_sha256=""):
         if getattr(self, "_updating", False):
             return
         self._updating = True
         dest = self._get_update_apk_path()
         self._show_update_info("Pobieranie aktualizacji APK...", duration=120.0)
-        threading.Thread(target=self._download_apk_worker, args=(url, dest), daemon=True).start()
+        threading.Thread(target=self._download_apk_worker, args=(url, dest, expected_sha256), daemon=True).start()
 
-    def _download_apk_worker(self, url, dest):
+    def _download_apk_worker(self, url, dest, expected_sha256=""):
         try:
+            if not _is_trusted_https_url(url, UPDATE_DOWNLOAD_HOSTS):
+                raise ValueError("Niezaufany adres pobierania")
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             req = urllib.request.Request(url, headers={"User-Agent": "EnigmaTV-Python"})
+            sha = hashlib.sha256()
             with _urlopen_https(req, timeout=90) as r, open(dest, "wb") as f:
+                if not _is_trusted_https_url(r.geturl(), UPDATE_DOWNLOAD_HOSTS):
+                    raise ValueError("Przekierowanie na niezaufany adres")
                 total = int(r.headers.get("Content-Length") or 0)
                 downloaded = 0
                 last_pct = -1
@@ -6036,6 +6068,7 @@ class EnigmaTVApp(App):
                     if not chunk:
                         break
                     f.write(chunk)
+                    sha.update(chunk)
                     downloaded += len(chunk)
                     if total > 0:
                         pct = int(downloaded * 100 / total)
@@ -6050,7 +6083,13 @@ class EnigmaTVApp(App):
             print(f"[UPDATE] Pobrano {dest} ({size_mb:.2f} MB), magic={magic!r}", flush=True)
             if magic != b"PK\x03\x04":
                 raise ValueError("Pobrany plik nie jest poprawnym archiwum APK")
+            if expected_sha256 and sha.hexdigest() != expected_sha256:
+                raise ValueError("Suma kontrolna SHA-256 pliku APK nie zgadza się z wydaniem")
         except Exception as e:
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
             err_msg = f"Błąd pobierania: {e}"
             Clock.schedule_once(lambda dt, m=err_msg: self._finish_update_error(m))
             return
