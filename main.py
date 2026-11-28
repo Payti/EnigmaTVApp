@@ -382,7 +382,7 @@ def get_e2i_proxy_port(cfg):
     val = str("" if raw is None else raw).strip()
     if not val or val == "0":
         return ""
-    if val.isdigit() and 1 <= int(val) <= 65535:
+    if val.isascii() and val.isdigit() and 1 <= int(val) <= 65535:
         return val
     return ""
 
@@ -564,7 +564,7 @@ def format_e2i_source_tag(sref):
 
 def is_valid_ipv4(ip_str):
     parts = (ip_str or "").strip().split(".")
-    return len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+    return len(parts) == 4 and all(p.isascii() and p.isdigit() and 0 <= int(p) <= 255 for p in parts)
 
 
 def probe_e2i_proxy_status(cfg, timeout=2.5, ip_override=None):
@@ -662,14 +662,14 @@ def extract_custom_android_keycodes(keymap):
     for kid in (keymap or {}).values():
         if isinstance(kid, str) and kid.startswith("ANDROID_"):
             num = kid[8:]
-            if num.isdigit():
+            if num.isascii() and num.isdigit():
                 codes.append(num)
     return ",".join(sorted(set(codes)))
 
 
 def is_valid_port(port_str):
     p = (port_str or "").strip()
-    return p.isdigit() and 1 <= int(p) <= 65535
+    return p.isascii() and p.isdigit() and 1 <= int(p) <= 65535
 
 
 def get_decoder_profile(cfg, use_backup=False):
@@ -3170,10 +3170,10 @@ class SettingsScreen(Screen):
         else:
             out_ch = " " if ch == "SPC" else ch
             if self.active_edit_idx in self.IP_FIELDS:
-                if (out_ch.isdigit() or out_ch == ".") and len(cur) < 15:
+                if out_ch in "0123456789." and len(cur) < 15:
                     fld.text = cur + out_ch
             elif self.active_edit_idx in self.PORT_FIELDS:
-                if out_ch.isdigit() and len(cur) < 5:
+                if out_ch in "0123456789" and len(cur) < 5:
                     fld.text = cur + out_ch
             else:
                 if len(cur) < 96:
@@ -3597,6 +3597,7 @@ class EPGScreen(Screen):
         self.mode, self.single_events, self.multi_rows = "single", [], []
         self.sel_idx, self.row_widgets = 0, []
         self._req_id = self._sim_req_id = 0
+        self._sim_ev = None
         self._pending_fetch_mode = None
         self._lbtn_focus = False
         self._lbtn_idx = 0
@@ -3781,6 +3782,9 @@ class EPGScreen(Screen):
     def on_leave(self):
         self._stop_loading_state()
         self._exit_lbtn_focus()
+        if self._sim_ev is not None:
+            self._sim_ev.cancel()
+            self._sim_ev = None
         if self._left_timer:
             self._left_timer.cancel()
             self._left_timer = None
@@ -4170,7 +4174,12 @@ class EPGScreen(Screen):
         ev = self.single_events[self.sel_idx]
         self._update_event_headers(self.channel_item.get("name", "") if self.channel_item else "", ev)
         self._set_info_markup(ev, None)
-        self._fetch_similar_events(ev)
+        # Krótkie opóźnienie: przy przewijaniu ▲/▼ zapytanie idzie tylko dla audycji, na której się zatrzymano
+        if self._sim_ev is not None:
+            self._sim_ev.cancel()
+            self._sim_ev = None
+        self._sim_req_id += 1
+        self._sim_ev = Clock.schedule_once(lambda dt, e=ev: self._fetch_similar_events(e), 0.35)
 
     def _set_info_markup(self, ev, similar_lines):
         title = escape_markup(clean_epg_text(ev.get("title") or "", single_line=True))
@@ -4242,7 +4251,10 @@ class EPGScreen(Screen):
             return
         cfg = dict(App.get_running_app().config_data)
         profiles = self._get_epg_profiles(cfg)
-        self.toast_lbl.text = "Wysyłam timer do dekodera..."
+        if profiles and profiles[0]["is_backup"]:
+            self.toast_lbl.text = f"Wysyłam timer do dekodera zapasowego ({profiles[0]['ip']})..."
+        else:
+            self.toast_lbl.text = "Wysyłam timer do dekodera..."
 
         def worker():
             msg = "Błąd dodawania timera"
@@ -4811,6 +4823,7 @@ class EnigmaChannelSelectionScreen(Screen):
         self._webif_active_ip = ip or prof["ip"]
         self._webif_active_is_backup = bool(used_backup)
         if used_backup:
+            self._primary_down_until = time.monotonic() + self.PRIMARY_RETRY_SEC
             self.picon_manager.configure(
                 prof["ip"], prof["web_port"], cfg.get("picon_dir", DEFAULT_PICON_DIR),
                 username=prof["username"], password=prof["password"],
@@ -5544,7 +5557,7 @@ class EnigmaChannelSelectionScreen(Screen):
             err = ""
             try:
                 url = f"http://{ip}:{port}/resolve?ref={urllib.parse.quote(sref, safe='')}"
-                req = make_webif_request(url, cfg=cfg)
+                req = urllib.request.Request(url, headers={"User-Agent": "EnigmaTV-Python"})
                 with urllib.request.urlopen(req, timeout=18) as resp:
                     payload = json.loads(resp.read().decode("utf-8", "replace"))
                 if not payload.get("ok"):
@@ -5836,6 +5849,9 @@ class EnigmaChannelSelectionScreen(Screen):
 
     def _refresh_epg_tick(self, dt):
         """Okresowo odświeża EPG bieżącego bukietu, żeby lista i infobar nie pokazywały zakończonych audycji."""
+        app = App.get_running_app()
+        if app and app.root and app.root.current == "settings":
+            return
         if not self.bouquets or not (0 <= self.bouquet_idx < len(self.bouquets)):
             return
         now_ts = time.time()
@@ -6438,6 +6454,7 @@ class EnigmaTVApp(App):
         """Aplikacja schodzi w tło (np. HOME): zwolnij strumień, żeby nie grał dalej i nie blokował tunera."""
         self._resume_playback = False
         try:
+            self.set_android_key_capture(False)
             if self.video_backend.is_playing:
                 if is_e2iplayer_sref(getattr(self.video_backend, "current_sref", "")):
                     active_ip = getattr(self.main_screen, "_active_stream_ip", "") or self.config_data.get("ip", "")
@@ -6532,8 +6549,12 @@ class EnigmaTVApp(App):
         elif kc == 67:
             nkey = 8
         elif 7 <= kc <= 16:
-            nkey = 48 + (kc - 7)
-            codepoint = str(kc - 7)
+            if self.root.current == "epg":
+                # Na ekranie EPG kody "1"-"4" oznaczają kolorowe przyciski; cyfry pilota nie mogą ich udawać
+                nkey = -int(kc)
+            else:
+                nkey = 48 + (kc - 7)
+                codepoint = str(kc - 7)
         elif key_id:
             nkey = -int(kc)
 
@@ -6613,8 +6634,11 @@ class EnigmaTVApp(App):
 
     def _write_config_file(self):
         os.makedirs(self.user_data_dir, exist_ok=True)
-        with open(self.config_path, "w", encoding="utf-8") as f:
+        # Zapis przez plik tymczasowy: przerwanie w trakcie nie zostawia uciętej konfiguracji
+        tmp_path = self.config_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(self.config_data, f)
+        os.replace(tmp_path, self.config_path)
 
     def update_config_fields(self, **kwargs):
         self.config_data.update(kwargs)
