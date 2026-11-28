@@ -541,7 +541,12 @@ def format_e2i_source_tag(sref):
 
 def is_valid_ipv4(ip_str):
     parts = (ip_str or "").strip().split(".")
-    return len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+    return len(parts) == 4 and all(p.isascii() and p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+
+
+def is_valid_port(port_str):
+    p = (port_str or "").strip()
+    return p.isascii() and p.isdigit() and 1 <= int(p) <= 65535
 
 
 def probe_e2i_proxy_status(cfg, timeout=2.5, ip_override=None):
@@ -3012,10 +3017,10 @@ class SettingsScreen(Screen):
         else:
             out_ch = " " if ch == "SPC" else ch
             if self.active_edit_idx in self.IP_FIELDS:
-                if (out_ch.isdigit() or out_ch == ".") and len(cur) < 15:
+                if out_ch in "0123456789." and len(cur) < 15:
                     fld.text = cur + out_ch
             elif self.active_edit_idx in self.PORT_FIELDS:
-                if out_ch.isdigit() and len(cur) < 5:
+                if out_ch in "0123456789" and len(cur) < 5:
                     fld.text = cur + out_ch
             else:
                 if len(cur) < 96:
@@ -3228,12 +3233,18 @@ class SettingsScreen(Screen):
             self.status_lbl.color = C_ERROR
             self.status_lbl.text = "Port E2iStreamProxy musi wynosić 1-65535 (lub 0 aby wyłączyć)"
             return
+        web_port = self.web_field.text.strip() or "80"
+        stream_port = self.stream_field.text.strip() or "8001"
+        if not is_valid_port(web_port) or not is_valid_port(stream_port):
+            self.status_lbl.color = C_ERROR
+            self.status_lbl.text = "Port WWW i port streamu muszą być liczbami z zakresu 1-65535"
+            return
         app = App.get_running_app()
         app.save_config(
             ip=ip,
             backup_ip=backup_ip,
-            web_port=self.web_field.text.strip() or "80",
-            stream_port=self.stream_field.text.strip() or "8001",
+            web_port=web_port,
+            stream_port=stream_port,
             picon_dir=self.picon_field.text.strip() or DEFAULT_PICON_DIR,
             pig_mode=self.pig_mode_key,
             remote_mode=self.remote_mode_key,
@@ -3807,6 +3818,8 @@ class EPGScreen(Screen):
                 except urllib.error.HTTPError as e:
                     if e.code == 401:
                         err_msg = "Błąd 401: sprawdź login i hasło OpenWebif w Ustawieniach."
+                    elif not err_msg:
+                        err_msg = f"Błąd HTTP {e.code} podczas pobierania Multi EPG."
                 except Exception as e:
                     if not err_msg:
                         err_msg = f"Błąd Multi EPG: {e}"
@@ -3937,7 +3950,11 @@ class EPGScreen(Screen):
         ev = self.single_events[self.sel_idx]
         self._update_event_headers(self.channel_item.get("name", "") if self.channel_item else "", ev)
         self._set_info_markup(ev, None)
-        self._fetch_similar_events(ev)
+        # Krótkie opóźnienie: przy przewijaniu ▲/▼ zapytanie idzie tylko dla audycji, na której się zatrzymano
+        if getattr(self, "_sim_ev", None) is not None:
+            self._sim_ev.cancel()
+        self._sim_req_id += 1
+        self._sim_ev = Clock.schedule_once(lambda dt, e=ev: self._fetch_similar_events(e), 0.35)
 
     def _set_info_markup(self, ev, similar_lines):
         title = escape_markup(clean_epg_text(ev.get("title") or "", single_line=True))
@@ -6169,8 +6186,12 @@ class EnigmaTVApp(App):
         elif kc == 67:
             nkey = 8
         elif 7 <= kc <= 16:
-            nkey = 48 + (kc - 7)
-            codepoint = str(kc - 7)
+            if self.root.current == "epg":
+                # Na ekranie EPG kody "1"-"4" oznaczają kolorowe przyciski; cyfry pilota nie mogą ich udawać
+                nkey = -int(kc)
+            else:
+                nkey = 48 + (kc - 7)
+                codepoint = str(kc - 7)
         elif key_id:
             nkey = -int(kc)
 
@@ -6250,8 +6271,11 @@ class EnigmaTVApp(App):
 
     def _write_config_file(self):
         os.makedirs(self.user_data_dir, exist_ok=True)
-        with open(self.config_path, "w", encoding="utf-8") as f:
+        # Zapis przez plik tymczasowy: przerwanie w trakcie nie zostawia uciętej konfiguracji
+        tmp_path = self.config_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(self.config_data, f)
+        os.replace(tmp_path, self.config_path)
 
     def update_config_fields(self, **kwargs):
         self.config_data.update(kwargs)
