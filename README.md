@@ -45,18 +45,37 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v1.8
+## Co nowego w v1.81
 
+* **Bezpieczniejsze aktualizacje OTA i poprawione porównywanie wersji:**
+  * Wymuszona pełna weryfikacja certyfikatów TLS (`certifi`), walidacja zaufanego źródła pliku APK (`github.com` / `*.githubusercontent.com` również po przekierowaniach) oraz sprawdzanie sumy kontrolnej **SHA-256** udostępnianej w wydaniu GitHub.
+  * Zawężony zakres `FileProvider` wyłącznie do podkatalogu `files/updates/` oraz poprawiony algorytm porównywania numerów wersji (`1.7 < 1.71 < 1.8 < 1.81 < 2.0`).
+* **Ciągły failover w trakcie oglądania i pamięć niedostępnego tunera:**
+  * Monitor strumienia działa także po przejściu na `LIVE` — nagłe zerwanie sygnału automatycznie przełącza odtwarzanie na dekoder zapasowy.
+  * Po awarii lub pobraniu listy z dekodera zapasowego kolejne kanały przez `60 s` startują od razu z zapasowego (bez czekania na timeout przy każdym przełączeniu), a failover respektuje aktualny ekran i nie wyrywa użytkownika z przewodnika EPG.
+* **Cykliczne odświeżanie EPG:**
+  * Lista kanałów i Infobar automatycznie odświeżają dane `now/next` bieżącego bukietu co `60 s` (z czyszczeniem zakończonych audycji z cache), dzięki czemu nie wyświetlają nieaktualnych programów przy dłuższym oglądaniu.
+* **Zwalnianie strumienia w tle i blokada wygaszacza ekranu:**
+  * Podczas odtwarzania wideo ekran pozostaje aktywny (`setKeepScreenOn`), a po zejściu aplikacji do menu głównego Android TV (`HOME`) odtwarzanie i sesja są zwalniane i wznawiane po powrocie.
+* **Utwardzenie zabezpieczeń i stabilności:**
+  * Maskowanie danych `user:hasło@` przed zapisem w `logcat`, wyłączenie `android:allowBackup`, filtrowanie nazw plików pikon, atomowy zapis konfiguracji (`enigma_config.json.tmp` → `os.replace()`), ścisła walidacja cyfr ASCII w polach IP/portów.
+* **Usprawnienia pilota w trybie `Własne` i przewodnika EPG:**
+  * Konfigurator własnych klawiszy nie pozwala zapisać mapy bez dostępu do Ustawień/Bukietów, a klawisz `MENU` działa awaryjnie jako powrót do konfiguracji.
+  * W widoku *Info EPG* dodano opóźnienie (`0,35 s`) wyszukiwania podobnych audycji przy przewijaniu, zablokowano wywoływanie kolorowych funkcji EPG fizycznymi cyframi `1`–`4` pilota oraz dodano komunikat przy wysyłaniu timera na dekoder zapasowy.
+* **Poprawki budowania (CI / hook):**
+  * Twarde przerwanie buildu w `p4a_hook.py`, gdyby patch pilota w `PythonActivity.java` nie został zaaplikowany, oraz bezpieczne nazewnictwo artefaktów CI dla gałęzi z ukośnikiem `/`.
+
+<details>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v1.8)</strong></summary>
+
+### v1.8
 * **Niezależne dane logowania i porty dla dekodera podstawowego oraz zapasowego:**
   * Ekran *Konfiguracja dekodera Enigma2* został podzielony na czytelne sekcje: **DEKODER PODSTAWOWY**, **DEKODER ZAPASOWY (OPCJONALNIE)** oraz **OPCJE WSPÓLNE I STEROWANIE**.
-  * Dla dekodera podstawowego i zapasowego można teraz ustawić niezależnie: **Użytkownik OpenWebif**, **Hasło OpenWebif**, osobny przełącznik **Autoryzacja strumienia**, **Port OpenWebif** (domyślnie `80`) oraz **Port strumienia** (domyślnie `8001`).
+  * Dla dekodera podstawowego i zapasowego można ustawić niezależnie: **Użytkownik OpenWebif**, **Hasło OpenWebif**, osobny przełącznik **Autoryzacja strumienia**, **Port OpenWebif** (domyślnie `80`) oraz **Port strumienia** (domyślnie `8001`).
   * Ładowanie bukietów, pobieranie pikon, strumieniowanie DVB (PIP i pełny ekran) oraz EPG automatycznie korzystają z właściwego profilu (portów i danych logowania) aktywnego tunera.
 * **Pełna obsługa dekodera zapasowego w przewodniku EPG:**
   * **Pojedynczy EPG**, **Multi EPG**, wyszukiwanie **podobnych audycji** oraz **zdalne dodawanie timerów nagrywania** automatycznie przełączają się na dekoder zapasowy (z jego własnym portem i uwierzytelnianiem HTTP Basic Auth) w przypadku błędu lub braku odpowiedzi dekodera podstawowego.
   * Gdy lista kanałów lub strumień działa już z dekodera zapasowego, przewodnik EPG odpytuje go w pierwszej kolejności bez czekania na timeout i wyświetla czytelną informację o aktywnym źródle na górnym pasku.
-
-<details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v1.71)</strong></summary>
 
 ### v1.71
 * **Trzy tryby sterowania pilotem (`Tryb sterowania pilotem` w Ustawieniach):**
@@ -105,7 +124,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 ## Najważniejsze funkcje
 
 - **Trzy tryby sterowania pilotem** — *Android (domyślny)*, *Enigma2 (jak w dekoderze)* oraz *Własne (konfiguracja klawiszy)* z uczeniem przycisków pilota i zapisem ustawień.
-- **Dekoder zapasowy (Failover) z własną konfiguracją** — opcjonalny drugi tuner Enigma2 z niezależnymi portami (`OpenWebif`, `strumień`) i danymi logowania (`HTTP Basic Auth` + autoryzacja strumienia). Przy błędzie odtwarzania lub braku odpowiedzi dekodera podstawowego aplikacja automatycznie przełącza strumień (pełny ekran i PIP), ładowanie bukietów oraz pełny przewodnik EPG na dekoder zapasowy.
+- **Dekoder zapasowy (Failover) z własną konfiguracją** — opcjonalny drugi tuner Enigma2 z niezależnymi portami (`OpenWebif`, `strumień`) i danymi logowania (`HTTP Basic Auth` + autoryzacja strumienia). Przy błędzie startu, zerwaniu strumienia w trakcie oglądania lub braku odpowiedzi dekodera podstawowego aplikacja automatycznie przełącza strumień (pełny ekran i PIP), ładowanie bukietów oraz pełny przewodnik EPG na dekoder zapasowy.
 
 > [!IMPORTANT]
 > **Warunek działania dekodera zapasowego:** listy kanałów i bukiety na obu dekoderach (podstawowym i zapasowym) muszą być identyczne.
@@ -115,9 +134,9 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
   - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po ok. 1 s postoju na wybranym kanale.
 - **Infobar w stylu Enigma2 (pod `OK` na pełnym ekranie)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, FPS, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bitrate (Mbps) oraz zgubione klatki.
 - **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub i Teletext oraz możliwością ich wyłączenia.
-- **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne dodawanie timerów nagrywania na dekoderze (z obsługą failover na dekoder zapasowy).
-- **Aktualizacje OTA z GitHuba** — sprawdzanie, pobieranie i instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
-- **Dopasowanie do Android TV** — baner Leanback, automatyczne pobieranie i cache pikon z dekodera (domyślnie `/usr/share/enigma2/picon`), obsługa HTTP Basic Auth, kolorowe menu bukietów i zamykanie przez `2× Wstecz`.
+- **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, okresowe odświeżanie `now/next`, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne dodawanie timerów nagrywania na dekoderze (z obsługą failover na dekoder zapasowy).
+- **Bezpieczne aktualizacje OTA z GitHuba** — sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 oraz instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
+- **Dopasowanie do Android TV** — baner Leanback, blokada wygaszacza podczas oglądania, zwalnianie tunera w tle, automatyczne pobieranie i cache pikon z dekodera (domyślnie `/usr/share/enigma2/picon`), obsługa HTTP Basic Auth, kolorowe menu bukietów i zamykanie przez `2× Wstecz`.
 
 ---
 
@@ -186,6 +205,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 5. Naciśnij docelowy przycisk na pilocie Android TV (z wyłączeniem klawiszy systemowych takich jak Power, Home, Głośność czy Asystent).
    - Jeśli dany klawisz był już użyty przez inną funkcję w tej samej sekcji, aplikacja automatycznie go przeniesie i poinformuje o tym na górnym pasku.
    - Klawisz **Wstecz** podczas nasłuchiwania anuluje przypisywanie; klawisz **DEL / Backspace** na zaznaczonej funkcji czyści jej przypisanie.
+   - Do zapisania mapy wymagany jest co najmniej jeden klawisz otwierający *Konfigurację dekodera* lub *Bukiety i Ustawienia* (dodatkowo klawisz `MENU` działa awaryjnie, jeśli nie przypisano go do innej akcji).
 6. Po zakończeniu zjedź na dolny pasek okna, wybierz **ZAPISZ**, a następnie zatwierdź głównym przyciskiem **ZAPISZ** w ustawieniach dekodera. Wszystkie przypisane klawisze oraz odpowiadające im podpowiedzi na Infobarze i liście zostaną zapisane na stałe.
 
 ---
@@ -216,14 +236,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.8-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.81-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-1.8-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-1.81-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -236,7 +256,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.8-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.81-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
