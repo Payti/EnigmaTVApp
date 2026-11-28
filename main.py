@@ -38,7 +38,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "1.71"
+APP_VERSION = "1.8"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -644,6 +644,47 @@ def extract_custom_android_keycodes(keymap):
     return ",".join(sorted(set(codes)))
 
 
+def is_valid_port(port_str):
+    p = (port_str or "").strip()
+    return p.isdigit() and 1 <= int(p) <= 65535
+
+
+def get_decoder_profile(cfg, use_backup=False):
+    """Zwraca parametry połączenia (IP, porty, login/hasło, autoryzacja strumienia) dla dekodera podstawowego lub zapasowego."""
+    cfg = cfg or {}
+    if use_backup:
+        return {
+            "is_backup": True,
+            "ip": (cfg.get("backup_ip") or "").strip(),
+            "web_port": (str(cfg.get("backup_web_port", "") or "").strip()) or "80",
+            "stream_port": (str(cfg.get("backup_stream_port", "") or "").strip()) or "8001",
+            "username": (cfg.get("backup_username", "") or "").strip(),
+            "password": cfg.get("backup_password", "") or "",
+            "stream_auth": bool(cfg.get("backup_stream_auth", False)),
+        }
+    return {
+        "is_backup": False,
+        "ip": (cfg.get("ip") or "").strip(),
+        "web_port": (str(cfg.get("web_port", "") or "").strip()) or "80",
+        "stream_port": (str(cfg.get("stream_port", "") or "").strip()) or "8001",
+        "username": (cfg.get("username", "") or "").strip(),
+        "password": cfg.get("password", "") or "",
+        "stream_auth": bool(cfg.get("stream_auth", False)),
+    }
+
+
+def get_ordered_webif_profiles(cfg, prefer_backup=False):
+    """Zwraca uporządkowaną listę profili OpenWebif (podstawowy + opcjonalny zapasowy) do próby połączenia."""
+    primary = get_decoder_profile(cfg, use_backup=False)
+    backup = get_decoder_profile(cfg, use_backup=True)
+    has_backup = bool(backup["ip"] and backup["ip"] != primary["ip"])
+    if not has_backup:
+        return [primary] if primary["ip"] else []
+    if prefer_backup:
+        return [backup, primary] if primary["ip"] else [backup]
+    return [primary, backup] if primary["ip"] else [backup]
+
+
 def build_auth_headers(username="", password=""):
     headers = {"User-Agent": "EnigmaTV-Python"}
     u = (username or "").strip()
@@ -654,8 +695,11 @@ def build_auth_headers(username="", password=""):
     return headers
 
 
-def make_webif_request(url, cfg=None, username=None, password=None):
-    if username is None and password is None and cfg is not None:
+def make_webif_request(url, cfg=None, username=None, password=None, profile=None):
+    if profile is not None:
+        username = profile.get("username", "")
+        password = profile.get("password", "")
+    elif username is None and password is None and cfg is not None:
         username = cfg.get("username", "")
         password = cfg.get("password", "")
     return urllib.request.Request(url, headers=build_auth_headers(username or "", password or ""))
@@ -1966,7 +2010,8 @@ class TVSettingField(ButtonBehavior, BoxLayout):
 
         top = BoxLayout(size_hint_y=None, height=dp(13))
         self.title_lbl = make_label(title, 10.5, C_GRAY, bold=True)
-        self.hint_lbl = make_label(hint, 9.5, C_MUTED, halign="right", size_hint_x=None, width=dp(145))
+        hint_w = dp(145) if len(hint or "") > 16 else dp(96)
+        self.hint_lbl = make_label(hint, 9.5, C_MUTED, halign="right", size_hint_x=None, width=hint_w)
         top.add_widget(self.title_lbl)
         top.add_widget(self.hint_lbl)
         self.add_widget(top)
@@ -2030,8 +2075,8 @@ class TVSettingField(ButtonBehavior, BoxLayout):
 
 class TVCheckboxField(ButtonBehavior, BoxLayout):
     """Checkbox przyjazny pilotowi Android TV."""
-    def __init__(self, title, checked=False, hint="[OK / ◄ ►] przełącz", **kwargs):
-        super().__init__(orientation="horizontal", padding=(dp(10), dp(4)), spacing=dp(10), **kwargs)
+    def __init__(self, title, checked=False, hint="[OK/◄►]", **kwargs):
+        super().__init__(orientation="horizontal", padding=(dp(10), dp(4)), spacing=dp(8), **kwargs)
         self._checked = bool(checked)
         self._focused = False
         with self.canvas.before:
@@ -2041,11 +2086,11 @@ class TVCheckboxField(ButtonBehavior, BoxLayout):
             self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(7)), width=1.0)
         self.bind(pos=self._redraw, size=self._redraw)
 
-        self.box_lbl = make_label("[  ]", 15, C_MUTED, halign="center", bold=True,
-                                  size_hint_x=None, width=dp(34), shorten=False)
-        self.title_lbl = make_label(title, 13, C_WHITE, bold=True)
-        self.state_lbl = make_label("", 11.5, C_MUTED, halign="right", bold=True,
-                                    size_hint_x=None, width=dp(135), shorten=False)
+        self.box_lbl = make_label("[  ]", 14.5, C_MUTED, halign="center", bold=True,
+                                  size_hint_x=None, width=dp(32), shorten=False)
+        self.title_lbl = make_label(title, 12, C_WHITE, bold=True)
+        self.state_lbl = make_label("", 11, C_MUTED, halign="right", bold=True,
+                                    size_hint_x=None, width=dp(122), shorten=False)
         self._hint = hint
         self.add_widget(self.box_lbl)
         self.add_widget(self.title_lbl)
@@ -2559,7 +2604,7 @@ class BouquetModal(ModalView):
 # EKRANY APLIKACJI
 # =============================================================================
 class SettingsScreen(Screen):
-    """Konfiguracja v1.71: Dekoder podstawowy/zapasowy, OpenWebif, E2iStreamProxy, pikony, PIP i tryb pilota."""
+    """Konfiguracja v1.8: Osobne dane i porty dekodera podstawowego/zapasowego, E2iStreamProxy, pikony, PIP i tryb pilota."""
     KB_MODES = ["123", "abc", "ABC", "#@!"]
     KB_LAYOUTS = {
         "123": [
@@ -2589,33 +2634,55 @@ class SettingsScreen(Screen):
     }
     KB_ACTIONS = ["WYCZYŚĆ", "GOTOWE", "ZAPISZ"]
 
+    # Dekoder podstawowy
     IDX_IP = 0
-    IDX_BACKUP_IP = 1
-    IDX_USER = 2
-    IDX_PASS = 3
-    IDX_STREAM_AUTH = 4
-    IDX_WEB_PORT = 5
-    IDX_STREAM_PORT = 6
-    IDX_E2I_PORT = 7
-    IDX_PICON = 8
-    IDX_PIG_MODE = 9
-    IDX_REMOTE_MODE = 10
-    IDX_BTN_SAVE = 11
-    IDX_BTN_CANCEL = 12
-    IDX_BTN_EXIT = 13
+    IDX_USER = 1
+    IDX_PASS = 2
+    IDX_STREAM_AUTH = 3
+    IDX_WEB_PORT = 4
+    IDX_STREAM_PORT = 5
+    # Dekoder zapasowy (opcjonalny)
+    IDX_BACKUP_IP = 6
+    IDX_BACKUP_USER = 7
+    IDX_BACKUP_PASS = 8
+    IDX_BACKUP_STREAM_AUTH = 9
+    IDX_BACKUP_WEB_PORT = 10
+    IDX_BACKUP_STREAM_PORT = 11
+    # Opcje wspólne
+    IDX_E2I_PORT = 12
+    IDX_PICON = 13
+    IDX_PIG_MODE = 14
+    IDX_REMOTE_MODE = 15
+    # Przyciski dolne
+    IDX_BTN_SAVE = 16
+    IDX_BTN_CANCEL = 17
+    IDX_BTN_EXIT = 18
 
-    EDITABLE_FIELDS = (IDX_IP, IDX_BACKUP_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT, IDX_E2I_PORT, IDX_PICON)
-    NUMERIC_FIELDS = (IDX_IP, IDX_BACKUP_IP, IDX_WEB_PORT, IDX_STREAM_PORT, IDX_E2I_PORT)
+    EDITABLE_FIELDS = (
+        IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
+        IDX_BACKUP_IP, IDX_BACKUP_USER, IDX_BACKUP_PASS, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT,
+        IDX_E2I_PORT, IDX_PICON,
+    )
+    NUMERIC_FIELDS = (
+        IDX_IP, IDX_WEB_PORT, IDX_STREAM_PORT,
+        IDX_BACKUP_IP, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT,
+        IDX_E2I_PORT,
+    )
     IP_FIELDS = (IDX_IP, IDX_BACKUP_IP)
-    PORT_FIELDS = (IDX_WEB_PORT, IDX_STREAM_PORT, IDX_E2I_PORT)
+    PORT_FIELDS = (IDX_WEB_PORT, IDX_STREAM_PORT, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT, IDX_E2I_PORT)
+    CHECKBOX_FIELDS = (IDX_STREAM_AUTH, IDX_BACKUP_STREAM_AUTH)
 
     FIELD_NAMES = {
         IDX_IP: "Adres IP dekodera podstawowego",
+        IDX_USER: "Użytkownik OpenWebif dekodera podstawowego",
+        IDX_PASS: "Hasło OpenWebif dekodera podstawowego",
+        IDX_WEB_PORT: "Port OpenWebif dekodera podstawowego",
+        IDX_STREAM_PORT: "Port strumienia dekodera podstawowego",
         IDX_BACKUP_IP: "Adres IP dekodera zapasowego",
-        IDX_USER: "Użytkownik OpenWebif",
-        IDX_PASS: "Hasło OpenWebif",
-        IDX_WEB_PORT: "Port OpenWebif",
-        IDX_STREAM_PORT: "Port strumienia",
+        IDX_BACKUP_USER: "Użytkownik OpenWebif dekodera zapasowego",
+        IDX_BACKUP_PASS: "Hasło OpenWebif dekodera zapasowego",
+        IDX_BACKUP_WEB_PORT: "Port OpenWebif dekodera zapasowego",
+        IDX_BACKUP_STREAM_PORT: "Port strumienia dekodera zapasowego",
         IDX_E2I_PORT: "Port E2iStreamProxy (0=wył)",
         IDX_PICON: "Ścieżka pikon w dekoderze",
     }
@@ -2671,37 +2738,70 @@ class SettingsScreen(Screen):
         fields_box.bind(minimum_height=fields_box.setter("height"))
 
         field_h = dp(48)
+        chk_h = dp(38)
+
+        # --- Sekcja 1: Dekoder podstawowy ---
         self.ip_field = TVSettingField(
             "Adres IP dekodera podstawowego", "192.168.1.50", "[OK / ►] wpisz",
             size_hint_y=None, height=field_h,
         )
+        self.user_field = TVSettingField(
+            "Użytkownik OpenWebif dekodera podstawowego", "", "[OK / ►] wpisz",
+            empty_placeholder="(opcjonalny — bez logowania)",
+            size_hint_y=None, height=field_h,
+        )
+        self.pass_field = TVSettingField(
+            "Hasło OpenWebif dekodera podstawowego", "", "[OK / ►] wpisz",
+            empty_placeholder="(opcjonalne — bez hasła)", is_password=True,
+            size_hint_y=None, height=field_h,
+        )
+        self.stream_auth_field = TVCheckboxField(
+            "Autoryzacja strumienia dekodera podstawowego", checked=False,
+            size_hint_y=None, height=chk_h,
+        )
+        self.web_field = TVSettingField(
+            "Port OpenWebif dekodera podstawowego", "80", "[OK / ►] wpisz",
+            empty_placeholder="80 (domyślnie)",
+            size_hint_y=None, height=field_h,
+        )
+        self.stream_field = TVSettingField(
+            "Port strumienia dekodera podstawowego", "8001", "[OK / ►] wpisz",
+            empty_placeholder="8001 (domyślnie)",
+            size_hint_y=None, height=field_h,
+        )
+
+        # --- Sekcja 2: Dekoder zapasowy (opcjonalny) ---
         self.backup_ip_field = TVSettingField(
             "Adres IP dekodera zapasowego (opcjonalnie)", "", "[OK / ►] wpisz",
             empty_placeholder="(brak — tylko dekoder podstawowy)",
             size_hint_y=None, height=field_h,
         )
-        self.user_field = TVSettingField(
-            "Użytkownik OpenWebif (opcjonalny)", "", "[OK / ►] wpisz",
-            empty_placeholder="(brak — bez logowania)",
+        self.backup_user_field = TVSettingField(
+            "Użytkownik OpenWebif dekodera zapasowego", "", "[OK / ►] wpisz",
+            empty_placeholder="(opcjonalny — bez logowania)",
             size_hint_y=None, height=field_h,
         )
-        self.pass_field = TVSettingField(
-            "Hasło OpenWebif (opcjonalne)", "", "[OK / ►] wpisz",
-            empty_placeholder="(brak — bez hasła)", is_password=True,
+        self.backup_pass_field = TVSettingField(
+            "Hasło OpenWebif dekodera zapasowego", "", "[OK / ►] wpisz",
+            empty_placeholder="(opcjonalne — bez hasła)", is_password=True,
             size_hint_y=None, height=field_h,
         )
-        self.stream_auth_field = TVCheckboxField(
-            "Autoryzacja strumienia (port 8001)", checked=False,
-            size_hint_y=None, height=dp(38),
+        self.backup_stream_auth_field = TVCheckboxField(
+            "Autoryzacja strumienia dekodera zapasowego", checked=False,
+            size_hint_y=None, height=chk_h,
         )
-        self.web_field = TVSettingField(
-            "Port OpenWebif (domyślnie 80)", "80", "[OK / ►] wpisz",
+        self.backup_web_field = TVSettingField(
+            "Port OpenWebif dekodera zapasowego", "80", "[OK / ►] wpisz",
+            empty_placeholder="80 (domyślnie)",
             size_hint_y=None, height=field_h,
         )
-        self.stream_field = TVSettingField(
-            "Port strumienia (domyślnie 8001)", "8001", "[OK / ►] wpisz",
+        self.backup_stream_field = TVSettingField(
+            "Port strumienia dekodera zapasowego", "8001", "[OK / ►] wpisz",
+            empty_placeholder="8001 (domyślnie)",
             size_hint_y=None, height=field_h,
         )
+
+        # --- Sekcja 3: Opcje wspólne ---
         self.e2i_proxy_field = TVSettingField(
             "Port E2iStreamProxy (8099, 0=wył)", DEFAULT_E2I_PROXY_PORT, "[OK / ►] wpisz",
             empty_placeholder="0 (wyłączone)",
@@ -2722,18 +2822,35 @@ class SettingsScreen(Screen):
 
         self.fields = [
             self.ip_field,
-            self.backup_ip_field,
             self.user_field,
             self.pass_field,
             self.stream_auth_field,
             self.web_field,
             self.stream_field,
+            self.backup_ip_field,
+            self.backup_user_field,
+            self.backup_pass_field,
+            self.backup_stream_auth_field,
+            self.backup_web_field,
+            self.backup_stream_field,
             self.e2i_proxy_field,
             self.picon_field,
             self.pig_field,
             self.remote_field,
         ]
+
+        section_headers = {
+            self.IDX_IP: ("──  DEKODER PODSTAWOWY  ──", C_CYAN),
+            self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
+            self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE I STEROWANIE  ──", C_MINT),
+        }
         for idx, fld in enumerate(self.fields):
+            if idx in section_headers:
+                sec_txt, sec_col = section_headers[idx]
+                fields_box.add_widget(make_label(
+                    sec_txt, 10.5, sec_col, halign="center", bold=True,
+                    size_hint_y=None, height=dp(18), shorten=False,
+                ))
             fld.bind(on_release=lambda *a, i=idx: self._on_field_click(i))
             fields_box.add_widget(fld)
 
@@ -2842,13 +2959,21 @@ class SettingsScreen(Screen):
             notify_e2i_proxy_stop(cfg, ip_override=active_ip)
         app.main_screen._cancel_failover_monitor()
         self.video_backend.hide()
+
         self.ip_field.text = cfg.get("ip", "192.168.1.50")
-        self.backup_ip_field.text = cfg.get("backup_ip", "")
         self.user_field.text = cfg.get("username", "")
         self.pass_field.text = cfg.get("password", "")
         self.stream_auth_field.checked = bool(cfg.get("stream_auth", False))
-        self.web_field.text = str(cfg.get("web_port", "80"))
-        self.stream_field.text = str(cfg.get("stream_port", "8001"))
+        self.web_field.text = str(cfg.get("web_port", "80") or "80")
+        self.stream_field.text = str(cfg.get("stream_port", "8001") or "8001")
+
+        self.backup_ip_field.text = cfg.get("backup_ip", "")
+        self.backup_user_field.text = cfg.get("backup_username", "")
+        self.backup_pass_field.text = cfg.get("backup_password", "")
+        self.backup_stream_auth_field.checked = bool(cfg.get("backup_stream_auth", False))
+        self.backup_web_field.text = str(cfg.get("backup_web_port", "80") or "80")
+        self.backup_stream_field.text = str(cfg.get("backup_stream_port", "8001") or "8001")
+
         self.e2i_proxy_field.text = str(cfg.get("e2i_proxy_port", DEFAULT_E2I_PROXY_PORT))
 
         pdir = cfg.get("picon_dir", DEFAULT_PICON_DIR) or DEFAULT_PICON_DIR
@@ -2891,10 +3016,13 @@ class SettingsScreen(Screen):
             self._rebuild_keyboard(desired)
 
     def _scroll_focused_field_into_view(self):
-        if 0 <= self.field_idx < len(self.fields):
+        if self.field_idx == 0:
+            self.fields_scroll.scroll_y = 1.0
+            return
+        if 0 < self.field_idx < len(self.fields):
             target = self.fields[self.field_idx]
             try:
-                self.fields_scroll.scroll_to(target, padding=dp(14), animate=False)
+                self.fields_scroll.scroll_to(target, padding=dp(18), animate=False)
             except Exception:
                 pass
 
@@ -3036,8 +3164,8 @@ class SettingsScreen(Screen):
         if idx in self.EDITABLE_FIELDS:
             self._enter_pad_for_field(idx)
             return
-        if idx == self.IDX_STREAM_AUTH:
-            self.stream_auth_field.toggle()
+        if idx in self.CHECKBOX_FIELDS:
+            self.fields[idx].toggle()
             self.zone = "fields"
         elif idx == self.IDX_PIG_MODE:
             self._cycle_pig_mode(1)
@@ -3101,8 +3229,8 @@ class SettingsScreen(Screen):
                 if self.field_idx in self.EDITABLE_FIELDS:
                     self._enter_pad_for_field(self.field_idx)
                     return True
-                if self.field_idx == self.IDX_STREAM_AUTH:
-                    self.stream_auth_field.toggle()
+                if self.field_idx in self.CHECKBOX_FIELDS:
+                    self.fields[self.field_idx].toggle()
                 elif self.field_idx == self.IDX_PIG_MODE:
                     self._cycle_pig_mode(1)
                 elif self.field_idx == self.IDX_REMOTE_MODE:
@@ -3114,8 +3242,8 @@ class SettingsScreen(Screen):
                 self._refresh_focus()
                 return True
             if key == 276:
-                if self.field_idx == self.IDX_STREAM_AUTH:
-                    self.stream_auth_field.toggle()
+                if self.field_idx in self.CHECKBOX_FIELDS:
+                    self.fields[self.field_idx].toggle()
                 elif self.field_idx == self.IDX_PICON:
                     self._cycle_picon(1)
                 elif self.field_idx == self.IDX_PIG_MODE:
@@ -3131,8 +3259,8 @@ class SettingsScreen(Screen):
             if key in (13, 271, 23):
                 if self.field_idx in self.EDITABLE_FIELDS:
                     self._enter_pad_for_field(self.field_idx)
-                elif self.field_idx == self.IDX_STREAM_AUTH:
-                    self.stream_auth_field.toggle()
+                elif self.field_idx in self.CHECKBOX_FIELDS:
+                    self.fields[self.field_idx].toggle()
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_PIG_MODE:
                     self._cycle_pig_mode(1)
@@ -3219,28 +3347,50 @@ class SettingsScreen(Screen):
                 self.status_lbl.color = C_ERROR
                 self.status_lbl.text = "Adres IP dekodera zapasowego musi różnić się od podstawowego"
                 return
+
+        web_port = self.web_field.text.strip() or "80"
+        stream_port = self.stream_field.text.strip() or "8001"
+        backup_web_port = self.backup_web_field.text.strip() or "80"
+        backup_stream_port = self.backup_stream_field.text.strip() or "8001"
+        for p_val, p_lbl in (
+            (web_port, "Port OpenWebif dekodera podstawowego"),
+            (stream_port, "Port strumienia dekodera podstawowego"),
+            (backup_web_port, "Port OpenWebif dekodera zapasowego"),
+            (backup_stream_port, "Port strumienia dekodera zapasowego"),
+        ):
+            if not is_valid_port(p_val):
+                self.status_lbl.color = C_ERROR
+                self.status_lbl.text = f"{p_lbl} musi wynosić 1-65535"
+                return
+
         e2i_port_raw = self.e2i_proxy_field.text.strip()
         if not e2i_port_raw or e2i_port_raw == "0":
             e2i_port = "0"
-        elif e2i_port_raw.isdigit() and 1 <= int(e2i_port_raw) <= 65535:
+        elif is_valid_port(e2i_port_raw):
             e2i_port = e2i_port_raw
         else:
             self.status_lbl.color = C_ERROR
             self.status_lbl.text = "Port E2iStreamProxy musi wynosić 1-65535 (lub 0 aby wyłączyć)"
             return
+
         app = App.get_running_app()
         app.save_config(
             ip=ip,
+            web_port=web_port,
+            stream_port=stream_port,
+            username=self.user_field.text.strip(),
+            password=self.pass_field.text,
+            stream_auth=self.stream_auth_field.checked,
             backup_ip=backup_ip,
-            web_port=self.web_field.text.strip() or "80",
-            stream_port=self.stream_field.text.strip() or "8001",
+            backup_web_port=backup_web_port,
+            backup_stream_port=backup_stream_port,
+            backup_username=self.backup_user_field.text.strip(),
+            backup_password=self.backup_pass_field.text,
+            backup_stream_auth=self.backup_stream_auth_field.checked,
             picon_dir=self.picon_field.text.strip() or DEFAULT_PICON_DIR,
             pig_mode=self.pig_mode_key,
             remote_mode=self.remote_mode_key,
             custom_keymap=self.custom_keymap_draft,
-            username=self.user_field.text.strip(),
-            password=self.pass_field.text,
-            stream_auth=self.stream_auth_field.checked,
             e2i_proxy_port=e2i_port,
         )
         app.apply_remote_settings()
@@ -3418,6 +3568,7 @@ class EPGScreen(Screen):
         self._lbtn_focus = False
         self._lbtn_idx = 0
         self._left_timer = None
+        self._epg_active_is_backup = False
 
         root = BoxLayout(orientation="horizontal", padding=dp(14), spacing=dp(12))
 
@@ -3641,6 +3792,10 @@ class EPGScreen(Screen):
         self.bouquet_items = [it for it in bouquet_items if it["type"] == "channel"]
         self.bouquet_ref = bouquet_ref
         self.return_screen = return_screen
+        app = App.get_running_app()
+        self._epg_active_is_backup = bool(
+            app and app.main_screen and (app.main_screen._webif_active_is_backup or app.main_screen._using_backup_decoder)
+        )
         self.toast_lbl.text = ""
         self.single_events, self.multi_rows, self.sel_idx = [], [], 0
         self.row_widgets = []
@@ -3696,6 +3851,9 @@ class EPGScreen(Screen):
             self._show_loading_state("Pobieram Multi EPG z dekodera")
             self._fetch_multi_epg()
 
+    def _get_epg_profiles(self, cfg):
+        return get_ordered_webif_profiles(cfg, prefer_backup=self._epg_active_is_backup)
+
     def _fetch_single_epg(self):
         if not self.channel_item:
             return
@@ -3703,38 +3861,57 @@ class EPGScreen(Screen):
         rid = self._req_id
         sref = self.channel_item.get("sref", "")
         cfg = dict(App.get_running_app().config_data)
-        url = f"http://{cfg.get('ip')}:{cfg.get('web_port', '80')}/api/epgservice?sRef={urllib.parse.quote(sref, safe='')}"
+        profiles = self._get_epg_profiles(cfg)
 
         def worker():
-            evs, err_msg = [], ""
-            try:
-                req = make_webif_request(url, cfg=cfg)
-                with urllib.request.urlopen(req, timeout=8) as r:
-                    evs = clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", []))
-                if not evs and is_e2iplayer_sref(sref):
-                    alt = short_sref(sref)
-                    if alt and alt != sref:
-                        alt_url = f"http://{cfg.get('ip')}:{cfg.get('web_port', '80')}/api/epgservice?sRef={urllib.parse.quote(alt, safe='')}"
-                        req2 = make_webif_request(alt_url, cfg=cfg)
-                        with urllib.request.urlopen(req2, timeout=6) as r2:
-                            evs = clean_epg_events(json.loads(r2.read().decode("utf-8")).get("events", []))
-            except urllib.error.HTTPError as e:
-                err_msg = "Błąd 401: sprawdź login i hasło OpenWebif w Ustawieniach." if e.code == 401 else f"Błąd HTTP {e.code} podczas pobierania EPG."
-            except Exception as e:
-                err_msg = f"Błąd pobierania EPG: {e}"
-            Clock.schedule_once(lambda dt: self._on_single_epg(rid, evs, err_msg))
+            evs, err_msg, notice_msg, used_backup = [], "", "", False
+            if not profiles:
+                err_msg = "Brak skonfigurowanego adresu IP dekodera."
+            for prof in profiles:
+                base = f"http://{prof['ip']}:{prof['web_port']}"
+                url = f"{base}/api/epgservice?sRef={urllib.parse.quote(sref, safe='')}"
+                try:
+                    req = make_webif_request(url, profile=prof)
+                    with urllib.request.urlopen(req, timeout=8) as r:
+                        evs = clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", []))
+                    if not evs and is_e2iplayer_sref(sref):
+                        alt = short_sref(sref)
+                        if alt and alt != sref:
+                            alt_url = f"{base}/api/epgservice?sRef={urllib.parse.quote(alt, safe='')}"
+                            req2 = make_webif_request(alt_url, profile=prof)
+                            with urllib.request.urlopen(req2, timeout=6) as r2:
+                                evs = clean_epg_events(json.loads(r2.read().decode("utf-8")).get("events", []))
+                    err_msg = ""
+                    used_backup = bool(prof["is_backup"])
+                    if used_backup:
+                        notice_msg = f"EPG: dekoder zapasowy ({prof['ip']}:{prof['web_port']})"
+                    break
+                except urllib.error.HTTPError as e:
+                    cur_err = (
+                        f"Błąd 401 ({prof['ip']}:{prof['web_port']}): sprawdź login i hasło OpenWebif."
+                        if e.code == 401
+                        else f"Błąd HTTP {e.code} ({prof['ip']}:{prof['web_port']}) podczas pobierania EPG."
+                    )
+                except Exception as e:
+                    cur_err = f"Błąd pobierania EPG ({prof['ip']}:{prof['web_port']}): {e}"
+                err_msg = cur_err if not err_msg else f"{err_msg} | {cur_err}"
+            Clock.schedule_once(lambda dt: self._on_single_epg(rid, evs, err_msg, notice_msg, used_backup))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_single_epg(self, rid, events, err_msg=""):
+    def _on_single_epg(self, rid, events, err_msg="", notice_msg="", used_backup=False):
         if rid != self._req_id:
             return
         self._stop_loading_state()
+        if not err_msg:
+            self._epg_active_is_backup = bool(used_backup)
         now_ts = time.time()
         self.single_events = [e for e in events if (e.get("begin_timestamp") or 0) + (e.get("duration_sec") or 0) >= now_ts - 60] or events
         self.sel_idx = 0
         if err_msg:
             self.toast_lbl.text = err_msg
+        elif notice_msg:
+            self.toast_lbl.text = notice_msg
         if self.mode == "info":
             self.body_container.clear_widgets()
             self.body_container.add_widget(self.info_scroll)
@@ -3788,42 +3965,65 @@ class EPGScreen(Screen):
         rid = self._req_id
         cfg = dict(App.get_running_app().config_data)
         bref_q = urllib.parse.quote(self.bouquet_ref, safe="")
-        url_now = f"http://{cfg.get('ip')}:{cfg.get('web_port', '80')}/api/epgnow?bRef={bref_q}"
-        url_next = f"http://{cfg.get('ip')}:{cfg.get('web_port', '80')}/api/epgnext?bRef={bref_q}"
+        profiles = self._get_epg_profiles(cfg)
 
         def worker():
-            now_map, next_map, err_msg = {}, {}, ""
-            for url, target in ((url_now, now_map), (url_next, next_map)):
-                try:
-                    req = make_webif_request(url, cfg=cfg)
-                    with urllib.request.urlopen(req, timeout=8) as r:
-                        for ev in clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", [])):
-                            if ev.get("sref"):
-                                ev_ref = ev["sref"]
-                                target[ev_ref] = ev
-                                sh = short_sref(ev_ref)
-                                if sh and sh != ev_ref:
-                                    target.setdefault(sh, ev)
-                except urllib.error.HTTPError as e:
-                    if e.code == 401:
-                        err_msg = "Błąd 401: sprawdź login i hasło OpenWebif w Ustawieniach."
-                except Exception as e:
-                    if not err_msg:
-                        err_msg = f"Błąd Multi EPG: {e}"
-            Clock.schedule_once(lambda dt: self._on_multi_epg(rid, now_map, next_map, err_msg))
+            now_map, next_map, err_msg, notice_msg, used_backup = {}, {}, "", "", False
+            if not profiles:
+                err_msg = "Brak skonfigurowanego adresu IP dekodera."
+            for prof in profiles:
+                base = f"http://{prof['ip']}:{prof['web_port']}"
+                cur_now, cur_next, cur_err = {}, {}, ""
+                ok_any = False
+                for path_q, target in (
+                    (f"/api/epgnow?bRef={bref_q}", cur_now),
+                    (f"/api/epgnext?bRef={bref_q}", cur_next),
+                ):
+                    try:
+                        req = make_webif_request(base + path_q, profile=prof)
+                        with urllib.request.urlopen(req, timeout=8) as r:
+                            for ev in clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", [])):
+                                if ev.get("sref"):
+                                    ev_ref = ev["sref"]
+                                    target[ev_ref] = ev
+                                    sh = short_sref(ev_ref)
+                                    if sh and sh != ev_ref:
+                                        target.setdefault(sh, ev)
+                        ok_any = True
+                    except urllib.error.HTTPError as e:
+                        if e.code == 401:
+                            cur_err = f"Błąd 401 ({prof['ip']}:{prof['web_port']}): sprawdź login i hasło OpenWebif."
+                        elif not cur_err:
+                            cur_err = f"Błąd HTTP {e.code} ({prof['ip']}:{prof['web_port']}) Multi EPG."
+                    except Exception as e:
+                        if not cur_err:
+                            cur_err = f"Błąd Multi EPG ({prof['ip']}:{prof['web_port']}): {e}"
+                if ok_any:
+                    now_map, next_map = cur_now, cur_next
+                    err_msg = ""
+                    used_backup = bool(prof["is_backup"])
+                    if used_backup:
+                        notice_msg = f"Multi EPG: dekoder zapasowy ({prof['ip']}:{prof['web_port']})"
+                    break
+                err_msg = cur_err if not err_msg else f"{err_msg} | {cur_err}"
+            Clock.schedule_once(lambda dt: self._on_multi_epg(rid, now_map, next_map, err_msg, notice_msg, used_backup))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_multi_epg(self, rid, now_map, next_map, err_msg=""):
+    def _on_multi_epg(self, rid, now_map, next_map, err_msg="", notice_msg="", used_backup=False):
         if rid != self._req_id or self.mode != "multi":
             return
         self._stop_loading_state()
+        if not err_msg:
+            self._epg_active_is_backup = bool(used_backup)
         self.body_container.clear_widgets()
         self.body_container.add_widget(self.table_view)
         self.multi_rows, self.row_widgets = [], []
         self.tbl_box.clear_widgets()
         if err_msg:
             self.toast_lbl.text = err_msg
+        elif notice_msg:
+            self.toast_lbl.text = notice_msg
 
         cur_sref = self.channel_item.get("sref", "") if self.channel_item else ""
         start_sel = 0
@@ -3964,26 +4164,29 @@ class EPGScreen(Screen):
         rid = self._sim_req_id
         q = title.split(":")[0].strip() if ":" in title and len(title.split(":")[0].strip()) >= 5 else title
         cfg = dict(App.get_running_app().config_data)
-        url = f"http://{cfg.get('ip')}:{cfg.get('web_port', '80')}/api/epgsearch?search={urllib.parse.quote(q)}"
+        profiles = self._get_epg_profiles(cfg)
 
         def worker():
             lines = []
-            try:
-                req = make_webif_request(url, cfg=cfg)
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    evs = clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", []))
-                for e in evs:
-                    if e.get("id") == ev.get("id"):
-                        continue
-                    b = e.get("begin_timestamp") or 0
-                    if b > 0:
-                        dt = datetime.datetime.fromtimestamp(b)
-                        sname = clean_epg_text(e.get("sname", ""), single_line=True)
-                        lines.append(f"{dt.day} {PL_MONTHS_SHORT[dt.month]} {dt.year}, {dt.strftime('%H:%M')} - {sname}")
-                        if len(lines) >= 6:
-                            break
-            except Exception:
-                pass
+            for prof in profiles:
+                url = f"http://{prof['ip']}:{prof['web_port']}/api/epgsearch?search={urllib.parse.quote(q)}"
+                try:
+                    req = make_webif_request(url, profile=prof)
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        evs = clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", []))
+                    for e in evs:
+                        if e.get("id") == ev.get("id"):
+                            continue
+                        b = e.get("begin_timestamp") or 0
+                        if b > 0:
+                            dt = datetime.datetime.fromtimestamp(b)
+                            sname = clean_epg_text(e.get("sname", ""), single_line=True)
+                            lines.append(f"{dt.day} {PL_MONTHS_SHORT[dt.month]} {dt.year}, {dt.strftime('%H:%M')} - {sname}")
+                            if len(lines) >= 6:
+                                break
+                    break
+                except Exception:
+                    continue
             Clock.schedule_once(lambda dt: self._apply_similar(rid, ev, lines))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -4005,21 +4208,25 @@ class EPGScreen(Screen):
             self.toast_lbl.text = "Brak ID audycji do dodania timera."
             return
         cfg = dict(App.get_running_app().config_data)
-        url = f"http://{cfg.get('ip')}:{cfg.get('web_port', '80')}/api/timeraddbyeventid?sRef={urllib.parse.quote(sref, safe='')}&eventid={event_id}"
+        profiles = self._get_epg_profiles(cfg)
         self.toast_lbl.text = "Wysyłam timer do dekodera..."
 
         def worker():
             msg = "Błąd dodawania timera"
-            try:
-                req = make_webif_request(url, cfg=cfg)
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    res = json.loads(r.read().decode("utf-8"))
-                    raw_msg = clean_epg_text(res.get("message") or "", single_line=True)
-                    msg = raw_msg or ("Timer dodany pomyślnie!" if res.get("result") else "Nie udało się dodać timera")
-            except urllib.error.HTTPError as e:
-                msg = "Błąd 401: wymagane logowanie OpenWebif" if e.code == 401 else f"Błąd HTTP {e.code}"
-            except Exception as e:
-                msg = f"Błąd timera: {e}"
+            for prof in profiles:
+                url = f"http://{prof['ip']}:{prof['web_port']}/api/timeraddbyeventid?sRef={urllib.parse.quote(sref, safe='')}&eventid={event_id}"
+                try:
+                    req = make_webif_request(url, profile=prof)
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        res = json.loads(r.read().decode("utf-8"))
+                        raw_msg = clean_epg_text(res.get("message") or "", single_line=True)
+                        base_msg = raw_msg or ("Timer dodany pomyślnie!" if res.get("result") else "Nie udało się dodać timera")
+                        msg = f"[Zapasowy {prof['ip']}] {base_msg}" if prof["is_backup"] else base_msg
+                    break
+                except urllib.error.HTTPError as e:
+                    msg = f"Błąd 401 ({prof['ip']}): wymagane logowanie OpenWebif" if e.code == 401 else f"Błąd HTTP {e.code} ({prof['ip']})"
+                except Exception as e:
+                    msg = f"Błąd timera ({prof['ip']}): {e}"
             Clock.schedule_once(lambda dt: setattr(self.toast_lbl, "text", msg))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -4138,6 +4345,7 @@ class EnigmaChannelSelectionScreen(Screen):
         self._play_attempt_id = 0
         self._active_stream_ip = ""
         self._webif_active_ip = ""
+        self._webif_active_is_backup = False
         self._using_backup_decoder = False
         self._failover_tried = False
         self._failover_ctx = None
@@ -4508,46 +4716,46 @@ class EnigmaChannelSelectionScreen(Screen):
 
     def load_bouquets(self):
         cfg = dict(App.get_running_app().config_data)
-        ip = cfg.get("ip", "")
-        wp = cfg.get("web_port", "80")
+        prof = get_decoder_profile(cfg, use_backup=False)
         pdir = cfg.get("picon_dir", DEFAULT_PICON_DIR)
-        user = cfg.get("username", "")
-        pwd = cfg.get("password", "")
-        self.picon_manager.configure(ip, wp, pdir, username=user, password=pwd)
-        self.sel_ch_lbl.text = f"Łączenie z {ip}..."
-        self.subinfo_lbl.text = f"OpenWebif: {ip}:{wp}  |  Pikony: {pdir}"
+        self._webif_active_is_backup = False
+        self.picon_manager.configure(prof["ip"], prof["web_port"], pdir, username=prof["username"], password=prof["password"])
+        self.sel_ch_lbl.text = f"Łączenie z {prof['ip']}..."
+        self.subinfo_lbl.text = f"OpenWebif: {prof['ip']}:{prof['web_port']}  |  Pikony: {pdir}"
         self.probe_e2i_proxy(force=True)
         threading.Thread(target=self._fetch_bouquets_worker, args=(cfg,), daemon=True).start()
 
     def _fetch_bouquets_worker(self, cfg):
-        ip = (cfg.get("ip") or "").strip()
-        backup_ip = (cfg.get("backup_ip") or "").strip()
-        wp = cfg.get("web_port", "80")
+        profiles = get_ordered_webif_profiles(cfg, prefer_backup=False)
+        if not profiles:
+            Clock.schedule_once(lambda dt: self._on_bouquets_error("Brak skonfigurowanego adresu IP dekodera."))
+            return
 
-        def _try_ip(target_ip):
-            req = make_webif_request(f"http://{target_ip}:{wp}/api/getallservices", cfg=cfg)
+        def _try_profile(prof):
+            url = f"http://{prof['ip']}:{prof['web_port']}/api/getallservices"
+            req = make_webif_request(url, profile=prof)
             with urllib.request.urlopen(req, timeout=8) as r:
                 return clean_services(json.loads(r.read().decode("utf-8")).get("services", []))
 
-        try:
-            services = _try_ip(ip)
-            Clock.schedule_once(lambda dt: self._on_bouquets_loaded(services, ip, used_backup=False))
-            return
-        except urllib.error.HTTPError as e:
-            if e.code == 401:
-                first_err = f"Błąd 401 ({ip}): OpenWebif wymaga loginu i hasła — wpisz je w Ustawieniach (MENU)."
-            else:
-                first_err = f"Błąd HTTP {e.code} połączenia z {ip}"
-        except Exception as e:
-            first_err = f"Błąd połączenia z {ip}: {e}"
-
-        if backup_ip and backup_ip != ip:
+        first_err = ""
+        for idx, prof in enumerate(profiles):
             try:
-                services = _try_ip(backup_ip)
-                Clock.schedule_once(lambda dt: self._on_bouquets_loaded(services, backup_ip, used_backup=True))
+                services = _try_profile(prof)
+                Clock.schedule_once(
+                    lambda dt, s=services, p=prof: self._on_bouquets_loaded(s, p["ip"], used_backup=p["is_backup"])
+                )
                 return
-            except Exception as e2:
-                first_err = f"{first_err}\nDekoder zapasowy ({backup_ip}): {e2}"
+            except urllib.error.HTTPError as e:
+                if e.code == 401:
+                    err = f"Błąd 401 ({prof['ip']}:{prof['web_port']}): OpenWebif wymaga loginu i hasła — wpisz je w Ustawieniach (MENU)."
+                else:
+                    err = f"Błąd HTTP {e.code} połączenia z {prof['ip']}:{prof['web_port']}"
+            except Exception as e:
+                err = f"Błąd połączenia z {prof['ip']}:{prof['web_port']}: {e}"
+            if idx == 0:
+                first_err = err
+            else:
+                first_err = f"{first_err}\nDekoder zapasowy ({prof['ip']}:{prof['web_port']}): {err}"
 
         Clock.schedule_once(lambda dt, m=first_err: self._on_bouquets_error(m))
 
@@ -4559,12 +4767,14 @@ class EnigmaChannelSelectionScreen(Screen):
         self._render_viewport()
 
     def _on_bouquets_loaded(self, services, ip, used_backup=False):
-        self._webif_active_ip = ip
+        cfg = App.get_running_app().config_data
+        prof = get_decoder_profile(cfg, use_backup=bool(used_backup))
+        self._webif_active_ip = ip or prof["ip"]
+        self._webif_active_is_backup = bool(used_backup)
         if used_backup:
-            cfg = App.get_running_app().config_data
             self.picon_manager.configure(
-                ip, cfg.get("web_port", "80"), cfg.get("picon_dir", DEFAULT_PICON_DIR),
-                username=cfg.get("username", ""), password=cfg.get("password", ""),
+                prof["ip"], prof["web_port"], cfg.get("picon_dir", DEFAULT_PICON_DIR),
+                username=prof["username"], password=prof["password"],
             )
         self.bouquets = services
         self.badge_lbl.text = f"TV HD{' [Z]' if used_backup else ''}\n{ip}"
@@ -4949,9 +5159,10 @@ class EnigmaChannelSelectionScreen(Screen):
         except Exception:
             return 0
 
-    def _stream_url_for(self, sref, ip_override=None):
+    def _stream_url_for(self, sref, ip_override=None, use_backup=False):
         cfg = App.get_running_app().config_data
-        ip = (ip_override if ip_override is not None else cfg.get("ip", "")).strip()
+        prof = get_decoder_profile(cfg, use_backup=use_backup)
+        ip = (ip_override if ip_override is not None else prof["ip"]).strip()
         if is_e2iplayer_sref(sref):
             e2i_port = self._e2i_proxy_port()
             if ip and e2i_port:
@@ -4964,10 +5175,10 @@ class EnigmaChannelSelectionScreen(Screen):
             dec = urllib.parse.unquote(embedded)
             if dec.startswith(("http://", "https://", "rtsp://", "rtmp://")):
                 return dec
-        sport = cfg.get("stream_port", "8001")
-        if cfg.get("stream_auth", False):
-            u = (cfg.get("username", "") or "").strip()
-            p = cfg.get("password", "") or ""
+        sport = prof["stream_port"]
+        if prof["stream_auth"]:
+            u = prof["username"]
+            p = prof["password"]
             if u or p:
                 u_q = urllib.parse.quote(u, safe="")
                 p_q = urllib.parse.quote(p, safe="")
@@ -5124,7 +5335,7 @@ class EnigmaChannelSelectionScreen(Screen):
             App.get_running_app().update_config_fields(last_sref=item["sref"], last_bouquet_idx=self.bouquet_idx)
 
         ok, msg = self.video_backend.play_pig(
-            self._stream_url_for(item["sref"], ip_override=target_ip),
+            self._stream_url_for(item["sref"], ip_override=target_ip, use_backup=use_backup),
             item["sref"],
             item["name"],
             self.pig_frame,
@@ -5465,7 +5676,7 @@ class EnigmaChannelSelectionScreen(Screen):
 
         ib_data = self._build_infobar_data(item, use_backup=use_backup)
         embedded_fs, msg = self.video_backend.play_fullscreen(
-            self._stream_url_for(sref, ip_override=target_ip), sref, name, infobar_data=ib_data
+            self._stream_url_for(sref, ip_override=target_ip, use_backup=use_backup), sref, name, infobar_data=ib_data
         )
         if use_backup:
             why = f" ({failover_reason})" if failover_reason else ""
@@ -5503,19 +5714,28 @@ class EnigmaChannelSelectionScreen(Screen):
         rid = self._epg_b_req
         cfg = dict(App.get_running_app().config_data)
         bref_q = urllib.parse.quote(b_ref, safe="")
-        wip = self._webif_active_ip or cfg.get("ip", "")
-        url_now = f"http://{wip}:{cfg.get('web_port', '80')}/api/epgnow?bRef={bref_q}"
-        url_next = f"http://{wip}:{cfg.get('web_port', '80')}/api/epgnext?bRef={bref_q}"
+        profiles = get_ordered_webif_profiles(cfg, prefer_backup=self._webif_active_is_backup)
 
         def worker():
             evs_now, evs_next = [], []
-            for url, out in ((url_now, evs_now), (url_next, evs_next)):
-                try:
-                    req = make_webif_request(url, cfg=cfg)
-                    with urllib.request.urlopen(req, timeout=6) as r:
-                        out.extend(clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", [])))
-                except Exception:
-                    pass
+            for prof in profiles:
+                base = f"http://{prof['ip']}:{prof['web_port']}"
+                cur_now, cur_next = [], []
+                ok_any = False
+                for path_q, out in (
+                    (f"/api/epgnow?bRef={bref_q}", cur_now),
+                    (f"/api/epgnext?bRef={bref_q}", cur_next),
+                ):
+                    try:
+                        req = make_webif_request(base + path_q, profile=prof)
+                        with urllib.request.urlopen(req, timeout=6) as r:
+                            out.extend(clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", [])))
+                            ok_any = True
+                    except Exception:
+                        pass
+                if ok_any:
+                    evs_now, evs_next = cur_now, cur_next
+                    break
             Clock.schedule_once(lambda dt: self._apply_epg_bouquet(rid, evs_now, evs_next))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -5554,24 +5774,27 @@ class EnigmaChannelSelectionScreen(Screen):
         self._epg_s_req += 1
         rid = self._epg_s_req
         cfg = dict(App.get_running_app().config_data)
-        wip = self._webif_active_ip or cfg.get("ip", "")
-        url = f"http://{wip}:{cfg.get('web_port', '80')}/api/epgservice?sRef={urllib.parse.quote(sref, safe='')}"
+        profiles = get_ordered_webif_profiles(cfg, prefer_backup=self._webif_active_is_backup)
 
         def worker():
-            try:
-                req = make_webif_request(url, cfg=cfg)
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    evs = clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", []))
-                if not evs and is_e2iplayer_sref(sref):
-                    alt = short_sref(sref)
-                    if alt and alt != sref:
-                        alt_url = f"http://{wip}:{cfg.get('web_port', '80')}/api/epgservice?sRef={urllib.parse.quote(alt, safe='')}"
-                        req2 = make_webif_request(alt_url, cfg=cfg)
-                        with urllib.request.urlopen(req2, timeout=5) as r2:
-                            evs = clean_epg_events(json.loads(r2.read().decode("utf-8")).get("events", []))
-                Clock.schedule_once(lambda dt: self._apply_epg_service(rid, sref, evs))
-            except Exception:
-                pass
+            for prof in profiles:
+                base = f"http://{prof['ip']}:{prof['web_port']}"
+                url = f"{base}/api/epgservice?sRef={urllib.parse.quote(sref, safe='')}"
+                try:
+                    req = make_webif_request(url, profile=prof)
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        evs = clean_epg_events(json.loads(r.read().decode("utf-8")).get("events", []))
+                    if not evs and is_e2iplayer_sref(sref):
+                        alt = short_sref(sref)
+                        if alt and alt != sref:
+                            alt_url = f"{base}/api/epgservice?sRef={urllib.parse.quote(alt, safe='')}"
+                            req2 = make_webif_request(alt_url, profile=prof)
+                            with urllib.request.urlopen(req2, timeout=5) as r2:
+                                evs = clean_epg_events(json.loads(r2.read().decode("utf-8")).get("events", []))
+                    Clock.schedule_once(lambda dt, e=evs: self._apply_epg_service(rid, sref, e))
+                    return
+                except Exception:
+                    continue
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -6259,16 +6482,23 @@ class EnigmaTVApp(App):
 
     def save_config(self, ip, web_port, stream_port, picon_dir, pig_mode=None,
                     username="", password="", stream_auth=False, e2i_proxy_port=DEFAULT_E2I_PROXY_PORT,
-                    backup_ip="", remote_mode=None, custom_keymap=None):
+                    backup_ip="", backup_web_port="80", backup_stream_port="8001",
+                    backup_username="", backup_password="", backup_stream_auth=False,
+                    remote_mode=None, custom_keymap=None):
         self.config_data.update({
             "ip": ip,
-            "backup_ip": (backup_ip or "").strip(),
             "web_port": web_port,
             "stream_port": stream_port,
-            "picon_dir": picon_dir,
             "username": username,
             "password": password,
             "stream_auth": bool(stream_auth),
+            "backup_ip": (backup_ip or "").strip(),
+            "backup_web_port": (backup_web_port or "").strip() or "80",
+            "backup_stream_port": (backup_stream_port or "").strip() or "8001",
+            "backup_username": (backup_username or "").strip(),
+            "backup_password": backup_password or "",
+            "backup_stream_auth": bool(backup_stream_auth),
+            "picon_dir": picon_dir,
             "e2i_proxy_port": str(e2i_proxy_port),
         })
         if pig_mode is not None:
