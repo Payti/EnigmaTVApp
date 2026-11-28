@@ -706,6 +706,8 @@ public class TvVlcController {
 
         final FrameLayout content = (FrameLayout) activity.findViewById(android.R.id.content);
         videoView = new TextureView(activity);
+        // Dopóki obraz jest widoczny, system nie wygasza ekranu ani nie włącza wygaszacza
+        videoView.setKeepScreenOn(true);
         videoView.setVisibility(View.GONE);
         videoView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
