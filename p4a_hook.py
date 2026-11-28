@@ -2128,6 +2128,10 @@ def _patch_python_activity(dist_dir):
             count=1,
         )
 
+    if "TV_KEY_FIELDS_V17_BEGIN" not in text or "TV_DISPATCH_V17_BEGIN" not in text:
+        # Inna wersja p4a mogła zmienić PythonActivity.java — lepiej przerwać build niż wydać APK bez pilota
+        raise RuntimeError(f"[HOOK] Nie udało się wstawić obsługi pilota Android TV do {pa}")
+
     pa.write_text(text, encoding="utf-8")
     print(f"[HOOK] Dodano przechwytywanie pilota Android TV do: {pa}")
 
