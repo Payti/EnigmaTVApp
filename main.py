@@ -4357,6 +4357,9 @@ class EnigmaChannelSelectionScreen(Screen):
         self._using_backup_decoder = False
         self._failover_tried = False
         self._failover_ctx = None
+        # Po failoverze przez PRIMARY_RETRY_SEC kolejne kanały startują od razu z dekodera zapasowego
+        self.PRIMARY_RETRY_SEC = 60.0
+        self._primary_down_until = 0.0
         self._failover_ev = None
         self._backup_err_ev = None
         self._backup_err_notified = False
@@ -4731,6 +4734,7 @@ class EnigmaChannelSelectionScreen(Screen):
         self.sel_ch_lbl.text = f"Łączenie z {prof['ip']}..."
         self.subinfo_lbl.text = f"OpenWebif: {prof['ip']}:{prof['web_port']}  |  Pikony: {pdir}"
         self.probe_e2i_proxy(force=True)
+        self._primary_down_until = 0.0
         threading.Thread(target=self._fetch_bouquets_worker, args=(cfg,), daemon=True).start()
 
     def _fetch_bouquets_worker(self, cfg):
@@ -5242,8 +5246,12 @@ class EnigmaChannelSelectionScreen(Screen):
         pstate = self.video_backend.get_playback_state()
         st_txt = (self.video_backend.get_status() or "").upper()
         if pstate == 2:
-            # Strumień podstawowy wystartował poprawnie
-            self._cancel_failover_monitor()
+            # Strumień podstawowy wystartował poprawnie — obserwuj dalej, na wypadek zerwania w trakcie
+            ctx["live"] = True
+            return
+        if ctx.get("live"):
+            if pstate == -1:
+                self._trigger_backup_failover(ctx, reason="zerwany strumień")
             return
         if pstate == -1 or "BŁĄD" in st_txt or "WYJĄTEK" in st_txt:
             self._trigger_backup_failover(ctx, reason="błąd odtwarzania")
@@ -5272,11 +5280,42 @@ class EnigmaChannelSelectionScreen(Screen):
             f"Dekoder podstawowy ({primary_ip}): {reason} — przełączam na zapasowy ({backup_ip})..."
         )
         Clock.schedule_once(self._restore_subinfo_color, 5.05)
+        self._primary_down_until = time.monotonic() + self.PRIMARY_RETRY_SEC
 
-        if ctx["mode"] == "fullscreen":
+        # Tryb wynika z ekranu, na którym użytkownik jest teraz (mógł przejść z odtwarzacza do EPG)
+        app = App.get_running_app()
+        cur_screen = app.root.current if (app and app.root) else "main"
+        if cur_screen == "player":
             self.play_channel_fullscreen(item, use_backup=True, failover_reason=reason)
         else:
             self._start_pig_for_item(item, save_last=False, use_backup=True, failover_reason=reason)
+            if cur_screen == "epg":
+                Clock.schedule_once(lambda dt: app.epg_screen._sync_pig(), 0.3)
+
+    def _route_to_backup(self, sref, is_e2i, use_backup, failover_reason, primary_ip, backup_ip):
+        """Decyduje, czy nowy start ma iść od razu na dekoder zapasowy.
+
+        Zwraca (use_backup, failover_reason, direct, quiet): direct = nowa próba odtwarzania (nie kontynuacja
+        failoveru), quiet = bez komunikatu o błędzie (podstawowy jest już znany jako niedostępny).
+        """
+        if use_backup or not backup_ip or backup_ip == primary_ip:
+            return use_backup, failover_reason, False, False
+        if is_e2i and (not self.e2i_proxy_active) and self.e2i_proxy_active_backup:
+            return True, "brak E2iStreamProxy na podstawowym", True, False
+        if (
+            time.monotonic() < self._primary_down_until
+            and self._is_decoder_served_sref(sref)
+            and (not is_e2i or self.e2i_proxy_active_backup)
+        ):
+            return True, "podstawowy niedostępny", True, True
+        return False, failover_reason, False, False
+
+    def _begin_play_attempt(self, use_backup, direct):
+        if not use_backup or direct:
+            self._play_attempt_id += 1
+            self._cancel_failover_monitor()
+        self._using_backup_decoder = bool(use_backup)
+        self._failover_tried = bool(use_backup)
 
     def _start_backup_error_watch(self, attempt_id, primary_ip, backup_ip):
         if self._backup_err_ev is not None:
@@ -5322,19 +5361,13 @@ class EnigmaChannelSelectionScreen(Screen):
         backup_ip = (cfg.get("backup_ip") or "").strip()
         is_e2i = is_e2iplayer_sref(item["sref"])
 
-        # Jeśli E2iStreamProxy działa tylko na dekoderze zapasowym, użyj go od razu
-        if not use_backup and is_e2i and (not self.e2i_proxy_active) and self.e2i_proxy_active_backup and backup_ip:
-            use_backup = True
-            failover_reason = "brak E2iStreamProxy na podstawowym"
+        # Od razu na zapasowy, gdy E2iStreamProxy działa tylko tam albo podstawowy właśnie zawiódł
+        use_backup, failover_reason, direct_backup, _quiet = self._route_to_backup(
+            item["sref"], is_e2i, use_backup, failover_reason, primary_ip, backup_ip
+        )
 
         self._stop_e2i_proxy_if_active(next_is_e2i=is_e2i and not use_backup)
-        if not use_backup:
-            self._play_attempt_id += 1
-            self._using_backup_decoder = False
-            self._failover_tried = False
-        else:
-            self._using_backup_decoder = True
-            self._failover_tried = True
+        self._begin_play_attempt(use_backup, direct_backup)
 
         target_ip = backup_ip if (use_backup and backup_ip) else primary_ip
         self._active_stream_ip = target_ip
@@ -5664,18 +5697,12 @@ class EnigmaChannelSelectionScreen(Screen):
         backup_ip = (cfg.get("backup_ip") or "").strip()
         is_e2i = is_e2iplayer_sref(sref)
 
-        if not use_backup and is_e2i and (not self.e2i_proxy_active) and self.e2i_proxy_active_backup and backup_ip:
-            use_backup = True
-            failover_reason = "brak E2iStreamProxy na podstawowym"
+        use_backup, failover_reason, direct_backup, quiet_backup = self._route_to_backup(
+            sref, is_e2i, use_backup, failover_reason, primary_ip, backup_ip
+        )
 
         self._stop_e2i_proxy_if_active(next_is_e2i=is_e2i and not use_backup)
-        if not use_backup:
-            self._play_attempt_id += 1
-            self._using_backup_decoder = False
-            self._failover_tried = False
-        else:
-            self._using_backup_decoder = True
-            self._failover_tried = True
+        self._begin_play_attempt(use_backup, direct_backup)
 
         target_ip = backup_ip if (use_backup and backup_ip) else primary_ip
         self._active_stream_ip = target_ip
@@ -5688,11 +5715,12 @@ class EnigmaChannelSelectionScreen(Screen):
         )
         if use_backup:
             why = f" ({failover_reason})" if failover_reason else ""
-            self.video_backend.show_toast(
-                "Dekoder zapasowy",
-                f"Błąd na {primary_ip}{why} — łączę z {backup_ip}",
-                4.5,
-            )
+            if not quiet_backup:
+                self.video_backend.show_toast(
+                    "Dekoder zapasowy",
+                    f"Błąd na {primary_ip}{why} — łączę z {backup_ip}",
+                    4.5,
+                )
             self._toast_until = time.monotonic() + 5.0
             self.subinfo_lbl.color = (1.0, 0.80, 0.30, 1)
             self.subinfo_lbl.text = f"Dekoder zapasowy ({backup_ip}){why}: {name}"
