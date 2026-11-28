@@ -1574,6 +1574,11 @@ class CustomRemoteModal(ModalView):
         self._refresh_ui()
 
     def _save_and_close(self):
+        if not (self.keymap.get("list_settings") or self.keymap.get("list_bouquets")):
+            # Bez żadnego z tych klawiszy z listy kanałów nie dałoby się wrócić do Ustawień
+            self.banner_lbl.color = C_ERROR
+            self.banner_lbl.text = "Przypisz klawisz do „Lista: Konfiguracja dekodera” lub „Lista: Bukiety i Ustawienia”."
+            return
         self._set_capture(None)
         self.dismiss()
         if self.on_save:
@@ -3337,6 +3342,9 @@ class FullscreenPlayerScreen(Screen):
             # Bezpieczny powrót do listy na WSTECZ, jeśli nie został inaczej przypisany
             if key == 27 or kid == "BACK":
                 self._exit_to_main(app)
+                return True
+            if key == ord("m"):
+                self._exec_player_action(app, "player_menu")
                 return True
             return False
 
@@ -5744,6 +5752,10 @@ class EnigmaChannelSelectionScreen(Screen):
                 return True
             if key in (13, 271, 23):
                 self.play_selected_fullscreen()
+                return True
+            if key == ord("m"):
+                # Awaryjne wejście do Ustawień klawiszem MENU, o ile nie przypisano go do innej akcji
+                self.open_settings()
                 return True
             return False
 
