@@ -4119,6 +4119,7 @@ class EPGScreen(Screen):
 
 class EnigmaChannelSelectionScreen(Screen):
     VISIBLE_ROWS = 12 if platform == "android" else 16
+    EPG_REFRESH_SEC = 60.0
 
     def __init__(self, video_backend, picon_manager, **kwargs):
         super().__init__(**kwargs)
@@ -4290,6 +4291,7 @@ class EnigmaChannelSelectionScreen(Screen):
 
         Clock.schedule_interval(self._update_clock, 1.0)
         Clock.schedule_interval(self._poll_vlc_status, 0.7)
+        Clock.schedule_interval(self._refresh_epg_tick, self.EPG_REFRESH_SEC)
         self._update_clock(0)
 
     def _get_pig_mode(self):
@@ -5524,6 +5526,11 @@ class EnigmaChannelSelectionScreen(Screen):
         if rid != self._epg_b_req:
             return
         now_ts = time.time()
+        # Udane pobranie zastępuje poprzednie dane w całości (przy błędzie sieci zostają stare)
+        if events_now:
+            self.epg_now = {}
+        if events_next:
+            self.epg_next = {}
         for ev in events_now:
             sref = ev.get("sref", "")
             if not sref:
@@ -5543,8 +5550,27 @@ class EnigmaChannelSelectionScreen(Screen):
                     self.epg_next.setdefault(sh, ev)
         self._render_viewport()
         it = self.get_selected_channel()
-        if it:
+        if it and not self._is_e2i_blocked(it):
             self._render_left_epg(self._epg_lookup(self.epg_now, it["sref"]), self.epg_service_cache.get(it["sref"], []))
+
+    def _refresh_epg_tick(self, dt):
+        """Okresowo odświeża EPG bieżącego bukietu, żeby lista i infobar nie pokazywały zakończonych audycji."""
+        if not self.bouquets or not (0 <= self.bouquet_idx < len(self.bouquets)):
+            return
+        now_ts = time.time()
+        for sref in list(self.epg_service_cache):
+            pending = [
+                e for e in self.epg_service_cache[sref]
+                if (e.get("begin_timestamp") or 0) + (e.get("duration_sec") or 0) > now_ts
+            ]
+            if len(pending) >= 3:
+                self.epg_service_cache[sref] = pending
+            else:
+                del self.epg_service_cache[sref]
+        self._fetch_epg_bouquet(self.bouquets[self.bouquet_idx].get("servicereference", ""))
+        it = self.get_selected_channel()
+        if it and it["sref"] not in self.epg_service_cache and not self._is_e2i_blocked(it):
+            self._fetch_epg_service(it["sref"])
 
     def _fetch_epg_service(self, sref):
         if not sref:
