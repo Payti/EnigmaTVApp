@@ -140,10 +140,13 @@ jobs:
             fi
           fi
 
+      - name: Compute artifact name
+        run: echo "ARTIFACT_REF=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_ENV"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: enigma2tv-apk-${{ github.ref_name }}
+          name: enigma2tv-apk-${{ env.ARTIFACT_REF }}
           path: bin/*.apk
           if-no-files-found: error
 
