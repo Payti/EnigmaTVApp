@@ -2159,7 +2159,9 @@ class PiconManager:
                     # Fallback bez "hd" na końcu
                     if base.endswith("hd"):
                         names.append(base[:-2])
-                        
+
+        # Nazwy trafiają do ścieżki pliku cache i do URL-a — odrzuć wszystko poza bezpiecznymi znakami
+        names = [n for n in names if re.fullmatch(r"[A-Za-z0-9_\-]+", n)]
         return list(dict.fromkeys(names))
 
     def get_cached_path(self, sref, channel_name=""):
@@ -5840,11 +5842,13 @@ class EnigmaTVApp(App):
             except Exception:
                 pass
         old_apk = self._get_update_apk_path()
-        if os.path.exists(old_apk):
-            try:
-                os.remove(old_apk)
-            except Exception:
-                pass
+        legacy_apk = os.path.join(os.path.dirname(os.path.dirname(old_apk)), "update.apk")
+        for stale in (old_apk, legacy_apk):
+            if os.path.exists(stale):
+                try:
+                    os.remove(stale)
+                except Exception:
+                    pass
         self.apply_remote_settings()
         return sm
 
@@ -6010,10 +6014,10 @@ class EnigmaTVApp(App):
                 from jnius import autoclass
                 activity = autoclass("org.kivy.android.PythonActivity").mActivity
                 files_dir = activity.getFilesDir().getAbsolutePath()
-                return os.path.join(files_dir, "update.apk")
+                return os.path.join(files_dir, "updates", "update.apk")
             except Exception:
                 pass
-        return os.path.join(self.user_data_dir, "update.apk")
+        return os.path.join(self.user_data_dir, "updates", "update.apk")
 
     def _download_and_install_apk(self, url):
         if getattr(self, "_updating", False):

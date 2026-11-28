@@ -367,7 +367,7 @@ public class TvVlcController {
                     case MediaPlayer.Event.EncounteredError:
                         playbackState = -1;
                         lastStatus = "VLC BŁĄD: nie można otworzyć strumienia";
-                        Log.e(TAG, "VLC EncounteredError for url=" + currentUrl);
+                        Log.e(TAG, "VLC EncounteredError for url=" + redactUrl(currentUrl));
                         break;
                     case MediaPlayer.Event.EndReached:
                         playbackState = -1;
@@ -378,6 +378,14 @@ public class TvVlcController {
                 }
             }
         };
+    }
+
+    // Usuwa "user:haslo@" z adresu przed zapisaniem go do logcat
+    private static String redactUrl(String url) {
+        if (url == null) {
+            return "";
+        }
+        return url.replaceFirst("//[^/@]*@", "//***@");
     }
 
     public static String getStatus() {
@@ -2055,9 +2063,7 @@ def _create_file_paths(dist_dir):
     file_paths = xml_dir / "file_paths.xml"
     content = '''<?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="cache" path="." />
-    <files-path name="files" path="." />
-    <external-files-path name="external_files" path="." />
+    <files-path name="updates" path="updates/" />
 </paths>
 '''
     file_paths.write_text(content, encoding="utf-8")
