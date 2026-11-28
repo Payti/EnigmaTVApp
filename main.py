@@ -6325,6 +6325,37 @@ class EnigmaTVApp(App):
         except Exception as e:
             self._show_update_error(f"Błąd instalacji: {e}")
 
+    def on_pause(self):
+        """Aplikacja schodzi w tło (np. HOME): zwolnij strumień, żeby nie grał dalej i nie blokował tunera."""
+        self._resume_playback = False
+        try:
+            if self.video_backend.is_playing:
+                if is_e2iplayer_sref(getattr(self.video_backend, "current_sref", "")):
+                    active_ip = getattr(self.main_screen, "_active_stream_ip", "") or self.config_data.get("ip", "")
+                    notify_e2i_proxy_stop(self.config_data, ip_override=active_ip)
+                self.main_screen._cancel_failover_monitor()
+                self.video_backend.hide()
+                self._resume_playback = True
+        except Exception as e:
+            print(f"[LIFECYCLE] on_pause: {e}", flush=True)
+        return True
+
+    def on_resume(self):
+        if getattr(self, "_resume_playback", False):
+            self._resume_playback = False
+            Clock.schedule_once(self._resume_after_pause, 0.4)
+
+    def _resume_after_pause(self, dt):
+        ms = self.main_screen
+        cur = self.root.current if self.root else ""
+        if cur == "player" and ms.playing_item:
+            ms.play_channel_fullscreen(ms.playing_item)
+        elif cur == "main":
+            ms._on_enter_resume_pig(0)
+        elif cur == "epg" and ms.playing_item:
+            ms._start_pig_for_item(ms.playing_item, save_last=False)
+            Clock.schedule_once(lambda _dt: self.epg_screen._sync_pig(), 0.3)
+
     def on_stop(self):
         self.set_android_key_capture(False)
         if is_e2iplayer_sref(getattr(self.video_backend, "current_sref", "")):
