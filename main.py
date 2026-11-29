@@ -39,7 +39,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "1.81"
+APP_VERSION = "1.9"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -65,6 +65,15 @@ PIG_MODES = [
     ("follow", "Auto (podąża za kursorem)"),
     ("enigma2", "Enigma2 (ostatni oglądany)"),
 ]
+
+DEINTERLACE_MODES = [
+    ("off", "Wyłączony (domyślny)"),
+    ("yadif2x", "50p Yadif 2x (zalecany — najlepsza płynność)"),
+    ("linear", "50p Linear (lekki — dla słabszych boxów)"),
+    ("bob", "50p Bob (najlżejszy)"),
+]
+
+_UHD_4K_RE = re.compile(r"(?:^|[^a-z0-9])(?:4k\d*|uhd\d*|2160p?)(?:$|[^a-z])", re.IGNORECASE)
 
 REMOTE_MODES = [
     ("android", "Android (domyślny)"),
@@ -611,6 +620,26 @@ def pig_mode_label(mode_key):
     return PIG_MODES[0][1]
 
 
+def deinterlace_mode_label(mode_key):
+    for k, lbl in DEINTERLACE_MODES:
+        if k == mode_key:
+            return lbl
+    return DEINTERLACE_MODES[0][1]
+
+
+def normalize_deinterlace_mode(mode_key):
+    mk = str(mode_key or "").strip().lower()
+    return mk if any(k == mk for k, _ in DEINTERLACE_MODES) else "off"
+
+
+def is_uhd_4k_channel(channel_name="", sref=""):
+    """Wykrywa kanały 4K UHD po nazwie, aby automatycznie ominąć deinterlace i zostawić pełne HW."""
+    name = clean_epg_text(channel_name or "", single_line=True)
+    if name and _UHD_4K_RE.search(name):
+        return True
+    return False
+
+
 def remote_mode_label(mode_key):
     for k, lbl in REMOTE_MODES:
         if k == mode_key:
@@ -841,6 +870,7 @@ class DesktopVLCBackend:
         self.is_playing = False
         self.is_embedded = False
         self._proc = None
+        self._deinterlace_mode = "off"
 
     @staticmethod
     def _find_vlc():
@@ -874,6 +904,9 @@ class DesktopVLCBackend:
     def set_infobar_hint(self, hint_text):
         pass
 
+    def set_deinterlace_mode(self, mode):
+        self._deinterlace_mode = normalize_deinterlace_mode(mode)
+
     def play_pig(self, url, sref, name, widget=None):
         vlc = self._find_vlc()
         if not vlc:
@@ -892,7 +925,11 @@ class DesktopVLCBackend:
         if not vlc:
             return False, f"Nie znaleziono VLC. URL: {url}"
         self._kill_previous()
-        self._proc = subprocess.Popen([vlc, "--fullscreen", "--no-video-title-show", url])
+        cmd = [vlc, "--fullscreen", "--no-video-title-show"]
+        if self._deinterlace_mode != "off" and not is_uhd_4k_channel(name, sref):
+            cmd.extend(["--deinterlace=1", f"--deinterlace-mode={self._deinterlace_mode}"])
+        cmd.append(url)
+        self._proc = subprocess.Popen(cmd)
         self.current_sref = sref
         self.is_playing = True
         return True, f"Pełny ekran VLC: {name}"
@@ -963,6 +1000,7 @@ class AndroidLibVLCBackend:
         self._volume = 100
         self._ctrl = None
         self._infobar_hint = ""
+        self._deinterlace_mode = "off"
 
     def _ensure_init(self):
         if self._initialized:
@@ -977,6 +1015,10 @@ class AndroidLibVLCBackend:
                     self._ctrl.setInfobarHint(self._infobar_hint)
                 except Exception:
                     pass
+            try:
+                self._ctrl.setDeinterlaceMode(self._deinterlace_mode)
+            except Exception:
+                pass
             return True
         except Exception:
             self._use_intent = True
@@ -1036,6 +1078,14 @@ class AndroidLibVLCBackend:
             except Exception:
                 pass
 
+    def set_deinterlace_mode(self, mode):
+        self._deinterlace_mode = normalize_deinterlace_mode(mode)
+        if self.is_embedded and self._ctrl:
+            try:
+                self._ctrl.setDeinterlaceMode(self._deinterlace_mode)
+            except Exception:
+                pass
+
     def sync_pig_widget(self, widget):
         if not self.is_embedded or not self.is_playing or not self._ctrl or not widget:
             return
@@ -1053,7 +1103,7 @@ class AndroidLibVLCBackend:
         self.current_sref = sref
         self.is_playing = True
         try:
-            self._ctrl.play(url, fx, fy, fw, fh, False)
+            self._ctrl.playWithOptions(url, fx, fy, fw, fh, False, False)
         except Exception as e:
             return False, f"Błąd startu PIG: {e}"
         if widget:
@@ -1066,8 +1116,9 @@ class AndroidLibVLCBackend:
             return False, f"Otwarto w zewnętrznym odtwarzaczu: {name}"
         self.current_sref = sref
         self.is_playing = True
+        allow_deint = (self._deinterlace_mode != "off") and (not is_uhd_4k_channel(name, sref))
         try:
-            self._ctrl.play(url, 0.0, 0.0, 1.0, 1.0, True)
+            self._ctrl.playWithOptions(url, 0.0, 0.0, 1.0, 1.0, True, bool(allow_deint))
         except Exception as e:
             return False, f"Błąd startu Fullscreen: {e}"
         if infobar_data:
@@ -2634,7 +2685,7 @@ class BouquetModal(ModalView):
 # EKRANY APLIKACJI
 # =============================================================================
 class SettingsScreen(Screen):
-    """Konfiguracja v1.8: Osobne dane i porty dekodera podstawowego/zapasowego, E2iStreamProxy, pikony, PIP i tryb pilota."""
+    """Konfiguracja v1.9: Dekoder podstawowy/zapasowy, E2iStreamProxy, pikony, PIP, deinterlace 25i->50p i tryb pilota."""
     KB_MODES = ["123", "abc", "ABC", "#@!"]
     KB_LAYOUTS = {
         "123": [
@@ -2682,11 +2733,12 @@ class SettingsScreen(Screen):
     IDX_E2I_PORT = 12
     IDX_PICON = 13
     IDX_PIG_MODE = 14
-    IDX_REMOTE_MODE = 15
+    IDX_DEINTERLACE = 15
+    IDX_REMOTE_MODE = 16
     # Przyciski dolne
-    IDX_BTN_SAVE = 16
-    IDX_BTN_CANCEL = 17
-    IDX_BTN_EXIT = 18
+    IDX_BTN_SAVE = 17
+    IDX_BTN_CANCEL = 18
+    IDX_BTN_EXIT = 19
 
     EDITABLE_FIELDS = (
         IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
@@ -2727,6 +2779,7 @@ class SettingsScreen(Screen):
         self.pad_r, self.pad_c = 1, 0
         self.picon_options = list(PICON_PRESETS)
         self.pig_mode_key = "follow"
+        self.deinterlace_mode_key = "off"
         self.remote_mode_key = "android"
         self.custom_keymap_draft = dict(DEFAULT_CUSTOM_KEYMAP_ANDROID)
         self.active_modal = None
@@ -2845,6 +2898,10 @@ class SettingsScreen(Screen):
             "Tryb podglądu PIP na liście", pig_mode_label("follow"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
+        self.deinterlace_field = TVSettingField(
+            "Konwertuj 25i na 50p (deinterlace)", deinterlace_mode_label("off"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
         self.remote_field = TVSettingField(
             "Tryb sterowania pilotem", remote_mode_label("android"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
@@ -2866,6 +2923,7 @@ class SettingsScreen(Screen):
             self.e2i_proxy_field,
             self.picon_field,
             self.pig_field,
+            self.deinterlace_field,
             self.remote_field,
         ]
 
@@ -3016,6 +3074,9 @@ class SettingsScreen(Screen):
         self.pig_mode_key = pm if any(k == pm for k, _ in PIG_MODES) else "follow"
         self.pig_field.text = pig_mode_label(self.pig_mode_key)
 
+        self.deinterlace_mode_key = normalize_deinterlace_mode(cfg.get("deinterlace_mode", "off"))
+        self.deinterlace_field.text = deinterlace_mode_label(self.deinterlace_mode_key)
+
         rm = cfg.get("remote_mode", "android")
         self.remote_mode_key = rm if any(k == rm for k, _ in REMOTE_MODES) else "android"
         self.custom_keymap_draft = normalize_custom_keymap(cfg.get("custom_keymap"))
@@ -3121,6 +3182,12 @@ class SettingsScreen(Screen):
         self.pig_mode_key = keys[(idx + step) % len(keys)]
         self.pig_field.text = pig_mode_label(self.pig_mode_key)
 
+    def _cycle_deinterlace_mode(self, step):
+        keys = [k for k, _ in DEINTERLACE_MODES]
+        idx = keys.index(self.deinterlace_mode_key) if self.deinterlace_mode_key in keys else 0
+        self.deinterlace_mode_key = keys[(idx + step) % len(keys)]
+        self.deinterlace_field.text = deinterlace_mode_label(self.deinterlace_mode_key)
+
     def _cycle_remote_mode(self, step, open_custom_if_selected=False):
         keys = [k for k, _ in REMOTE_MODES]
         idx = keys.index(self.remote_mode_key) if self.remote_mode_key in keys else 0
@@ -3200,6 +3267,9 @@ class SettingsScreen(Screen):
         elif idx == self.IDX_PIG_MODE:
             self._cycle_pig_mode(1)
             self.zone = "fields"
+        elif idx == self.IDX_DEINTERLACE:
+            self._cycle_deinterlace_mode(1)
+            self.zone = "fields"
         elif idx == self.IDX_REMOTE_MODE:
             self.zone = "fields"
             if self.remote_mode_key == "custom":
@@ -3263,6 +3333,8 @@ class SettingsScreen(Screen):
                     self.fields[self.field_idx].toggle()
                 elif self.field_idx == self.IDX_PIG_MODE:
                     self._cycle_pig_mode(1)
+                elif self.field_idx == self.IDX_DEINTERLACE:
+                    self._cycle_deinterlace_mode(1)
                 elif self.field_idx == self.IDX_REMOTE_MODE:
                     self._cycle_remote_mode(1, open_custom_if_selected=False)
                 elif self.field_idx == self.IDX_BTN_SAVE:
@@ -3278,6 +3350,8 @@ class SettingsScreen(Screen):
                     self._cycle_picon(1)
                 elif self.field_idx == self.IDX_PIG_MODE:
                     self._cycle_pig_mode(-1)
+                elif self.field_idx == self.IDX_DEINTERLACE:
+                    self._cycle_deinterlace_mode(-1)
                 elif self.field_idx == self.IDX_REMOTE_MODE:
                     self._cycle_remote_mode(-1, open_custom_if_selected=False)
                 elif self.field_idx == self.IDX_BTN_EXIT:
@@ -3294,6 +3368,9 @@ class SettingsScreen(Screen):
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_PIG_MODE:
                     self._cycle_pig_mode(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_DEINTERLACE:
+                    self._cycle_deinterlace_mode(1)
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_REMOTE_MODE:
                     if self.remote_mode_key == "custom":
@@ -3419,6 +3496,7 @@ class SettingsScreen(Screen):
             backup_stream_auth=self.backup_stream_auth_field.checked,
             picon_dir=self.picon_field.text.strip() or DEFAULT_PICON_DIR,
             pig_mode=self.pig_mode_key,
+            deinterlace_mode=self.deinterlace_mode_key,
             remote_mode=self.remote_mode_key,
             custom_keymap=self.custom_keymap_draft,
             e2i_proxy_port=e2i_port,
@@ -6184,6 +6262,9 @@ class EnigmaTVApp(App):
         rm = (self.config_data or {}).get("remote_mode", "android")
         return rm if any(k == rm for k, _ in REMOTE_MODES) else "android"
 
+    def get_deinterlace_mode(self):
+        return normalize_deinterlace_mode((self.config_data or {}).get("deinterlace_mode", "off"))
+
     def get_custom_keymap(self):
         return normalize_custom_keymap((self.config_data or {}).get("custom_keymap"))
 
@@ -6238,6 +6319,7 @@ class EnigmaTVApp(App):
             self.main_screen.refresh_remote_ui()
         if hasattr(self, "video_backend") and self.video_backend:
             self.video_backend.set_infobar_hint(self._build_infobar_hint_text())
+            self.video_backend.set_deinterlace_mode(self.get_deinterlace_mode())
 
     def open_epg_from(self, source_screen):
         ch = self.main_screen.playing_item if (source_screen == "player" and self.main_screen.playing_item) else self.main_screen.get_selected_channel()
@@ -6645,6 +6727,7 @@ class EnigmaTVApp(App):
         self._write_config_file()
 
     def save_config(self, ip, web_port, stream_port, picon_dir, pig_mode=None,
+                    deinterlace_mode=None,
                     username="", password="", stream_auth=False, e2i_proxy_port=DEFAULT_E2I_PROXY_PORT,
                     backup_ip="", backup_web_port="80", backup_stream_port="8001",
                     backup_username="", backup_password="", backup_stream_auth=False,
@@ -6669,6 +6752,10 @@ class EnigmaTVApp(App):
             self.config_data["pig_mode"] = pig_mode
         elif "pig_mode" not in self.config_data:
             self.config_data["pig_mode"] = "follow"
+        if deinterlace_mode is not None:
+            self.config_data["deinterlace_mode"] = normalize_deinterlace_mode(deinterlace_mode)
+        elif "deinterlace_mode" not in self.config_data:
+            self.config_data["deinterlace_mode"] = "off"
         if remote_mode is not None:
             self.config_data["remote_mode"] = remote_mode
         elif "remote_mode" not in self.config_data:

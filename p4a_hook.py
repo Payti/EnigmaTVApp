@@ -179,10 +179,13 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 public class TvVlcController {
     private static final String TAG = "TvVlcController";
@@ -211,6 +214,7 @@ public class TvVlcController {
     // Infobar Enigma2 (natywny Android overlay nad TextureView)
     private static LinearLayout infobar;
     private static TextView ibChannel;
+    private static TextView ibDeintBadge;
     private static TextView ibLiveBadge;
     private static TextView ibClock;
     private static TextView ibNowTime;
@@ -256,6 +260,13 @@ public class TvVlcController {
     private static volatile int lastVideoH = 0;
     private static volatile int lastSarNum = 0;
     private static volatile int lastSarDen = 0;
+    private static volatile double lastVideoFps = 0.0;
+
+    // Konwersja 25i -> 50p (deinterlace) z automatyczną ochroną 4K UHD
+    private static volatile String deinterlaceMode = "off"; // "off", "yadif2x", "linear", "bob"
+    private static volatile boolean streamDeintPipeline = false;
+    private static volatile String currentStreamDeintMode = "off";
+    private static final Set<String> uhdStreamKeys = Collections.synchronizedSet(new HashSet<String>());
 
     private static volatile String currentUrl = "";
     private static volatile String lastStatus = "";
@@ -307,9 +318,23 @@ public class TvVlcController {
                             lastSarNum = sarNum;
                             lastSarDen = sarDen;
                         }
+                        final boolean isUhd = (h >= 2000 || w >= 3600);
+                        final String uSnap = currentUrl;
+                        final int genSnap = playbackGen;
+                        if (isUhd && uSnap != null && !uSnap.isEmpty()) {
+                            uhdStreamKeys.add(redactUrl(uSnap));
+                        }
                         uiHandler.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (isUhd && streamDeintPipeline && active && inFullscreen
+                                        && genSnap == playbackGen && uSnap != null && uSnap.equals(currentUrl)) {
+                                    Log.i(TAG, "4K UHD detected (" + lastVideoW + "x" + lastVideoH
+                                            + ") — switching to full HW direct rendering");
+                                    playWithOptions(uSnap, 0.0, 0.0, 1.0, 1.0, true, false);
+                                    showTopPillUi("4K UHD: pełny tryb HW (bez deinterlace)", 3000);
+                                    return;
+                                }
                                 if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                                     refreshDynamicInfobarUi();
                                 }
@@ -408,6 +433,41 @@ public class TvVlcController {
         return trackMenuOpen;
     }
 
+    public static void setDeinterlaceMode(final String mode) {
+        if ("yadif2x".equals(mode) || "linear".equals(mode) || "bob".equals(mode)) {
+            deinterlaceMode = mode;
+        } else {
+            deinterlaceMode = "off";
+        }
+    }
+
+    public static String getDeinterlaceMode() {
+        return deinterlaceMode;
+    }
+
+    private static boolean isConvertingTo50p() {
+        if (!streamDeintPipeline || "off".equals(currentStreamDeintMode)) {
+            return false;
+        }
+        if (lastVideoH >= 2000 || lastVideoW >= 3600) {
+            return false;
+        }
+        return lastVideoFps >= 20.0 && lastVideoFps <= 32.0;
+    }
+
+    private static String deinterlaceShortTag() {
+        if ("yadif2x".equals(currentStreamDeintMode)) {
+            return "YADIF2X";
+        }
+        if ("linear".equals(currentStreamDeintMode)) {
+            return "LINEAR";
+        }
+        if ("bob".equals(currentStreamDeintMode)) {
+            return "BOB";
+        }
+        return "";
+    }
+
     private static Activity getActivity() {
         return PythonActivity.mActivity;
     }
@@ -460,13 +520,28 @@ public class TvVlcController {
         LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         topRow.addView(ibChannel, chLp);
 
+        ibDeintBadge = makeTv(a, 11.5f, Color.WHITE, true);
+        ibDeintBadge.setBackground(makeRoundedBg(
+                Color.rgb(26, 118, 182),
+                Color.rgb(112, 210, 252),
+                Math.max(1, dp(a, 1f)),
+                dp(a, 5)
+        ));
+        ibDeintBadge.setPadding(dp(a, 8), dp(a, 2), dp(a, 8), dp(a, 2));
+        ibDeintBadge.setText("25i→50p");
+        ibDeintBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams deintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        deintLp.setMargins(dp(a, 8), 0, 0, 0);
+        topRow.addView(ibDeintBadge, deintLp);
+
         ibLiveBadge = makeTv(a, 11.5f, Color.rgb(12, 24, 18), true);
         ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(76, 224, 138), 0, 0, dp(a, 5)));
         ibLiveBadge.setPadding(dp(a, 8), dp(a, 2), dp(a, 8), dp(a, 2));
         ibLiveBadge.setText("LIVE");
         LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        badgeLp.setMargins(dp(a, 10), 0, dp(a, 12), 0);
+        badgeLp.setMargins(dp(a, 8), 0, dp(a, 12), 0);
         topRow.addView(ibLiveBadge, badgeLp);
 
         ibClock = makeTv(a, 16.5f, Color.rgb(225, 240, 255), true);
@@ -1390,6 +1465,7 @@ public class TvVlcController {
                 if (vt.frameRateNum > 0 && vt.frameRateDen > 0) {
                     double fps = (double) vt.frameRateNum / (double) vt.frameRateDen;
                     if (fps > 1.0 && fps < 240.0) {
+                        lastVideoFps = fps;
                         if (sb.length() > 0) sb.append("  •  ");
                         if (Math.abs(fps - Math.rint(fps)) < 0.05) {
                             sb.append(Math.round(fps)).append(" fps");
@@ -1473,7 +1549,11 @@ public class TvVlcController {
             }
 
             if (sb.length() > 0) sb.append("   |   ");
-            sb.append("HW  •  ").append(ibSourceTag);
+            if (isConvertingTo50p()) {
+                sb.append("DEINT 50p (").append(deinterlaceShortTag()).append(")  •  ").append(ibSourceTag);
+            } else {
+                sb.append("HW  •  ").append(ibSourceTag);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "buildStreamDiagnostics error", t);
         } finally {
@@ -1538,8 +1618,18 @@ public class TvVlcController {
             }
         }
 
+        String diagText = buildStreamDiagnostics();
         if (ibStreamInfo != null) {
-            ibStreamInfo.setText(buildStreamDiagnostics());
+            ibStreamInfo.setText(diagText);
+        }
+        if (ibDeintBadge != null) {
+            if (isConvertingTo50p()) {
+                String tag = deinterlaceShortTag();
+                ibDeintBadge.setText(tag.isEmpty() ? "25i→50p" : ("25i→50p " + tag));
+                ibDeintBadge.setVisibility(View.VISIBLE);
+            } else {
+                ibDeintBadge.setVisibility(View.GONE);
+            }
         }
     }
 
@@ -1632,13 +1722,26 @@ public class TvVlcController {
     }
 
     public static void play(final String url, final double fx, final double fy, final double fw, final double fh, final boolean fullscreen) {
+        playWithOptions(url, fx, fy, fw, fh, fullscreen, fullscreen);
+    }
+
+    public static void playWithOptions(final String url, final double fx, final double fy, final double fw, final double fh,
+                                       final boolean fullscreen, final boolean allowDeinterlace) {
         final Activity activity = getActivity();
         if (activity == null || url == null || url.isEmpty()) {
             playbackState = -1;
             lastStatus = "VLC BŁĄD: brak aktywności lub URL";
             return;
         }
-        final boolean preSame = url.equals(currentUrl) && active && playbackState == 2;
+        final String reqMode = deinterlaceMode;
+        final String uKey = redactUrl(url);
+        final boolean wantDeint = fullscreen
+                && allowDeinterlace
+                && !"off".equals(reqMode)
+                && !uhdStreamKeys.contains(uKey);
+        final String targetDeintMode = wantDeint ? reqMode : "off";
+        final boolean samePipeline = (streamDeintPipeline == wantDeint) && targetDeintMode.equals(currentStreamDeintMode);
+        final boolean preSame = url.equals(currentUrl) && active && playbackState == 2 && samePipeline;
         final int reqGen = preSame ? playbackGen : ++playbackGen;
         if (!preSame) {
             playbackState = 1;
@@ -1652,16 +1755,23 @@ public class TvVlcController {
                         return;
                     }
                     ensureInitUi(activity);
-                    boolean samePlaying = url.equals(currentUrl) && active && mediaPlayer != null && mediaPlayer.isPlaying();
+                    boolean samePlaying = url.equals(currentUrl)
+                            && active
+                            && mediaPlayer != null
+                            && mediaPlayer.isPlaying()
+                            && (streamDeintPipeline == wantDeint)
+                            && targetDeintMode.equals(currentStreamDeintMode);
                     if (!samePlaying) {
                         trackMenuOpen = false;
                         customAudioMode = false;
                         pendingCustomAudioId = -1;
                         if (trackPanel != null) trackPanel.setVisibility(View.GONE);
+                        if (ibDeintBadge != null) ibDeintBadge.setVisibility(View.GONE);
                         lastVideoW = 0;
                         lastVideoH = 0;
                         lastSarNum = 0;
                         lastSarDen = 0;
+                        lastVideoFps = 0.0;
                         playbackState = 1;
                         recreateMediaPlayerUi(reqGen);
                     }
@@ -1677,9 +1787,17 @@ public class TvVlcController {
 
                     if (!samePlaying) {
                         currentUrl = url;
+                        streamDeintPipeline = wantDeint;
+                        currentStreamDeintMode = targetDeintMode;
                         lastStatus = "VLC: Łączenie...";
                         Media media = new Media(libVlc, Uri.parse(url));
                         media.setHWDecoderEnabled(true, false);
+                        if (wantDeint) {
+                            media.addOption(":no-mediacodec-dr");
+                            media.addOption(":no-omxil-dr");
+                            media.addOption(":deinterlace=1");
+                            media.addOption(":deinterlace-mode=" + targetDeintMode);
+                        }
                         boolean isE2iProxy = url.contains("/stream?ref=") || url.contains("/stream/");
                         int cacheMs = isE2iProxy ? 1800 : 800;
                         media.addOption(":network-caching=" + cacheMs);
@@ -1905,6 +2023,7 @@ public class TvVlcController {
                     }
                     if (videoView != null) videoView.setVisibility(View.GONE);
                     if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (ibDeintBadge != null) ibDeintBadge.setVisibility(View.GONE);
                     if (trackPanel != null) trackPanel.setVisibility(View.GONE);
                     if (topPill != null) topPill.setVisibility(View.GONE);
                 } catch (Throwable t) {
@@ -1912,9 +2031,12 @@ public class TvVlcController {
                 }
                 active = false;
                 inFullscreen = false;
+                streamDeintPipeline = false;
+                currentStreamDeintMode = "off";
                 currentUrl = "";
                 lastVideoW = 0;
                 lastVideoH = 0;
+                lastVideoFps = 0.0;
             }
         });
     }
@@ -1950,9 +2072,12 @@ public class TvVlcController {
                 }
                 active = false;
                 inFullscreen = false;
+                streamDeintPipeline = false;
+                currentStreamDeintMode = "off";
                 currentUrl = "";
                 lastVideoW = 0;
                 lastVideoH = 0;
+                lastVideoFps = 0.0;
             }
         });
     }
@@ -2149,7 +2274,7 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v1.81 (E2iStreamProxy + Failover + Custom Remote): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v1.9 (Deinterlace 25i->50p + Failover + Custom Remote): {target}")
 
 
 def _slim_gradle(dist_dir):

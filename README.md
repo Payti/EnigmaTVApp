@@ -39,14 +39,35 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 | :---: | :---: |
 | ![Sterowanie pilotem: tryb Enigma2](screenshots/11_sterowanie_pilot_e2.png) | ![Konfiguracja własnych klawiszy pilota](screenshots/12_sterowanie_pilot_user.png) |
 
+| Konwersja 25i → 50p (Ustawienia v1.9) | Infobar ze znacznikiem 25i→50p (v1.9) |
+| :---: | :---: |
+| ![Konwersja 25i na 50p](screenshots/14_convert_25i_50p.png) | ![Infobar ze znacznikiem 25i na 50p](screenshots/15_convert_25i_50p_infobar.png) |
+
 | Odtwarzanie kanału 4K UHD (H.265/HEVC) |
 | :---: |
 | ![Odtwarzanie kanału 4K UHD](screenshots/07_4k.png) |
 
 ---
 
-## Co nowego w v1.81
+## Co nowego w v1.9
 
+* **Konwersja 25i → 50p (deinterlace) w Ustawieniach:**
+  * W sekcji **OPCJE WSPÓLNE I STEROWANIE** dodano opcję **Konwertuj 25i na 50p (deinterlace)** przełączaną pilotem w czterech trybach:
+    * `Wyłączony (domyślny)` — pełne dekodowanie sprzętowe Direct Rendering (`HW`),
+    * `50p Yadif 2x (zalecany — najlepsza płynność)` — zaawansowana interpolacja czasowo-przestrzenna 25i → 50p,
+    * `50p Linear (lekki — dla słabszych boxów)` — płynne 50p z interpolacją liniową przy niższym obciążeniu CPU,
+    * `50p Bob (najlżejszy)` — minimalne obciążenie procesora.
+  * Konwersja uruchamia się wyłącznie na pełnym ekranie — podgląd PIP na liście kanałów pozostaje w szybkim trybie sprzętowym `HW`.
+* **Dwustopniowa automatyczna ochrona kanałów 4K UHD:**
+  * Kanały 4K/UHD (rozpoznawane zarówno po nazwie przed startem strumienia, jak i po rozdzielczości w locie `≥ 3600×2000`) automatycznie pomijają deinterlace i uruchamiają się w pełnym trybie sprzętowym `HW` bez przycinania.
+* **Czytelne wskaźniki konwersji na pasku Infobar:**
+  * Podczas aktywnej konwersji kanału `25 fps` w górnym wierszu obok `LIVE` pojawia się niebieska etykieta **`25i→50p YADIF2X`** / **`LINEAR`** / **`BOB`**, a na końcu dolnej linii diagnostycznej znacznik **`DEINT 50p (...)`** (początkowe parametry strumienia pozostają bez zmian).
+  * Dla opcji `Wyłączony`, kanałów `4K UHD` oraz natywnych strumieni `50 fps` znacznik konwersji pozostaje ukryty.
+
+<details>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v1.81)</strong></summary>
+
+### v1.81
 * **Bezpieczniejsze aktualizacje OTA i poprawione porównywanie wersji:**
   * Wymuszona pełna weryfikacja certyfikatów TLS (`certifi`), walidacja zaufanego źródła pliku APK (`github.com` / `*.githubusercontent.com` również po przekierowaniach) oraz sprawdzanie sumy kontrolnej **SHA-256** udostępnianej w wydaniu GitHub.
   * Zawężony zakres `FileProvider` wyłącznie do podkatalogu `files/updates/` oraz poprawiony algorytm porównywania numerów wersji (`1.7 < 1.71 < 1.8 < 1.81 < 2.0`).
@@ -64,9 +85,6 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
   * W widoku *Info EPG* dodano opóźnienie (`0,35 s`) wyszukiwania podobnych audycji przy przewijaniu, zablokowano wywoływanie kolorowych funkcji EPG fizycznymi cyframi `1`–`4` pilota oraz dodano komunikat przy wysyłaniu timera na dekoder zapasowy.
 * **Poprawki budowania (CI / hook):**
   * Twarde przerwanie buildu w `p4a_hook.py`, gdyby patch pilota w `PythonActivity.java` nie został zaaplikowany, oraz bezpieczne nazewnictwo artefaktów CI dla gałęzi z ukośnikiem `/`.
-
-<details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v1.8)</strong></summary>
 
 ### v1.8
 * **Niezależne dane logowania i porty dla dekodera podstawowego oraz zapasowego:**
@@ -123,6 +141,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ## Najważniejsze funkcje
 
+- **Konwersja 25i → 50p (deinterlace) z ochroną 4K UHD** — cztery tryby do wyboru w Ustawieniach (*Wyłączony*, *50p Yadif 2x*, *50p Linear*, *50p Bob*) zwiększające płynność kanałów z przeplotem (np. `1080i` w sporcie i na paskach informacyjnych), z automatycznym zachowaniem pełnego trybu `HW` dla kanałów 4K UHD oraz czytelnymi wskaźnikami na pasku Infobar.
 - **Trzy tryby sterowania pilotem** — *Android (domyślny)*, *Enigma2 (jak w dekoderze)* oraz *Własne (konfiguracja klawiszy)* z uczeniem przycisków pilota i zapisem ustawień.
 - **Dekoder zapasowy (Failover) z własną konfiguracją** — opcjonalny drugi tuner Enigma2 z niezależnymi portami (`OpenWebif`, `strumień`) i danymi logowania (`HTTP Basic Auth` + autoryzacja strumienia). Przy błędzie startu, zerwaniu strumienia w trakcie oglądania lub braku odpowiedzi dekodera podstawowego aplikacja automatycznie przełącza strumień (pełny ekran i PIP), ładowanie bukietów oraz pełny przewodnik EPG na dekoder zapasowy.
 
@@ -132,7 +151,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 - **Dwa tryby podglądu PIP (PIG) na liście kanałów:**
   - *Enigma2 (ostatni oglądany)* — po uruchomieniu odtwarza ostatni oglądany kanał, a przeglądanie listy i bukietów nie przerywa podglądu.
   - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po ok. 1 s postoju na wybranym kanale.
-- **Infobar w stylu Enigma2 (pod `OK` na pełnym ekranie)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, FPS, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bitrate (Mbps) oraz zgubione klatki.
+- **Infobar w stylu Enigma2 (pod `OK` na pełnym ekranie)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, FPS, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bitrate (Mbps), zgubione klatki oraz tryb dekodowania (`HW` / `DEINT 50p`).
 - **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub i Teletext oraz możliwością ich wyłączenia.
 - **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, okresowe odświeżanie `now/next`, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne dodawanie timerów nagrywania na dekoderze (z obsługą failover na dekoder zapasowy).
 - **Bezpieczne aktualizacje OTA z GitHuba** — sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 oraz instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
@@ -236,14 +255,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.81-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.9-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-1.81-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-1.9-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -256,7 +275,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.81-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.9-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
