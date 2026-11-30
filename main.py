@@ -39,7 +39,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "1.9"
+APP_VERSION = "1.91"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
