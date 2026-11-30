@@ -53,7 +53,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 * **Znacznie płynniejszy obraz bez mikro-przycięć (`SurfaceView` + synchronizacja PCR):**
   * Przeniesiono renderowanie wideo z `TextureView` na **`SurfaceView`** (`setZOrderMediaOverlay(true)`), dzięki czemu obraz trafia bezpośrednio do sprzętowej warstwy *Hardware Overlay* (`SurfaceFlinger` / VSync) z pominięciem kompozytora GPU aplikacji.
-  * Usunięto flagę `--clock-jitter=0` (przywracając adaptacyjną kompensację dryfu zegara PCR w LibVLC) i zwiększono bufor live (`1200 ms` dla DVB, `2000 ms` dla E2iStreamProxy), eliminując szarpnięcia i resety bufora przy drobnych wahaniach sieci.
+  * Usunięto flagę `--clock-jitter=0` (przywracając adaptacyjną kompensację dryfu zegara PCR w LibVLC) i zwiększono bufor live, eliminując szarpnięcia i resety bufora przy drobnych wahaniach sieci.
 * **Automatyczne dopasowanie odświeżania ekranu (`Auto 50/60 Hz`):**
   * W Ustawieniach (sekcja **OPCJE WSPÓLNE I STEROWANIE**) dodano opcję **Dopasuj odświeżanie ekranu (Auto 50/60 Hz)** (domyślnie włączoną).
   * Na przystawkach obsługujących tryby `Display.Mode` (np. **Xiaomi Mi Box 4K**) aplikacja automatycznie przełącza wyjście HDMI na natywne **`50.0 Hz`** dla kanałów DVB `25/50 fps` (likwidując judder `50→60 Hz`) i utrzymuje ten tryb w ramach sesji bez mrugania ekranem przy zappingu, a po wyjściu przywraca tryb systemowy.
@@ -62,7 +62,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
   * Przy aktywnym trybie deinterlace (`Yadif 2x` / `Linear` / `Bob`) odtwarzacz jawnie uruchamia dekodowanie programowe FFmpeg (`avcodec`) zamiast sprzętowego `MediaCodec` (`media.codec` spada do `0%`), co usuwa narzut kopiowania ramek na Amlogic i przyspiesza start kanałów na MediaTek.
   * Poprawiono wyświetlanie znaczników na Infobarze (`25i→50p` oraz `DEINT 50p` / `SW+DEINT` / `SW`) — dla opcji `Wyłączony`, podglądu PIP oraz kanałów `4K UHD` nadal działa pełny tryb sprzętowy `HW`.
 * **Łagodniejszy failover na dekoder zapasowy (odporny na Wi-Fi):**
-  * Wydłużono czas oczekiwania na start strumienia (`12 s` dla DVB, `20 s` dla E2iStreamProxy) oraz dodano czas karencji przy chwilowych błędach (`4,5 s` dla działającego strumienia, `2,5 s` podczas startu), dzięki czemu chwilowe wahania po Wi-Fi pozwalają LibVLC odzyskać strumień bez przedwczesnego przełączania na dekoder zapasowy.
+  * Wydłużono czas oczekiwania na start strumienia oraz dodano czas karencji przy chwilowych błędach (`4,5 s` dla działającego strumienia, `2,5 s` podczas startu), dzięki czemu chwilowe wahania po Wi-Fi pozwalają LibVLC odzyskać strumień bez przedwczesnego przełączania na dekoder zapasowy.
 * **Aktualizacja OTA (`versionCode = 1024195`):**
   * Podbity `android.numeric_version = 1024195` zapewnia bezproblemową aktualizację z pilota nad wszystkimi poprzednimi wydaniami (`v1.4`–`v1.91`).
 
