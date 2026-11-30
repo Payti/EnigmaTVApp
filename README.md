@@ -63,6 +63,8 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 * **Czytelne wskaźniki konwersji na pasku Infobar:**
   * Podczas aktywnej konwersji kanału `25 fps` w górnym wierszu obok `LIVE` pojawia się niebieska etykieta **`25i→50p YADIF2X`** / **`LINEAR`** / **`BOB`**, a na końcu dolnej linii diagnostycznej znacznik **`DEINT 50p (...)`** (początkowe parametry strumienia pozostają bez zmian).
   * Dla opcji `Wyłączony`, kanałów `4K UHD` oraz natywnych strumieni `50 fps` znacznik konwersji pozostaje ukryty.
+* **Poprawka aktualizacji OTA (`versionCode`):**
+  * Ustawiono jawny `android.numeric_version = 1024191` w `buildozer.spec`, dzięki czemu aktualizacja OTA z poziomu pilota przebiega poprawnie zarówno na starszych wersjach Android TV (9 / 11), jak i na nowszych (Android / Google TV 14+) z wersji `v1.4`–`v1.81` bez konieczności odinstalowywania aplikacji.
 
 <details>
 <summary><strong>Historia wcześniejszych zmian (v1.0 – v1.81)</strong></summary>
