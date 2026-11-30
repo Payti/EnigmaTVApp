@@ -39,7 +39,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 | :---: | :---: |
 | ![Sterowanie pilotem: tryb Enigma2](screenshots/11_sterowanie_pilot_e2.png) | ![Konfiguracja własnych klawiszy pilota](screenshots/12_sterowanie_pilot_user.png) |
 
-| Konwersja 25i → 50p (Ustawienia v1.9) | Infobar ze znacznikiem 25i→50p (v1.9) |
+| Konwersja 25i → 50p (Ustawienia v1.91) | Infobar ze znacznikiem 25i→50p (v1.91) |
 | :---: | :---: |
 | ![Konwersja 25i na 50p](screenshots/14_convert_25i_50p.png) | ![Infobar ze znacznikiem 25i na 50p](screenshots/15_convert_25i_50p_infobar.png) |
 
@@ -49,7 +49,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v1.9
+## Co nowego w v1.91
 
 * **Konwersja 25i → 50p (deinterlace) w Ustawieniach:**
   * W sekcji **OPCJE WSPÓLNE I STEROWANIE** dodano opcję **Konwertuj 25i na 50p (deinterlace)** przełączaną pilotem w czterech trybach:
@@ -255,14 +255,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.9-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.91-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-1.9-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-1.91-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -275,7 +275,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.9-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.91-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
