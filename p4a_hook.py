@@ -149,16 +149,21 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
-import android.view.TextureView;
+import android.view.Surface;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -209,9 +214,9 @@ public class TvVlcController {
 
     private static LibVLC libVlc;
     private static MediaPlayer mediaPlayer;
-    private static TextureView videoView;
+    private static SurfaceView videoView;
 
-    // Infobar Enigma2 (natywny Android overlay nad TextureView)
+    // Infobar Enigma2 (natywny Android overlay nad SurfaceView)
     private static LinearLayout infobar;
     private static TextView ibChannel;
     private static TextView ibDeintBadge;
@@ -267,6 +272,11 @@ public class TvVlcController {
     private static volatile boolean streamDeintPipeline = false;
     private static volatile String currentStreamDeintMode = "off";
     private static final Set<String> uhdStreamKeys = Collections.synchronizedSet(new HashSet<String>());
+
+    // Synchronizacja odświeżania ekranu (Auto 50/60 Hz + Surface.setFrameRate na Android 11+)
+    private static volatile boolean autoRefreshRate = true;
+    private static volatile int appliedDisplayModeId = 0;
+    private static volatile float appliedSurfaceFrameRate = 0f;
 
     private static volatile String currentUrl = "";
     private static volatile String lastStatus = "";
@@ -335,6 +345,9 @@ public class TvVlcController {
                                     showTopPillUi("4K UHD: pełny tryb HW (bez deinterlace)", 3000);
                                     return;
                                 }
+                                if (active && inFullscreen) {
+                                    applyRefreshRateSyncUi(getActivity());
+                                }
                                 if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                                     refreshDynamicInfobarUi();
                                 }
@@ -383,6 +396,9 @@ public class TvVlcController {
                         uiHandler.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (active && inFullscreen) {
+                                    applyRefreshRateSyncUi(getActivity());
+                                }
                                 if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                                     refreshDynamicInfobarUi();
                                 }
@@ -439,10 +455,195 @@ public class TvVlcController {
         } else {
             deinterlaceMode = "off";
         }
+        Log.i(TAG, "setDeinterlaceMode: " + deinterlaceMode);
     }
 
     public static String getDeinterlaceMode() {
         return deinterlaceMode;
+    }
+
+    public static void setAutoRefreshRate(final boolean enabled) {
+        autoRefreshRate = enabled;
+        Log.i(TAG, "setAutoRefreshRate: " + enabled);
+        final Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (!enabled) {
+                    restoreDisplayRefreshRateUi(activity);
+                } else if (active && inFullscreen) {
+                    applyRefreshRateSyncUi(activity);
+                }
+            }
+        });
+    }
+
+    private static void probeVideoFpsFromTracks() {
+        if (mediaPlayer == null) {
+            return;
+        }
+        IMedia m = null;
+        try {
+            IMedia.VideoTrack vt = null;
+            m = mediaPlayer.getMedia();
+            IMedia.Track[] freshTracks = getFreshTracks(m);
+            if (freshTracks != null) {
+                for (IMedia.Track tr : freshTracks) {
+                    if (tr instanceof IMedia.VideoTrack) {
+                        IMedia.VideoTrack cand = (IMedia.VideoTrack) tr;
+                        if (vt == null || (vt.frameRateNum <= 0 && cand.frameRateNum > 0)) {
+                            vt = cand;
+                        }
+                    }
+                }
+            }
+            if (vt == null || vt.frameRateNum <= 0) {
+                try {
+                    IMedia.VideoTrack curVt = mediaPlayer.getCurrentVideoTrack();
+                    if (curVt != null && curVt.frameRateNum > 0) {
+                        vt = curVt;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (vt != null && vt.frameRateNum > 0 && vt.frameRateDen > 0) {
+                double fps = (double) vt.frameRateNum / (double) vt.frameRateDen;
+                if (fps > 1.0 && fps < 240.0) {
+                    lastVideoFps = fps;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (m != null) {
+                try {
+                    m.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void applyRefreshRateSyncUi(Activity activity) {
+        if (!autoRefreshRate || activity == null) {
+            return;
+        }
+        if (lastVideoFps <= 0.0) {
+            probeVideoFpsFromTracks();
+        }
+        float contentFps = isConvertingTo50p() ? 50.0f : (float) lastVideoFps;
+        if (contentFps <= 1.0f) {
+            return;
+        }
+
+        // Dla 25 fps i 50 fps docelowym trybem HDMI jest 50.0 Hz (dokładna wielokrotność bez judderu)
+        float targetHz = 0f;
+        if ((contentFps >= 48.0f && contentFps <= 52.0f) || (contentFps >= 24.5f && contentFps <= 25.5f)) {
+            targetHz = 50.0f;
+        } else if ((contentFps >= 58.0f && contentFps <= 61.0f) || (contentFps >= 29.5f && contentFps <= 30.5f)) {
+            targetHz = 60.0f;
+        } else if (contentFps >= 23.5f && contentFps <= 24.2f) {
+            targetHz = contentFps;
+        }
+
+        // [1] Przełączenie trybu wyświetlania HDMI (Display.Mode) na urządzeniach z obsługą 50 Hz (np. Mi Box 4K)
+        if (inFullscreen && targetHz > 0f && Build.VERSION.SDK_INT >= 23) {
+            try {
+                Display disp = null;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        Method gd = Activity.class.getMethod("getDisplay");
+                        disp = (Display) gd.invoke(activity);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (disp == null && activity.getWindowManager() != null) {
+                    disp = activity.getWindowManager().getDefaultDisplay();
+                }
+                if (disp != null) {
+                    Display.Mode cur = disp.getMode();
+                    Display.Mode[] modes = disp.getSupportedModes();
+                    if (cur != null && modes != null && modes.length > 1) {
+                        Display.Mode best = null;
+                        float bestDiff = 999f;
+                        for (Display.Mode dm : modes) {
+                            if (dm.getPhysicalWidth() == cur.getPhysicalWidth()
+                                    && dm.getPhysicalHeight() == cur.getPhysicalHeight()) {
+                                float diff = Math.abs(dm.getRefreshRate() - targetHz);
+                                if (diff < bestDiff) {
+                                    bestDiff = diff;
+                                    best = dm;
+                                }
+                            }
+                        }
+                        if (best != null && bestDiff <= 0.6f) {
+                            int bestId = best.getModeId();
+                            if (bestId != appliedDisplayModeId && bestId != cur.getModeId()) {
+                                Window win = activity.getWindow();
+                                if (win != null) {
+                                    WindowManager.LayoutParams wlp = win.getAttributes();
+                                    wlp.preferredDisplayModeId = bestId;
+                                    win.setAttributes(wlp);
+                                    appliedDisplayModeId = bestId;
+                                    Log.i(TAG, "DisplayMode -> id=" + bestId + " "
+                                            + best.getPhysicalWidth() + "x" + best.getPhysicalHeight()
+                                            + " @" + best.getRefreshRate() + "Hz (src=" + contentFps + "fps)");
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "applyDisplayMode failed", t);
+            }
+        }
+
+        // [2] Zgłoszenie kadencji klatek do SurfaceFlinger (Android 11 / API 30+, np. Philips TV)
+        if (Build.VERSION.SDK_INT >= 30 && videoView != null && videoView.getHolder() != null) {
+            try {
+                Surface surf = videoView.getHolder().getSurface();
+                if (surf != null && surf.isValid() && Math.abs(contentFps - appliedSurfaceFrameRate) > 0.2f) {
+                    Method sfr = Surface.class.getMethod("setFrameRate", float.class, int.class);
+                    // 1 = Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                    sfr.invoke(surf, contentFps, 1);
+                    appliedSurfaceFrameRate = contentFps;
+                    Log.i(TAG, "Surface.setFrameRate -> " + contentFps + " fps");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void restoreDisplayRefreshRateUi(Activity activity) {
+        if (appliedDisplayModeId != 0 && activity != null && Build.VERSION.SDK_INT >= 23) {
+            try {
+                Window win = activity.getWindow();
+                if (win != null) {
+                    WindowManager.LayoutParams wlp = win.getAttributes();
+                    if (wlp.preferredDisplayModeId != 0) {
+                        wlp.preferredDisplayModeId = 0;
+                        win.setAttributes(wlp);
+                        Log.i(TAG, "DisplayMode restored -> system default");
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            appliedDisplayModeId = 0;
+        }
+        if (appliedSurfaceFrameRate != 0f && Build.VERSION.SDK_INT >= 30
+                && videoView != null && videoView.getHolder() != null) {
+            try {
+                Surface surf = videoView.getHolder().getSurface();
+                if (surf != null && surf.isValid()) {
+                    Method sfr = Surface.class.getMethod("setFrameRate", float.class, int.class);
+                    sfr.invoke(surf, 0f, 0);
+                }
+            } catch (Throwable ignored) {
+            }
+            appliedSurfaceFrameRate = 0f;
+        }
     }
 
     private static boolean isConvertingTo50p() {
@@ -779,16 +980,17 @@ public class TvVlcController {
             return;
         }
         ArrayList<String> opts = new ArrayList<String>();
-        opts.add("--network-caching=800");
-        opts.add("--live-caching=800");
-        opts.add("--clock-jitter=0");
+        opts.add("--network-caching=1200");
+        opts.add("--live-caching=1200");
         opts.add("--http-reconnect");
 
         libVlc = new LibVLC(activity, opts);
         recreateMediaPlayerUi(playbackGen);
 
         final FrameLayout content = (FrameLayout) activity.findViewById(android.R.id.content);
-        videoView = new TextureView(activity);
+        videoView = new SurfaceView(activity);
+        // Bezpośrednia warstwa HWC (SurfaceFlinger / VSync) nad Kivy SDL, ale pod Infobarem i menu Audio/Napisy
+        videoView.setZOrderMediaOverlay(true);
         // Dopóki obraz jest widoczny, system nie wygasza ekranu ani nie włącza wygaszacza
         videoView.setKeepScreenOn(true);
         videoView.setVisibility(View.GONE);
@@ -1551,6 +1753,13 @@ public class TvVlcController {
             if (sb.length() > 0) sb.append("   |   ");
             if (isConvertingTo50p()) {
                 sb.append("DEINT 50p (").append(deinterlaceShortTag()).append(")  •  ").append(ibSourceTag);
+            } else if (streamDeintPipeline && !"off".equals(currentStreamDeintMode)) {
+                String dtag = deinterlaceShortTag();
+                if (lastVideoFps <= 0.0 && !dtag.isEmpty()) {
+                    sb.append("SW+DEINT (").append(dtag).append(")  •  ").append(ibSourceTag);
+                } else {
+                    sb.append("SW  •  ").append(ibSourceTag);
+                }
             } else {
                 sb.append("HW  •  ").append(ibSourceTag);
             }
@@ -1630,6 +1839,9 @@ public class TvVlcController {
             } else {
                 ibDeintBadge.setVisibility(View.GONE);
             }
+        }
+        if (active && inFullscreen) {
+            applyRefreshRateSyncUi(getActivity());
         }
     }
 
@@ -1772,6 +1984,7 @@ public class TvVlcController {
                         lastSarNum = 0;
                         lastSarDen = 0;
                         lastVideoFps = 0.0;
+                        appliedSurfaceFrameRate = 0f;
                         playbackState = 1;
                         recreateMediaPlayerUi(reqGen);
                     }
@@ -1791,15 +2004,21 @@ public class TvVlcController {
                         currentStreamDeintMode = targetDeintMode;
                         lastStatus = "VLC: Łączenie...";
                         Media media = new Media(libVlc, Uri.parse(url));
-                        media.setHWDecoderEnabled(true, false);
                         if (wantDeint) {
+                            // Jawne dekodowanie programowe (avcodec) + filtr deinterlace:
+                            // zapewnia prawdziwe 25i->50p także na Amlogic (Mi Box 4K), gdzie OMX nie spada sam na SW.
+                            media.setHWDecoderEnabled(false, false);
                             media.addOption(":no-mediacodec-dr");
                             media.addOption(":no-omxil-dr");
                             media.addOption(":deinterlace=1");
                             media.addOption(":deinterlace-mode=" + targetDeintMode);
+                            Log.i(TAG, "playWithOptions: SW+DEINT mode=" + targetDeintMode + " fs=" + fullscreen);
+                        } else {
+                            media.setHWDecoderEnabled(true, false);
+                            Log.i(TAG, "playWithOptions: HW direct mode=" + reqMode + " allowDeint=" + allowDeinterlace + " fs=" + fullscreen);
                         }
                         boolean isE2iProxy = url.contains("/stream?ref=") || url.contains("/stream/");
-                        int cacheMs = isE2iProxy ? 1800 : 800;
+                        int cacheMs = isE2iProxy ? 2000 : 1200;
                         media.addOption(":network-caching=" + cacheMs);
                         media.addOption(":live-caching=" + cacheMs);
                         mediaPlayer.setMedia(media);
@@ -2037,6 +2256,7 @@ public class TvVlcController {
                 lastVideoW = 0;
                 lastVideoH = 0;
                 lastVideoFps = 0.0;
+                appliedSurfaceFrameRate = 0f;
             }
         });
     }
@@ -2078,6 +2298,7 @@ public class TvVlcController {
                 lastVideoW = 0;
                 lastVideoH = 0;
                 lastVideoFps = 0.0;
+                restoreDisplayRefreshRateUi(activity);
             }
         });
     }
@@ -2111,6 +2332,7 @@ public class TvVlcController {
                 active = false;
                 inFullscreen = false;
                 currentUrl = "";
+                restoreDisplayRefreshRateUi(activity);
                 try {
                     activity.finishAndRemoveTask();
                 } catch (Throwable t) {
@@ -2274,7 +2496,7 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v1.9 (Deinterlace 25i->50p + Failover + Custom Remote): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v1.92 (SW Deinterlace 25i->50p + Failover + Custom Remote): {target}")
 
 
 def _slim_gradle(dist_dir):

@@ -39,7 +39,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "1.91"
+APP_VERSION = "1.95"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -907,6 +907,9 @@ class DesktopVLCBackend:
     def set_deinterlace_mode(self, mode):
         self._deinterlace_mode = normalize_deinterlace_mode(mode)
 
+    def set_auto_refresh_rate(self, enabled):
+        pass
+
     def play_pig(self, url, sref, name, widget=None):
         vlc = self._find_vlc()
         if not vlc:
@@ -1001,6 +1004,7 @@ class AndroidLibVLCBackend:
         self._ctrl = None
         self._infobar_hint = ""
         self._deinterlace_mode = "off"
+        self._auto_refresh_rate = True
 
     def _ensure_init(self):
         if self._initialized:
@@ -1017,6 +1021,10 @@ class AndroidLibVLCBackend:
                     pass
             try:
                 self._ctrl.setDeinterlaceMode(self._deinterlace_mode)
+            except Exception:
+                pass
+            try:
+                self._ctrl.setAutoRefreshRate(bool(self._auto_refresh_rate))
             except Exception:
                 pass
             return True
@@ -1083,6 +1091,14 @@ class AndroidLibVLCBackend:
         if self.is_embedded and self._ctrl:
             try:
                 self._ctrl.setDeinterlaceMode(self._deinterlace_mode)
+            except Exception:
+                pass
+
+    def set_auto_refresh_rate(self, enabled):
+        self._auto_refresh_rate = bool(enabled)
+        if self.is_embedded and self._ctrl:
+            try:
+                self._ctrl.setAutoRefreshRate(self._auto_refresh_rate)
             except Exception:
                 pass
 
@@ -2154,10 +2170,12 @@ class TVSettingField(ButtonBehavior, BoxLayout):
 
 class TVCheckboxField(ButtonBehavior, BoxLayout):
     """Checkbox przyjazny pilotowi Android TV."""
-    def __init__(self, title, checked=False, hint="[OK/◄►]", **kwargs):
+    def __init__(self, title, checked=False, hint="[OK/◄►]", on_text="WŁ (login:hasło@)", off_text="WYŁ (domyślnie)", **kwargs):
         super().__init__(orientation="horizontal", padding=(dp(10), dp(4)), spacing=dp(8), **kwargs)
         self._checked = bool(checked)
         self._focused = False
+        self._on_text = on_text
+        self._off_text = off_text
         with self.canvas.before:
             self._bg_col = Color(0.065, 0.082, 0.115, 0.95)
             self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(7)])
@@ -2201,12 +2219,12 @@ class TVCheckboxField(ButtonBehavior, BoxLayout):
         if self._checked:
             self.box_lbl.text = "[✓]"
             self.box_lbl.color = C_MINT
-            self.state_lbl.text = "WŁ (login:hasło@)"
+            self.state_lbl.text = self._on_text
             self.state_lbl.color = C_MINT
         else:
             self.box_lbl.text = "[  ]"
             self.box_lbl.color = C_MUTED
-            self.state_lbl.text = f"WYŁ  •  {self._hint}" if self._focused else "WYŁ (domyślnie)"
+            self.state_lbl.text = f"WYŁ  •  {self._hint}" if self._focused else self._off_text
             self.state_lbl.color = C_GRAY if self._focused else C_MUTED
 
         if self._focused:
@@ -2734,11 +2752,12 @@ class SettingsScreen(Screen):
     IDX_PICON = 13
     IDX_PIG_MODE = 14
     IDX_DEINTERLACE = 15
-    IDX_REMOTE_MODE = 16
+    IDX_AUTO_REFRESH = 16
+    IDX_REMOTE_MODE = 17
     # Przyciski dolne
-    IDX_BTN_SAVE = 17
-    IDX_BTN_CANCEL = 18
-    IDX_BTN_EXIT = 19
+    IDX_BTN_SAVE = 18
+    IDX_BTN_CANCEL = 19
+    IDX_BTN_EXIT = 20
 
     EDITABLE_FIELDS = (
         IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
@@ -2752,7 +2771,7 @@ class SettingsScreen(Screen):
     )
     IP_FIELDS = (IDX_IP, IDX_BACKUP_IP)
     PORT_FIELDS = (IDX_WEB_PORT, IDX_STREAM_PORT, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT, IDX_E2I_PORT)
-    CHECKBOX_FIELDS = (IDX_STREAM_AUTH, IDX_BACKUP_STREAM_AUTH)
+    CHECKBOX_FIELDS = (IDX_STREAM_AUTH, IDX_BACKUP_STREAM_AUTH, IDX_AUTO_REFRESH)
 
     FIELD_NAMES = {
         IDX_IP: "Adres IP dekodera podstawowego",
@@ -2902,6 +2921,11 @@ class SettingsScreen(Screen):
             "Konwertuj 25i na 50p (deinterlace)", deinterlace_mode_label("off"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
+        self.auto_refresh_field = TVCheckboxField(
+            "Dopasuj odświeżanie ekranu (Auto 50/60 Hz)", checked=True,
+            on_text="WŁ (Auto)", off_text="WYŁ",
+            size_hint_y=None, height=chk_h,
+        )
         self.remote_field = TVSettingField(
             "Tryb sterowania pilotem", remote_mode_label("android"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
@@ -2924,6 +2948,7 @@ class SettingsScreen(Screen):
             self.picon_field,
             self.pig_field,
             self.deinterlace_field,
+            self.auto_refresh_field,
             self.remote_field,
         ]
 
@@ -3076,6 +3101,8 @@ class SettingsScreen(Screen):
 
         self.deinterlace_mode_key = normalize_deinterlace_mode(cfg.get("deinterlace_mode", "off"))
         self.deinterlace_field.text = deinterlace_mode_label(self.deinterlace_mode_key)
+
+        self.auto_refresh_field.checked = bool(cfg.get("auto_refresh_rate", True))
 
         rm = cfg.get("remote_mode", "android")
         self.remote_mode_key = rm if any(k == rm for k, _ in REMOTE_MODES) else "android"
@@ -3497,6 +3524,7 @@ class SettingsScreen(Screen):
             picon_dir=self.picon_field.text.strip() or DEFAULT_PICON_DIR,
             pig_mode=self.pig_mode_key,
             deinterlace_mode=self.deinterlace_mode_key,
+            auto_refresh_rate=self.auto_refresh_field.checked,
             remote_mode=self.remote_mode_key,
             custom_keymap=self.custom_keymap_draft,
             e2i_proxy_port=e2i_port,
@@ -5361,21 +5389,38 @@ class EnigmaChannelSelectionScreen(Screen):
         if not ctx or ctx["attempt_id"] != self._play_attempt_id or not self.video_backend.is_playing:
             self._cancel_failover_monitor()
             return
+        now = time.monotonic()
         pstate = self.video_backend.get_playback_state()
         st_txt = (self.video_backend.get_status() or "").upper()
         if pstate == 2:
             # Strumień podstawowy wystartował poprawnie — obserwuj dalej, na wypadek zerwania w trakcie
             ctx["live"] = True
+            ctx["err_since"] = None
             return
         if ctx.get("live"):
+            # Tolerancja na chwilowe przycięcia / utratę pakietów po Wi-Fi:
+            # pozwól LibVLC (--http-reconnect) odzyskać strumień zanim przełączysz na zapasowy.
             if pstate == -1:
-                self._trigger_backup_failover(ctx, reason="zerwany strumień")
+                err_since = ctx.get("err_since")
+                if err_since is None:
+                    ctx["err_since"] = now
+                    return
+                if (now - err_since) >= 4.5:
+                    self._trigger_backup_failover(ctx, reason="zerwany strumień")
+            else:
+                ctx["err_since"] = None
             return
         if pstate == -1 or "BŁĄD" in st_txt or "WYJĄTEK" in st_txt:
-            self._trigger_backup_failover(ctx, reason="błąd odtwarzania")
+            err_since = ctx.get("err_since")
+            if err_since is None:
+                ctx["err_since"] = now
+                return
+            if (now - err_since) >= 2.5:
+                self._trigger_backup_failover(ctx, reason="błąd odtwarzania")
             return
-        timeout_sec = 14.0 if ctx["is_e2i"] else 7.0
-        if (time.monotonic() - ctx["started_at"]) >= timeout_sec:
+        ctx["err_since"] = None
+        timeout_sec = 20.0 if ctx["is_e2i"] else 12.0
+        if (now - ctx["started_at"]) >= timeout_sec:
             self._trigger_backup_failover(ctx, reason="brak odpowiedzi")
 
     def _trigger_backup_failover(self, ctx, reason="błąd odtwarzania"):
@@ -6265,6 +6310,9 @@ class EnigmaTVApp(App):
     def get_deinterlace_mode(self):
         return normalize_deinterlace_mode((self.config_data or {}).get("deinterlace_mode", "off"))
 
+    def get_auto_refresh_rate(self):
+        return bool((self.config_data or {}).get("auto_refresh_rate", True))
+
     def get_custom_keymap(self):
         return normalize_custom_keymap((self.config_data or {}).get("custom_keymap"))
 
@@ -6320,6 +6368,7 @@ class EnigmaTVApp(App):
         if hasattr(self, "video_backend") and self.video_backend:
             self.video_backend.set_infobar_hint(self._build_infobar_hint_text())
             self.video_backend.set_deinterlace_mode(self.get_deinterlace_mode())
+            self.video_backend.set_auto_refresh_rate(self.get_auto_refresh_rate())
 
     def open_epg_from(self, source_screen):
         ch = self.main_screen.playing_item if (source_screen == "player" and self.main_screen.playing_item) else self.main_screen.get_selected_channel()
@@ -6727,7 +6776,7 @@ class EnigmaTVApp(App):
         self._write_config_file()
 
     def save_config(self, ip, web_port, stream_port, picon_dir, pig_mode=None,
-                    deinterlace_mode=None,
+                    deinterlace_mode=None, auto_refresh_rate=None,
                     username="", password="", stream_auth=False, e2i_proxy_port=DEFAULT_E2I_PROXY_PORT,
                     backup_ip="", backup_web_port="80", backup_stream_port="8001",
                     backup_username="", backup_password="", backup_stream_auth=False,
@@ -6756,6 +6805,10 @@ class EnigmaTVApp(App):
             self.config_data["deinterlace_mode"] = normalize_deinterlace_mode(deinterlace_mode)
         elif "deinterlace_mode" not in self.config_data:
             self.config_data["deinterlace_mode"] = "off"
+        if auto_refresh_rate is not None:
+            self.config_data["auto_refresh_rate"] = bool(auto_refresh_rate)
+        elif "auto_refresh_rate" not in self.config_data:
+            self.config_data["auto_refresh_rate"] = True
         if remote_mode is not None:
             self.config_data["remote_mode"] = remote_mode
         elif "remote_mode" not in self.config_data:

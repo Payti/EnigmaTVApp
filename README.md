@@ -7,7 +7,7 @@
 [![Last Commit](https://img.shields.io/github/last-commit/Payti/EnigmaTVApp?style=flat-square&label=Last%20Commit)](https://github.com/Payti/EnigmaTVApp/commits/main)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera. Odtwarzanie realizuje natywny silnik **LibVLC 3.6.0** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2), obsługując kanały **SD / HD / Full HD / 4K UHD** oraz streamy IPTV z bukietów.
+Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera. Odtwarzanie realizuje natywny silnik **LibVLC 3.6.0** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu, obsługując kanały **SD / HD / Full HD / 4K UHD** oraz streamy IPTV z bukietów.
 
 Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
@@ -39,7 +39,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 | :---: | :---: |
 | ![Sterowanie pilotem: tryb Enigma2](screenshots/11_sterowanie_pilot_e2.png) | ![Konfiguracja własnych klawiszy pilota](screenshots/12_sterowanie_pilot_user.png) |
 
-| Konwersja 25i → 50p (Ustawienia v1.91) | Infobar ze znacznikiem 25i→50p (v1.91) |
+| Konwersja 25i → 50p (Ustawienia) | Infobar ze znacznikiem 25i→50p |
 | :---: | :---: |
 | ![Konwersja 25i na 50p](screenshots/14_convert_25i_50p.png) | ![Infobar ze znacznikiem 25i na 50p](screenshots/15_convert_25i_50p_infobar.png) |
 
@@ -49,25 +49,35 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v1.91
+## Co nowego w v1.95
 
-* **Konwersja 25i → 50p (deinterlace) w Ustawieniach:**
-  * W sekcji **OPCJE WSPÓLNE I STEROWANIE** dodano opcję **Konwertuj 25i na 50p (deinterlace)** przełączaną pilotem w czterech trybach:
-    * `Wyłączony (domyślny)` — pełne dekodowanie sprzętowe Direct Rendering (`HW`),
-    * `50p Yadif 2x (zalecany — najlepsza płynność)` — zaawansowana interpolacja czasowo-przestrzenna 25i → 50p,
-    * `50p Linear (lekki — dla słabszych boxów)` — płynne 50p z interpolacją liniową przy niższym obciążeniu CPU,
-    * `50p Bob (najlżejszy)` — minimalne obciążenie procesora.
-  * Konwersja uruchamia się wyłącznie na pełnym ekranie — podgląd PIP na liście kanałów pozostaje w szybkim trybie sprzętowym `HW`.
-* **Dwustopniowa automatyczna ochrona kanałów 4K UHD:**
-  * Kanały 4K/UHD (rozpoznawane zarówno po nazwie przed startem strumienia, jak i po rozdzielczości w locie `≥ 3600×2000`) automatycznie pomijają deinterlace i uruchamiają się w pełnym trybie sprzętowym `HW` bez przycinania.
-* **Czytelne wskaźniki konwersji na pasku Infobar:**
-  * Podczas aktywnej konwersji kanału `25 fps` w górnym wierszu obok `LIVE` pojawia się niebieska etykieta **`25i→50p YADIF2X`** / **`LINEAR`** / **`BOB`**, a na końcu dolnej linii diagnostycznej znacznik **`DEINT 50p (...)`** (początkowe parametry strumienia pozostają bez zmian).
-  * Dla opcji `Wyłączony`, kanałów `4K UHD` oraz natywnych strumieni `50 fps` znacznik konwersji pozostaje ukryty.
-* **Poprawka aktualizacji OTA (`versionCode`):**
-  * Ustawiono jawny `android.numeric_version = 1024191` w `buildozer.spec`, dzięki czemu aktualizacja OTA z poziomu pilota przebiega poprawnie zarówno na starszych wersjach Android TV (9 / 11), jak i na nowszych (Android / Google TV 14+) z wersji `v1.4`–`v1.81` bez konieczności odinstalowywania aplikacji.
+* **Znacznie płynniejszy obraz bez mikro-przycięć (`SurfaceView` + synchronizacja PCR):**
+  * Przeniesiono renderowanie wideo z `TextureView` na **`SurfaceView`** (`setZOrderMediaOverlay(true)`), dzięki czemu obraz trafia bezpośrednio do sprzętowej warstwy *Hardware Overlay* (`SurfaceFlinger` / VSync) z pominięciem kompozytora GPU aplikacji.
+  * Usunięto flagę `--clock-jitter=0` (przywracając adaptacyjną kompensację dryfu zegara PCR w LibVLC) i zwiększono bufor live (`1200 ms` dla DVB, `2000 ms` dla E2iStreamProxy), eliminując szarpnięcia i resety bufora przy drobnych wahaniach sieci.
+* **Automatyczne dopasowanie odświeżania ekranu (`Auto 50/60 Hz`):**
+  * W Ustawieniach (sekcja **OPCJE WSPÓLNE I STEROWANIE**) dodano opcję **Dopasuj odświeżanie ekranu (Auto 50/60 Hz)** (domyślnie włączoną).
+  * Na przystawkach obsługujących tryby `Display.Mode` (np. **Xiaomi Mi Box 4K**) aplikacja automatycznie przełącza wyjście HDMI na natywne **`50.0 Hz`** dla kanałów DVB `25/50 fps` (likwidując judder `50→60 Hz`) i utrzymuje ten tryb w ramach sesji bez mrugania ekranem przy zappingu, a po wyjściu przywraca tryb systemowy.
+  * Na telewizorach z Android TV 11+ (np. **Philips Android TV**) przekazuje dokładną kadencję źródła do `SurfaceFlinger` przez **`Surface.setFrameRate()`**.
+* **Pełne wsparcie konwersji 25i → 50p na przystawkach Amlogic (Mi Box 4K) i telewizorach MediaTek:**
+  * Przy aktywnym trybie deinterlace (`Yadif 2x` / `Linear` / `Bob`) odtwarzacz jawnie uruchamia dekodowanie programowe FFmpeg (`avcodec`) zamiast sprzętowego `MediaCodec` (`media.codec` spada do `0%`), co usuwa narzut kopiowania ramek na Amlogic i przyspiesza start kanałów na MediaTek.
+  * Poprawiono wyświetlanie znaczników na Infobarze (`25i→50p` oraz `DEINT 50p` / `SW+DEINT` / `SW`) — dla opcji `Wyłączony`, podglądu PIP oraz kanałów `4K UHD` nadal działa pełny tryb sprzętowy `HW`.
+* **Łagodniejszy failover na dekoder zapasowy (odporny na Wi-Fi):**
+  * Wydłużono czas oczekiwania na start strumienia (`12 s` dla DVB, `20 s` dla E2iStreamProxy) oraz dodano czas karencji przy chwilowych błędach (`4,5 s` dla działającego strumienia, `2,5 s` podczas startu), dzięki czemu chwilowe wahania po Wi-Fi pozwalają LibVLC odzyskać strumień bez przedwczesnego przełączania na dekoder zapasowy.
+* **Aktualizacja OTA (`versionCode = 1024195`):**
+  * Podbity `android.numeric_version = 1024195` zapewnia bezproblemową aktualizację z pilota nad wszystkimi poprzednimi wydaniami (`v1.4`–`v1.91`).
 
 <details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v1.81)</strong></summary>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v1.91)</strong></summary>
+
+### v1.91
+* **Konwersja 25i → 50p (deinterlace) w Ustawieniach:**
+  * W sekcji **OPCJE WSPÓLNE I STEROWANIE** dodano opcję **Konwertuj 25i na 50p (deinterlace)** przełączaną pilotem w czterech trybach: `Wyłączony (domyślny)`, `50p Yadif 2x`, `50p Linear` oraz `50p Bob` (wyłącznie na pełnym ekranie; podgląd PIP pozostaje w `HW`).
+* **Dwustopniowa automatyczna ochrona kanałów 4K UHD:**
+  * Kanały 4K/UHD (rozpoznawane po nazwie przed startem oraz po rozdzielczości w locie `≥ 3600×2000`) automatycznie pomijają deinterlace i uruchamiają się w pełnym trybie sprzętowym `HW`.
+* **Czytelne wskaźniki konwersji na pasku Infobar:**
+  * Niebieska etykieta **`25i→50p YADIF2X`** / **`LINEAR`** / **`BOB`** obok `LIVE` oraz znacznik **`DEINT 50p (...)`** w dolnej linii diagnostycznej.
+* **Poprawka aktualizacji OTA (`versionCode`):**
+  * Ustawiono jawny `android.numeric_version = 1024191` w `buildozer.spec`, naprawiając błąd instalacji aktualizacji OTA z wersji `v1.4`–`v1.81` na starszych i nowszych wersjach Android TV / Google TV.
 
 ### v1.81
 * **Bezpieczniejsze aktualizacje OTA i poprawione porównywanie wersji:**
@@ -143,6 +153,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ## Najważniejsze funkcje
 
+- **Płynne odtwarzanie na `SurfaceView` i Auto 50/60 Hz** — bezpośredni tor wideo do sprzętowego kompozytora `SurfaceFlinger` (VSync), automatyczne przełączanie wyjścia HDMI na `50.0 Hz` dla kanałów DVB (np. Mi Box 4K) oraz `Surface.setFrameRate()` na Android TV 11+ (np. Philips TV).
 - **Konwersja 25i → 50p (deinterlace) z ochroną 4K UHD** — cztery tryby do wyboru w Ustawieniach (*Wyłączony*, *50p Yadif 2x*, *50p Linear*, *50p Bob*) zwiększające płynność kanałów z przeplotem (np. `1080i` w sporcie i na paskach informacyjnych), z automatycznym zachowaniem pełnego trybu `HW` dla kanałów 4K UHD oraz czytelnymi wskaźnikami na pasku Infobar.
 - **Trzy tryby sterowania pilotem** — *Android (domyślny)*, *Enigma2 (jak w dekoderze)* oraz *Własne (konfiguracja klawiszy)* z uczeniem przycisków pilota i zapisem ustawień.
 - **Dekoder zapasowy (Failover) z własną konfiguracją** — opcjonalny drugi tuner Enigma2 z niezależnymi portami (`OpenWebif`, `strumień`) i danymi logowania (`HTTP Basic Auth` + autoryzacja strumienia). Przy błędzie startu, zerwaniu strumienia w trakcie oglądania lub braku odpowiedzi dekodera podstawowego aplikacja automatycznie przełącza strumień (pełny ekran i PIP), ładowanie bukietów oraz pełny przewodnik EPG na dekoder zapasowy.
@@ -153,7 +164,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 - **Dwa tryby podglądu PIP (PIG) na liście kanałów:**
   - *Enigma2 (ostatni oglądany)* — po uruchomieniu odtwarza ostatni oglądany kanał, a przeglądanie listy i bukietów nie przerywa podglądu.
   - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po ok. 1 s postoju na wybranym kanale.
-- **Infobar w stylu Enigma2 (pod `OK` na pełnym ekranie)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, FPS, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bitrate (Mbps), zgubione klatki oraz tryb dekodowania (`HW` / `DEINT 50p`).
+- **Infobar w stylu Enigma2 (pod `OK` na pełnym ekranie)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, FPS, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bitrate (Mbps), zgubione klatki oraz tryb dekodowania (`HW` / `DEINT 50p` / `SW`).
 - **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub i Teletext oraz możliwością ich wyłączenia.
 - **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, okresowe odświeżanie `now/next`, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne dodawanie timerów nagrywania na dekoderze (z obsługą failover na dekoder zapasowy).
 - **Bezpieczne aktualizacje OTA z GitHuba** — sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 oraz instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
@@ -257,14 +268,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.91-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.95-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-1.91-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-1.95-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -277,7 +288,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.91-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-1.95-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
