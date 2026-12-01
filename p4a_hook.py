@@ -2354,6 +2354,2645 @@ public class TvVlcController {
 """
 
 
+TV_EXO_CONTROLLER_JAVA = r"""package org.kivy.android;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaFormat;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.TextUtils;
+import android.util.Base64;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.Surface;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.TrackGroup;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.Tracks;
+import androidx.media3.common.VideoSize;
+import androidx.media3.common.text.CueGroup;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.TransferListener;
+import androidx.media3.exoplayer.DecoderCounters;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DecoderReuseEvaluation;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.extractor.DefaultExtractorsFactory;
+import androidx.media3.extractor.Extractor;
+import androidx.media3.extractor.ExtractorsFactory;
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
+import androidx.media3.ui.AspectRatioFrameLayout;
+import androidx.media3.ui.SubtitleView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+public class TvExoController {
+    private static final String TAG = "TvExoController";
+
+    private static final String[] PL_DAYS_SHORT = {"", "ndz", "pon", "wt", "śr", "czw", "pt", "sob"};
+    private static final String[] PL_MONTHS_SHORT = {"sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"};
+
+    private static class TrackItem {
+        final int groupIndex;
+        final int trackIndex;
+        final String label;
+        final boolean active;
+        final boolean selectable;
+
+        TrackItem(int groupIndex, int trackIndex, String label, boolean active, boolean selectable) {
+            this.groupIndex = groupIndex;
+            this.trackIndex = trackIndex;
+            this.label = label;
+            this.active = active;
+            this.selectable = selectable;
+        }
+    }
+
+    private static ExoPlayer exoPlayer;
+    private static DefaultTrackSelector trackSelector;
+    private static FrameLayout videoContainer;
+    private static AspectRatioFrameLayout aspectLayout;
+    private static SurfaceView videoView;
+    private static SubtitleView subtitleView;
+
+    // Infobar Enigma2 (natywny Android overlay nad SurfaceView)
+    private static LinearLayout infobar;
+    private static TextView ibChannel;
+    private static TextView ibEngineBadge;
+    private static TextView ibLiveBadge;
+    private static TextView ibClock;
+    private static TextView ibNowTime;
+    private static TextView ibNowTitle;
+    private static TextView ibNowRem;
+    private static View ibProgFill;
+    private static View ibProgEmpty;
+    private static TextView ibNextTime;
+    private static TextView ibNextTitle;
+    private static TextView ibNextDur;
+    private static ImageView ibPicon;
+    private static FrameLayout ibPiconWrap;
+    private static TextView ibStreamInfo;
+    private static TextView ibHint;
+    private static volatile String ibHintText = "[◄ / MENU] Audio & Napisy   •   [►] EPG   •   [▲ ▼] Kanał   •   [OK] Pasek   •   [WSTECZ] Lista";
+
+    // Nakładka wyboru ścieżki Audio i Napisów
+    private static LinearLayout trackPanel;
+    private static TextView trackTitleView;
+    private static TextView tabAudioBtn;
+    private static TextView tabSubBtn;
+    private static ScrollView trackScroll;
+    private static LinearLayout trackListBox;
+    private static final List<TrackItem> audioItems = new ArrayList<TrackItem>();
+    private static final List<TrackItem> subItems = new ArrayList<TrackItem>();
+    private static final List<TextView> trackRowViews = new ArrayList<TextView>();
+    private static volatile boolean trackMenuOpen = false;
+    private static volatile boolean customAudioMode = false;
+    private static volatile int pendingCustomAudioId = -1;
+    private static int trackTab = 0;      // 0 = Audio, 1 = Napisy
+    private static int trackSelIdx = 0;
+
+    // Lekki górny toast
+    private static TextView topPill;
+
+    // Dane bieżącego infobaru oraz statystyki wideo/audio/sieci
+    private static long ibNowBeginSec = 0L;
+    private static long ibNowDurSec = 0L;
+    private static String ibSourceTag = "ENIGMA2";
+    private static String ibLoadedPiconPath = "";
+
+    private static volatile int lastVideoW = 0;
+    private static volatile int lastVideoH = 0;
+    private static volatile float lastPixelRatio = 1.0f;
+    private static volatile double lastVideoFps = 0.0;
+    private static volatile double measuredVideoFps = 0.0;
+    private static volatile long lastFramePtsUs = C.TIME_UNSET;
+    private static volatile double ptsEmaFps = 0.0;
+    private static volatile int ptsFrameSamples = 0;
+    private static volatile long lastRenderedSampleCount = -1L;
+    private static volatile long lastRenderedSampleMs = 0L;
+    private static volatile Format lastVideoFormat = null;
+    private static volatile long droppedVideoFrames = 0L;
+    private static volatile String activeVideoDecoder = "";
+    private static volatile String activeAudioDecoder = "";
+
+    // Ciągły pomiar przepływności w oknie przesuwnym (ring buffer 24 × 250 ms = 6 s)
+    private static final int BITRATE_BUCKETS = 24;
+    private static final long BITRATE_BUCKET_MS = 250L;
+    private static final Object bitrateLock = new Object();
+    private static final long[] brBucketBytes = new long[BITRATE_BUCKETS];
+    private static final long[] brBucketSlot = new long[BITRATE_BUCKETS];
+    private static volatile long streamStartElapsedMs = 0L;
+    private static volatile boolean currentStreamBurst = false;
+
+    // Śledzenie otwartych połączeń HTTP do natychmiastowego zwalniania tunera Enigma2 (port 8001)
+    private static final Object activeSourcesLock = new Object();
+    private static final List<DataSource> activeHttpSources = new ArrayList<DataSource>();
+
+    // Tryb tunelowany (Tunneled Playback) oraz ochrona 4K UHD
+    private static volatile boolean tunnelingPreferred = false;
+    private static volatile boolean streamTunneled = false;
+    private static volatile String deinterlaceMode = "off";
+    private static final Set<String> uhdStreamKeys = Collections.synchronizedSet(new HashSet<String>());
+
+    // Synchronizacja odświeżania ekranu (Auto 50/60 Hz + Surface.setFrameRate na Android 11+)
+    private static volatile boolean autoRefreshRate = true;
+    private static volatile int appliedDisplayModeId = 0;
+    private static volatile float appliedSurfaceFrameRate = 0f;
+
+    private static volatile String currentUrl = "";
+    private static volatile String lastStatus = "";
+    private static volatile int playbackState = 0; // 0=idle, 1=connecting/buffering, 2=live, -1=error
+    private static volatile int playbackGen = 0;
+    private static volatile int initRetryCount = 0;
+    private static volatile boolean hasBeenReady = false;
+    private static volatile boolean active = false;
+    private static volatile boolean inFullscreen = false;
+    private static volatile int volume = 100;
+
+    private static final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private static final Runnable hideInfobarRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (infobar != null) {
+                infobar.setVisibility(View.GONE);
+            }
+            uiHandler.removeCallbacks(infobarTickRunnable);
+        }
+    };
+    private static final Runnable hideTopPillRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (topPill != null) {
+                topPill.setVisibility(View.GONE);
+            }
+        }
+    };
+    private static final Runnable infobarTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                refreshDynamicInfobarUi();
+                uiHandler.postDelayed(this, 500L);
+            }
+        }
+    };
+
+    private static void resetBitrateMeter(boolean burstMode) {
+        synchronized (bitrateLock) {
+            for (int i = 0; i < BITRATE_BUCKETS; i++) {
+                brBucketBytes[i] = 0L;
+                brBucketSlot[i] = -1L;
+            }
+            streamStartElapsedMs = SystemClock.elapsedRealtime();
+            currentStreamBurst = burstMode;
+        }
+    }
+
+    private static void recordNetworkBytes(int bytes) {
+        long nowMs = SystemClock.elapsedRealtime();
+        long slot = nowMs / BITRATE_BUCKET_MS;
+        int idx = (int) (slot % BITRATE_BUCKETS);
+        synchronized (bitrateLock) {
+            if (streamStartElapsedMs <= 0L) {
+                streamStartElapsedMs = nowMs;
+            }
+            if (brBucketSlot[idx] != slot) {
+                brBucketSlot[idx] = slot;
+                brBucketBytes[idx] = 0L;
+            }
+            brBucketBytes[idx] += (long) bytes;
+        }
+    }
+
+    private static TransferListener createNetworkTransferListener(final int gen) {
+        return new TransferListener() {
+            @Override
+            public void onTransferInitializing(DataSource source, DataSpec dataSpec, boolean isNetwork) {
+            }
+
+            @Override
+            public void onTransferStart(DataSource source, DataSpec dataSpec, boolean isNetwork) {
+            }
+
+            @Override
+            public void onBytesTransferred(DataSource source, DataSpec dataSpec, boolean isNetwork, int bytesTransferred) {
+                if (isNetwork && bytesTransferred > 0 && gen == playbackGen) {
+                    recordNetworkBytes(bytesTransferred);
+                }
+            }
+
+            @Override
+            public void onTransferEnd(DataSource source, DataSpec dataSpec, boolean isNetwork) {
+            }
+        };
+    }
+
+    private static double snapStandardFps(double rawFps) {
+        if (rawFps <= 1.0 || rawFps >= 240.0) {
+            return 0.0;
+        }
+        final double[] std = {23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0};
+        for (double s : std) {
+            if (Math.abs(rawFps - s) <= 0.35) {
+                return s;
+            }
+        }
+        return rawFps;
+    }
+
+    private static void resetFpsAndCounters() {
+        lastVideoFps = 0.0;
+        measuredVideoFps = 0.0;
+        lastFramePtsUs = C.TIME_UNSET;
+        ptsEmaFps = 0.0;
+        ptsFrameSamples = 0;
+        lastRenderedSampleCount = -1L;
+        lastRenderedSampleMs = 0L;
+        droppedVideoFrames = 0L;
+    }
+
+    private static void sampleTunneledFpsFromCounters() {
+        if (exoPlayer == null) {
+            return;
+        }
+        try {
+            DecoderCounters dc = exoPlayer.getVideoDecoderCounters();
+            if (dc == null) {
+                return;
+            }
+            dc.ensureUpdated();
+            long rendered = (long) dc.renderedOutputBufferCount;
+            long nowMs = SystemClock.elapsedRealtime();
+            if (rendered <= 0L) {
+                return;
+            }
+            if (lastRenderedSampleCount < 0L || rendered < lastRenderedSampleCount) {
+                lastRenderedSampleCount = rendered;
+                lastRenderedSampleMs = nowMs;
+                return;
+            }
+            long dtMs = nowMs - lastRenderedSampleMs;
+            if (dtMs >= 1000L) {
+                long dFrames = rendered - lastRenderedSampleCount;
+                lastRenderedSampleCount = rendered;
+                lastRenderedSampleMs = nowMs;
+                if (dFrames >= 10L) {
+                    double est = ((double) dFrames * 1000.0) / (double) dtMs;
+                    if (est >= 15.0 && est <= 125.0) {
+                        measuredVideoFps = snapStandardFps(est);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static long getCurrentDroppedVideoFrames() {
+        long total = droppedVideoFrames;
+        if (exoPlayer != null) {
+            try {
+                DecoderCounters dc = exoPlayer.getVideoDecoderCounters();
+                if (dc != null) {
+                    dc.ensureUpdated();
+                    long fromCounters = (long) dc.droppedBufferCount + (long) dc.droppedInputBufferCount;
+                    if (fromCounters > total) {
+                        total = fromCounters;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return total;
+    }
+
+    private static void trackActiveHttpSource(DataSource ds) {
+        if (ds == null) {
+            return;
+        }
+        synchronized (activeSourcesLock) {
+            if (activeHttpSources.size() > 16) {
+                activeHttpSources.clear();
+            }
+            activeHttpSources.add(ds);
+        }
+    }
+
+    private static void abortActiveHttpSourcesAsync() {
+        final List<DataSource> snapshot;
+        synchronized (activeSourcesLock) {
+            if (activeHttpSources.isEmpty()) {
+                return;
+            }
+            snapshot = new ArrayList<DataSource>(activeHttpSources);
+            activeHttpSources.clear();
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                for (DataSource ds : snapshot) {
+                    if (ds == null) continue;
+                    try {
+                        Class<?> cls = ds.getClass();
+                        while (cls != null && cls != Object.class) {
+                            for (Field f : cls.getDeclaredFields()) {
+                                Class<?> ft = f.getType();
+                                if (HttpURLConnection.class.isAssignableFrom(ft)
+                                        || InputStream.class.isAssignableFrom(ft)) {
+                                    try {
+                                        f.setAccessible(true);
+                                        Object val = f.get(ds);
+                                        if (val instanceof HttpURLConnection) {
+                                            ((HttpURLConnection) val).disconnect();
+                                        } else if (val instanceof InputStream) {
+                                            ((InputStream) val).close();
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            }
+                            cls = cls.getSuperclass();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "ExoHttpAbort");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static boolean isDirectEnigmaDvbUrl(String url) {
+        if (url == null || url.isEmpty()) {
+            return false;
+        }
+        String low = url.toLowerCase(Locale.ROOT);
+        if (low.contains(".m3u8") || low.contains("/stream?ref=") || low.contains("/stream/")) {
+            return false;
+        }
+        try {
+            Uri uri = Uri.parse(url);
+            String path = uri.getPath();
+            if (path != null) {
+                return path.startsWith("/1:0:") || path.startsWith("/1:1:");
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static String extractHostPort(String url) {
+        if (url == null || url.isEmpty()) {
+            return "";
+        }
+        try {
+            Uri u = Uri.parse(url);
+            String h = u.getHost();
+            if (h == null || h.isEmpty()) {
+                return "";
+            }
+            return h.toLowerCase(Locale.ROOT) + ":" + u.getPort();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String redactUrl(String url) {
+        if (url == null) {
+            return "";
+        }
+        return url.replaceFirst("//[^/@]*@", "//***@");
+    }
+
+    private static String[] extractAuthAndCleanUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) {
+            return new String[]{"", ""};
+        }
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            String userInfo = uri.getUserInfo();
+            if (userInfo != null && !userInfo.isEmpty()) {
+                String decodedCreds = Uri.decode(userInfo);
+                String b64 = Base64.encodeToString(decodedCreds.getBytes("UTF-8"), Base64.NO_WRAP);
+                String host = uri.getHost();
+                int port = uri.getPort();
+                String cleanAuthority = (host != null ? host : "") + (port != -1 ? (":" + port) : "");
+                Uri cleanUri = uri.buildUpon().encodedAuthority(cleanAuthority).build();
+                return new String[]{cleanUri.toString(), "Basic " + b64};
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "extractAuthAndCleanUrl fallback", t);
+        }
+        return new String[]{rawUrl, ""};
+    }
+
+    public static String getStatus() {
+        return lastStatus == null ? "" : lastStatus;
+    }
+
+    public static int getPlaybackState() {
+        return playbackState;
+    }
+
+    public static int getPlaybackGen() {
+        return playbackGen;
+    }
+
+    public static boolean isActive() {
+        return active;
+    }
+
+    public static boolean isTrackMenuOpen() {
+        return trackMenuOpen;
+    }
+
+    public static void setTunnelingMode(final boolean enabled) {
+        tunnelingPreferred = enabled;
+        Log.i(TAG, "setTunnelingMode: " + enabled);
+    }
+
+    public static boolean isTunnelingMode() {
+        return tunnelingPreferred;
+    }
+
+    public static void setDeinterlaceMode(final String mode) {
+        deinterlaceMode = (mode != null) ? mode : "off";
+    }
+
+    public static String getDeinterlaceMode() {
+        return deinterlaceMode;
+    }
+
+    public static void setAutoRefreshRate(final boolean enabled) {
+        autoRefreshRate = enabled;
+        Log.i(TAG, "setAutoRefreshRate: " + enabled);
+        final Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (!enabled) {
+                    restoreDisplayRefreshRateUi(activity);
+                } else if (active && inFullscreen) {
+                    applyRefreshRateSyncUi(activity);
+                }
+            }
+        });
+    }
+
+    private static double getDetectedVideoFps() {
+        if (lastVideoFps > 1.0 && lastVideoFps < 240.0) {
+            return lastVideoFps;
+        }
+        if (exoPlayer != null) {
+            try {
+                Format vf = exoPlayer.getVideoFormat();
+                if (vf != null && vf.frameRate > 1.0f && vf.frameRate < 240.0f) {
+                    lastVideoFps = (double) vf.frameRate;
+                    return lastVideoFps;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (measuredVideoFps > 1.0 && measuredVideoFps < 240.0) {
+            return measuredVideoFps;
+        }
+        sampleTunneledFpsFromCounters();
+        if (measuredVideoFps > 1.0 && measuredVideoFps < 240.0) {
+            return measuredVideoFps;
+        }
+        return 0.0;
+    }
+
+    private static double getRefreshRateTargetFps() {
+        double detected = getDetectedVideoFps();
+        if (detected > 1.0 && detected < 240.0) {
+            return detected;
+        }
+        // Fallback wyłącznie do przełączania odświeżania HDMI (europejski DVB na Enigma2 to 25/50 Hz)
+        if (lastVideoW > 0 && lastVideoH > 0) {
+            return 25.0;
+        }
+        return 0.0;
+    }
+
+    private static void applyRefreshRateSyncUi(Activity activity) {
+        if (!autoRefreshRate || activity == null) {
+            return;
+        }
+        float contentFps = (float) getRefreshRateTargetFps();
+        if (contentFps <= 1.0f) {
+            return;
+        }
+
+        // Dla 25 fps i 50 fps docelowym trybem HDMI jest 50.0 Hz (dokładna wielokrotność bez judderu)
+        float targetHz = 0f;
+        if ((contentFps >= 48.0f && contentFps <= 52.0f) || (contentFps >= 24.5f && contentFps <= 25.5f)) {
+            targetHz = 50.0f;
+        } else if ((contentFps >= 58.0f && contentFps <= 61.0f) || (contentFps >= 29.5f && contentFps <= 30.5f)) {
+            targetHz = 60.0f;
+        } else if (contentFps >= 23.5f && contentFps <= 24.2f) {
+            targetHz = contentFps;
+        }
+
+        // [1] Przełączenie trybu wyświetlania HDMI (Display.Mode) na urządzeniach z obsługą 50 Hz (np. Mi Box 4K)
+        if (inFullscreen && targetHz > 0f && Build.VERSION.SDK_INT >= 23) {
+            try {
+                Display disp = null;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        Method gd = Activity.class.getMethod("getDisplay");
+                        disp = (Display) gd.invoke(activity);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (disp == null && activity.getWindowManager() != null) {
+                    disp = activity.getWindowManager().getDefaultDisplay();
+                }
+                if (disp != null) {
+                    Display.Mode cur = disp.getMode();
+                    Display.Mode[] modes = disp.getSupportedModes();
+                    if (cur != null && modes != null && modes.length > 1) {
+                        Display.Mode best = null;
+                        float bestDiff = 999f;
+                        for (Display.Mode dm : modes) {
+                            if (dm.getPhysicalWidth() == cur.getPhysicalWidth()
+                                    && dm.getPhysicalHeight() == cur.getPhysicalHeight()) {
+                                float diff = Math.abs(dm.getRefreshRate() - targetHz);
+                                if (diff < bestDiff) {
+                                    bestDiff = diff;
+                                    best = dm;
+                                }
+                            }
+                        }
+                        if (best != null && bestDiff <= 0.6f) {
+                            int bestId = best.getModeId();
+                            if (bestId != appliedDisplayModeId && bestId != cur.getModeId()) {
+                                Window win = activity.getWindow();
+                                if (win != null) {
+                                    WindowManager.LayoutParams wlp = win.getAttributes();
+                                    wlp.preferredDisplayModeId = bestId;
+                                    win.setAttributes(wlp);
+                                    appliedDisplayModeId = bestId;
+                                    Log.i(TAG, "DisplayMode -> id=" + bestId + " "
+                                            + best.getPhysicalWidth() + "x" + best.getPhysicalHeight()
+                                            + " @" + best.getRefreshRate() + "Hz (src=" + contentFps + "fps)");
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "applyDisplayMode failed", t);
+            }
+        }
+
+        // [2] Zgłoszenie kadencji klatek do SurfaceFlinger (Android 11 / API 30+, np. Philips TV)
+        if (Build.VERSION.SDK_INT >= 30 && videoView != null && videoView.getHolder() != null) {
+            try {
+                Surface surf = videoView.getHolder().getSurface();
+                if (surf != null && surf.isValid() && Math.abs(contentFps - appliedSurfaceFrameRate) > 0.2f) {
+                    Method sfr = Surface.class.getMethod("setFrameRate", float.class, int.class);
+                    sfr.invoke(surf, contentFps, 1);
+                    appliedSurfaceFrameRate = contentFps;
+                    Log.i(TAG, "Surface.setFrameRate -> " + contentFps + " fps");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void restoreDisplayRefreshRateUi(Activity activity) {
+        if (appliedDisplayModeId != 0 && activity != null && Build.VERSION.SDK_INT >= 23) {
+            try {
+                Window win = activity.getWindow();
+                if (win != null) {
+                    WindowManager.LayoutParams wlp = win.getAttributes();
+                    if (wlp.preferredDisplayModeId != 0) {
+                        wlp.preferredDisplayModeId = 0;
+                        win.setAttributes(wlp);
+                        Log.i(TAG, "DisplayMode restored -> system default");
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            appliedDisplayModeId = 0;
+        }
+        if (appliedSurfaceFrameRate != 0f && Build.VERSION.SDK_INT >= 30
+                && videoView != null && videoView.getHolder() != null) {
+            try {
+                Surface surf = videoView.getHolder().getSurface();
+                if (surf != null && surf.isValid()) {
+                    Method sfr = Surface.class.getMethod("setFrameRate", float.class, int.class);
+                    sfr.invoke(surf, 0f, 0);
+                }
+            } catch (Throwable ignored) {
+            }
+            appliedSurfaceFrameRate = 0f;
+        }
+    }
+
+    private static Activity getActivity() {
+        return PythonActivity.mActivity;
+    }
+
+    private static int dp(Activity a, float v) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, a.getResources().getDisplayMetrics()));
+    }
+
+    private static GradientDrawable makeRoundedBg(int fillColor, int strokeColor, int strokePx, float radiusPx) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(fillColor);
+        gd.setCornerRadius(radiusPx);
+        if (strokePx > 0) {
+            gd.setStroke(strokePx, strokeColor);
+        }
+        return gd;
+    }
+
+    private static TextView makeTv(Activity a, float spSize, int color, boolean bold) {
+        TextView tv = new TextView(a);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize);
+        tv.setTextColor(color);
+        if (bold) {
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        return tv;
+    }
+
+    private static void buildInfobarUi(Activity a, FrameLayout content) {
+        infobar = new LinearLayout(a);
+        infobar.setOrientation(LinearLayout.VERTICAL);
+        infobar.setBackground(makeRoundedBg(
+                Color.argb(232, 8, 13, 22),
+                Color.argb(175, 86, 196, 245),
+                Math.max(2, dp(a, 1.2f)),
+                dp(a, 12)
+        ));
+        infobar.setPadding(dp(a, 16), dp(a, 11), dp(a, 16), dp(a, 9));
+        infobar.setVisibility(View.GONE);
+
+        LinearLayout topRow = new LinearLayout(a);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ibChannel = makeTv(a, 20f, Color.rgb(102, 206, 250), true);
+        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        topRow.addView(ibChannel, chLp);
+
+        ibEngineBadge = makeTv(a, 11.5f, Color.WHITE, true);
+        ibEngineBadge.setBackground(makeRoundedBg(
+                Color.rgb(34, 108, 176),
+                Color.rgb(112, 210, 252),
+                Math.max(1, dp(a, 1f)),
+                dp(a, 5)
+        ));
+        ibEngineBadge.setPadding(dp(a, 8), dp(a, 2), dp(a, 8), dp(a, 2));
+        ibEngineBadge.setText("EXO HW");
+        ibEngineBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams engLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        engLp.setMargins(dp(a, 8), 0, 0, 0);
+        topRow.addView(ibEngineBadge, engLp);
+
+        ibLiveBadge = makeTv(a, 11.5f, Color.rgb(12, 24, 18), true);
+        ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(76, 224, 138), 0, 0, dp(a, 5)));
+        ibLiveBadge.setPadding(dp(a, 8), dp(a, 2), dp(a, 8), dp(a, 2));
+        ibLiveBadge.setText("LIVE");
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.setMargins(dp(a, 8), 0, dp(a, 12), 0);
+        topRow.addView(ibLiveBadge, badgeLp);
+
+        ibClock = makeTv(a, 16.5f, Color.rgb(225, 240, 255), true);
+        ibClock.setGravity(Gravity.END);
+        topRow.addView(ibClock, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        infobar.addView(topRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View sep1 = new View(a);
+        sep1.setBackgroundColor(Color.argb(90, 102, 200, 245));
+        LinearLayout.LayoutParams sep1Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(a, 1)));
+        sep1Lp.setMargins(0, dp(a, 6), 0, dp(a, 7));
+        infobar.addView(sep1, sep1Lp);
+
+        LinearLayout midRow = new LinearLayout(a);
+        midRow.setOrientation(LinearLayout.HORIZONTAL);
+        midRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ibPiconWrap = new FrameLayout(a);
+        ibPiconWrap.setBackground(makeRoundedBg(
+                Color.argb(190, 14, 20, 32),
+                Color.argb(120, 90, 115, 140),
+                1,
+                dp(a, 8)
+        ));
+        ibPiconWrap.setPadding(dp(a, 6), dp(a, 5), dp(a, 6), dp(a, 5));
+
+        ibPicon = new ImageView(a);
+        ibPicon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ibPiconWrap.addView(ibPicon, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout.LayoutParams picLp = new LinearLayout.LayoutParams(dp(a, 126), dp(a, 74));
+        picLp.setMargins(0, 0, dp(a, 14), 0);
+        midRow.addView(ibPiconWrap, picLp);
+
+        LinearLayout epgCol = new LinearLayout(a);
+        epgCol.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout nowRow = new LinearLayout(a);
+        nowRow.setOrientation(LinearLayout.HORIZONTAL);
+        nowRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ibNowTime = makeTv(a, 14.5f, Color.rgb(110, 208, 252), true);
+        nowRow.addView(ibNowTime, new LinearLayout.LayoutParams(dp(a, 108), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ibNowTitle = makeTv(a, 16f, Color.rgb(245, 248, 252), true);
+        LinearLayout.LayoutParams ntiLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ntiLp.setMargins(dp(a, 6), 0, dp(a, 8), 0);
+        nowRow.addView(ibNowTitle, ntiLp);
+
+        ibNowRem = makeTv(a, 13.5f, Color.rgb(110, 208, 252), true);
+        ibNowRem.setGravity(Gravity.END);
+        nowRow.addView(ibNowRem, new LinearLayout.LayoutParams(dp(a, 78), ViewGroup.LayoutParams.WRAP_CONTENT));
+        epgCol.addView(nowRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout progBar = new LinearLayout(a);
+        progBar.setOrientation(LinearLayout.HORIZONTAL);
+        progBar.setWeightSum(1000f);
+        progBar.setBackground(makeRoundedBg(Color.argb(180, 28, 36, 48), Color.argb(100, 100, 120, 140), 1, dp(a, 3)));
+        progBar.setPadding(1, 1, 1, 1);
+
+        ibProgFill = new View(a);
+        GradientDrawable progGrad = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.rgb(42, 148, 255), Color.rgb(48, 224, 210), Color.rgb(104, 232, 118)}
+        );
+        progGrad.setCornerRadius(dp(a, 2));
+        ibProgFill.setBackground(progGrad);
+        ibProgEmpty = new View(a);
+        ibProgEmpty.setBackgroundColor(Color.TRANSPARENT);
+
+        progBar.addView(ibProgFill, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+        progBar.addView(ibProgEmpty, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 6));
+        pbLp.setMargins(0, dp(a, 5), 0, dp(a, 6));
+        epgCol.addView(progBar, pbLp);
+
+        LinearLayout nextRow = new LinearLayout(a);
+        nextRow.setOrientation(LinearLayout.HORIZONTAL);
+        nextRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ibNextTime = makeTv(a, 13.5f, Color.rgb(160, 174, 190), false);
+        nextRow.addView(ibNextTime, new LinearLayout.LayoutParams(dp(a, 108), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ibNextTitle = makeTv(a, 14.5f, Color.rgb(88, 212, 160), false);
+        LinearLayout.LayoutParams nxtiLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        nxtiLp.setMargins(dp(a, 6), 0, dp(a, 8), 0);
+        nextRow.addView(ibNextTitle, nxtiLp);
+
+        ibNextDur = makeTv(a, 13f, Color.rgb(150, 164, 180), false);
+        ibNextDur.setGravity(Gravity.END);
+        nextRow.addView(ibNextDur, new LinearLayout.LayoutParams(dp(a, 78), ViewGroup.LayoutParams.WRAP_CONTENT));
+        epgCol.addView(nextRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        midRow.addView(epgCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        infobar.addView(midRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View sep2 = new View(a);
+        sep2.setBackgroundColor(Color.argb(70, 120, 145, 170));
+        LinearLayout.LayoutParams sep2Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(a, 1)));
+        sep2Lp.setMargins(0, dp(a, 7), 0, dp(a, 5));
+        infobar.addView(sep2, sep2Lp);
+
+        ibStreamInfo = makeTv(a, 12.5f, Color.rgb(198, 214, 232), true);
+        ibStreamInfo.setSingleLine(false);
+        ibStreamInfo.setMaxLines(2);
+        ibStreamInfo.setText("Analiza strumienia (Media3)...");
+        infobar.addView(ibStreamInfo, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ibHint = makeTv(a, 10.5f, Color.rgb(132, 150, 170), false);
+        ibHint.setText(ibHintText);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.setMargins(0, dp(a, 3), 0, 0);
+        infobar.addView(ibHint, hintLp);
+
+        FrameLayout.LayoutParams ibLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        ibLp.gravity = Gravity.BOTTOM;
+        ibLp.setMargins(dp(a, 28), 0, dp(a, 28), dp(a, 18));
+        content.addView(infobar, ibLp);
+    }
+
+    private static void buildTrackMenuUi(Activity a, FrameLayout content) {
+        trackPanel = new LinearLayout(a);
+        trackPanel.setOrientation(LinearLayout.VERTICAL);
+        trackPanel.setBackground(makeRoundedBg(
+                Color.argb(238, 9, 14, 24),
+                Color.argb(215, 86, 196, 245),
+                Math.max(2, dp(a, 1.5f)),
+                dp(a, 14)
+        ));
+        trackPanel.setPadding(dp(a, 18), dp(a, 14), dp(a, 18), dp(a, 12));
+        trackPanel.setVisibility(View.GONE);
+
+        trackTitleView = makeTv(a, 17.5f, Color.rgb(102, 206, 250), true);
+        trackTitleView.setText("AUDIO I NAPISY");
+        trackPanel.addView(trackTitleView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout tabsRow = new LinearLayout(a);
+        tabsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tabsLp.setMargins(0, dp(a, 10), 0, dp(a, 10));
+
+        tabAudioBtn = makeTv(a, 14.5f, Color.WHITE, true);
+        tabAudioBtn.setGravity(Gravity.CENTER);
+        tabAudioBtn.setPadding(dp(a, 10), dp(a, 8), dp(a, 10), dp(a, 8));
+        LinearLayout.LayoutParams taLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        taLp.setMargins(0, 0, dp(a, 6), 0);
+        tabsRow.addView(tabAudioBtn, taLp);
+
+        tabSubBtn = makeTv(a, 14.5f, Color.WHITE, true);
+        tabSubBtn.setGravity(Gravity.CENTER);
+        tabSubBtn.setPadding(dp(a, 10), dp(a, 8), dp(a, 10), dp(a, 8));
+        LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tsLp.setMargins(dp(a, 6), 0, 0, 0);
+        tabsRow.addView(tabSubBtn, tsLp);
+
+        trackPanel.addView(tabsRow, tabsLp);
+
+        trackScroll = new ScrollView(a);
+        trackListBox = new LinearLayout(a);
+        trackListBox.setOrientation(LinearLayout.VERTICAL);
+        trackScroll.addView(trackListBox, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 245));
+        trackPanel.addView(trackScroll, scLp);
+
+        TextView footer = makeTv(a, 11.5f, Color.rgb(148, 164, 184), false);
+        footer.setGravity(Gravity.CENTER);
+        footer.setText("▲▼ Wybór   •   ◄► Zakładka   •   OK Zatwierdź   •   WSTECZ Zamknij");
+        LinearLayout.LayoutParams ftLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ftLp.setMargins(0, dp(a, 10), 0, 0);
+        trackPanel.addView(footer, ftLp);
+
+        FrameLayout.LayoutParams tpLp = new FrameLayout.LayoutParams(dp(a, 540), ViewGroup.LayoutParams.WRAP_CONTENT);
+        tpLp.gravity = Gravity.CENTER;
+        content.addView(trackPanel, tpLp);
+
+        topPill = makeTv(a, 15.5f, Color.WHITE, true);
+        topPill.setBackground(makeRoundedBg(
+                Color.argb(232, 12, 24, 42),
+                Color.argb(215, 76, 224, 138),
+                Math.max(2, dp(a, 1.2f)),
+                dp(a, 10)
+        ));
+        topPill.setPadding(dp(a, 20), dp(a, 10), dp(a, 20), dp(a, 10));
+        topPill.setVisibility(View.GONE);
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        pillLp.topMargin = dp(a, 24);
+        content.addView(topPill, pillLp);
+    }
+
+    private static void ensureViewsUi(final Activity activity) {
+        if (videoContainer != null && aspectLayout != null && videoView != null) {
+            return;
+        }
+        final FrameLayout content = (FrameLayout) activity.findViewById(android.R.id.content);
+
+        // Zewnętrzny FrameLayout zawsze przykrywa 100% okna PIP lub pełnego ekranu (brak prześwitywania pikony Kivy)
+        videoContainer = new FrameLayout(activity);
+        videoContainer.setBackgroundColor(Color.BLACK);
+        videoContainer.setVisibility(View.GONE);
+
+        aspectLayout = new AspectRatioFrameLayout(activity);
+        aspectLayout.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        FrameLayout.LayoutParams arLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        );
+        arLp.gravity = Gravity.CENTER;
+        videoContainer.addView(aspectLayout, arLp);
+
+        videoView = new SurfaceView(activity);
+        videoView.setZOrderMediaOverlay(true);
+        videoView.setKeepScreenOn(true);
+        videoView.setVisibility(View.GONE);
+        FrameLayout.LayoutParams svLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        );
+        svLp.gravity = Gravity.CENTER;
+        aspectLayout.addView(videoView, svLp);
+
+        subtitleView = new SubtitleView(activity);
+        subtitleView.setUserDefaultStyle();
+        subtitleView.setUserDefaultTextSize();
+        FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        );
+        aspectLayout.addView(subtitleView, subLp);
+
+        FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(2, 2);
+        boxLp.gravity = Gravity.TOP | Gravity.LEFT;
+        content.addView(videoContainer, boxLp);
+
+        buildInfobarUi(activity, content);
+        buildTrackMenuUi(activity, content);
+    }
+
+    private static void releaseExoPlayerUi() {
+        abortActiveHttpSourcesAsync();
+        if (exoPlayer != null) {
+            try {
+                if (videoView != null) {
+                    exoPlayer.clearVideoSurfaceView(videoView);
+                }
+                exoPlayer.stop();
+                exoPlayer.release();
+            } catch (Throwable ignored) {
+            }
+            exoPlayer = null;
+        }
+        trackSelector = null;
+        if (subtitleView != null) {
+            try {
+                subtitleView.setCues(null);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static boolean scheduleStartupRetryUi(final int gen, final boolean wantTunneled,
+                                                  final String authHeader, final boolean isE2iProxy,
+                                                  final boolean isDirectEnigmaDvb, final String reasonTag) {
+        if (hasBeenReady || initRetryCount >= 2 || !active || currentUrl == null || currentUrl.isEmpty()) {
+            return false;
+        }
+        initRetryCount++;
+        final long delayMs = (initRetryCount == 1) ? 500L : 1200L;
+        final String retryUrl = currentUrl;
+        playbackState = 1;
+        lastStatus = "EXO: Ponawiam połączenie (" + initRetryCount + "/2)...";
+        Log.w(TAG, "ExoPlayer startup " + reasonTag + " -> retry #" + initRetryCount
+                + " in " + delayMs + "ms for url=" + redactUrl(retryUrl));
+        releaseExoPlayerUi();
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (gen != playbackGen || !active || !retryUrl.equals(currentUrl)) {
+                    return;
+                }
+                try {
+                    Activity act = getActivity();
+                    if (act == null) return;
+                    String[] ua = extractAuthAndCleanUrl(retryUrl);
+                    resetFpsAndCounters();
+                    resetBitrateMeter(isE2iProxy || ua[0].toLowerCase(Locale.ROOT).contains(".m3u8"));
+                    ExoPlayer retryPlayer = createExoPlayerUi(act, gen, wantTunneled, authHeader, isE2iProxy, isDirectEnigmaDvb);
+                    retryPlayer.setVideoSurfaceView(videoView);
+                    retryPlayer.setVolume(Math.max(0, Math.min(100, volume)) / 100.0f);
+                    retryPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(ua[0])));
+                    retryPlayer.prepare();
+                    retryPlayer.play();
+                } catch (Throwable t) {
+                    playbackState = -1;
+                    lastStatus = "EXO BŁĄD: " + reasonTag;
+                    Log.e(TAG, "ExoPlayer retry failed", t);
+                }
+            }
+        }, delayMs);
+        return true;
+    }
+
+    private static ExoPlayer createExoPlayerUi(final Activity activity, final int gen,
+                                               final boolean wantTunneled, final String authHeader,
+                                               final boolean isE2iProxy, final boolean isDirectEnigmaDvb) {
+        releaseExoPlayerUi();
+
+        trackSelector = new DefaultTrackSelector(activity);
+        TrackSelectionParameters tsp = trackSelector.buildUponParameters()
+                .setTunnelingEnabled(wantTunneled)
+                .build();
+        trackSelector.setParameters(tsp);
+
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(activity)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setEnableDecoderFallback(true);
+
+        int minBuf = isE2iProxy ? 2000 : 1500;
+        int maxBuf = isE2iProxy ? 15000 : 10000;
+        int playBuf = isE2iProxy ? 1500 : 1000;
+        int rebuf = isE2iProxy ? 2000 : 1500;
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(minBuf, maxBuf, playBuf, rebuf)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
+
+        final DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                .setUserAgent("EnigmaTV-ExoPlayer")
+                .setConnectTimeoutMs(6000)
+                .setReadTimeoutMs(8000)
+                .setAllowCrossProtocolRedirects(true)
+                .setTransferListener(createNetworkTransferListener(gen));
+        Map<String, String> headers = new HashMap<String, String>();
+        headers.put("Connection", "close");
+        if (authHeader != null && !authHeader.isEmpty()) {
+            headers.put("Authorization", authHeader);
+        }
+        httpFactory.setDefaultRequestProperties(headers);
+
+        DataSource.Factory trackedHttpFactory = new DataSource.Factory() {
+            @Override
+            public DataSource createDataSource() {
+                DefaultHttpDataSource ds = httpFactory.createDataSource();
+                trackActiveHttpSource(ds);
+                return ds;
+            }
+        };
+        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(activity, trackedHttpFactory);
+
+        final DefaultExtractorsFactory baseExtractorsFactory = new DefaultExtractorsFactory()
+                .setTsExtractorFlags(
+                        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                        | DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+                )
+                .setTsExtractorTimestampSearchBytes(1500 * 188);
+
+        ExtractorsFactory extractorsFactory = new ExtractorsFactory() {
+            @Override
+            public Extractor[] createExtractors() {
+                return baseExtractorsFactory.createExtractors();
+            }
+
+            @Override
+            public Extractor[] createExtractors(Uri uri, Map<String, List<String>> responseHeaders) {
+                if (isDirectEnigmaDvb) {
+                    Map<String, List<String>> forced = new HashMap<String, List<String>>();
+                    if (responseHeaders != null) {
+                        for (Map.Entry<String, List<String>> e : responseHeaders.entrySet()) {
+                            String k = e.getKey();
+                            if (k == null || !"content-type".equalsIgnoreCase(k)) {
+                                forced.put(k, e.getValue());
+                            }
+                        }
+                    }
+                    forced.put("Content-Type", Collections.singletonList("video/mp2t"));
+                    return baseExtractorsFactory.createExtractors(uri, forced);
+                }
+                return baseExtractorsFactory.createExtractors(uri, responseHeaders);
+            }
+        };
+
+        DefaultMediaSourceFactory mediaSourceFactory =
+                new DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory);
+
+        ExoPlayer player = new ExoPlayer.Builder(activity)
+                .setRenderersFactory(renderersFactory)
+                .setTrackSelector(trackSelector)
+                .setLoadControl(loadControl)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .build();
+
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (gen != playbackGen) return;
+                if (state == Player.STATE_BUFFERING) {
+                    if (playbackState != 2) playbackState = 1;
+                    lastStatus = "EXO: Buforowanie...";
+                } else if (state == Player.STATE_READY) {
+                    hasBeenReady = true;
+                    playbackState = 2;
+                    lastStatus = "EXO: LIVE";
+                    if (active && inFullscreen) {
+                        applyRefreshRateSyncUi(getActivity());
+                    }
+                    if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                        refreshDynamicInfobarUi();
+                    }
+                } else if (state == Player.STATE_ENDED) {
+                    if (!hasBeenReady && scheduleStartupRetryUi(
+                            gen, wantTunneled, authHeader, isE2iProxy, isDirectEnigmaDvb, "EMPTY_STREAM")) {
+                        return;
+                    }
+                    playbackState = -1;
+                    lastStatus = "EXO: Strumień zakończony";
+                }
+            }
+
+            @Override
+            public void onIsPlayingChanged(boolean isPlaying) {
+                if (gen != playbackGen) return;
+                if (isPlaying) {
+                    playbackState = 2;
+                    lastStatus = "EXO: LIVE";
+                }
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                if (gen != playbackGen) return;
+                final String codeName = (error != null) ? error.getErrorCodeName() : "ERROR";
+                final int errCode = (error != null) ? error.errorCode : 0;
+                boolean retryableTransient = !hasBeenReady && (
+                        errCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                        || errCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                        || errCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                );
+                if (retryableTransient && scheduleStartupRetryUi(
+                        gen, wantTunneled, authHeader, isE2iProxy, isDirectEnigmaDvb, codeName)) {
+                    return;
+                }
+                playbackState = -1;
+                lastStatus = "EXO BŁĄD: " + codeName;
+                Log.e(TAG, "ExoPlayer error (" + codeName + ") for url=" + redactUrl(currentUrl), error);
+            }
+
+            @Override
+            public void onVideoSizeChanged(VideoSize videoSize) {
+                if (gen != playbackGen || videoSize == null) return;
+                int w = videoSize.width;
+                int h = normalizeHeight(videoSize.height);
+                if (w > 0 && h > 0) {
+                    lastVideoW = w;
+                    lastVideoH = h;
+                    lastPixelRatio = videoSize.pixelWidthHeightRatio > 0f ? videoSize.pixelWidthHeightRatio : 1.0f;
+                    if (aspectLayout != null) {
+                        float dar = ((float) w / (float) h) * lastPixelRatio;
+                        aspectLayout.setAspectRatio(dar);
+                    }
+                    if ((h >= 2000 || w >= 3600) && currentUrl != null && !currentUrl.isEmpty()) {
+                        uhdStreamKeys.add(redactUrl(currentUrl));
+                    }
+                    if (active && inFullscreen) {
+                        applyRefreshRateSyncUi(getActivity());
+                    }
+                    if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                        refreshDynamicInfobarUi();
+                    }
+                }
+            }
+
+            @Override
+            public void onTracksChanged(Tracks tracks) {
+                if (gen != playbackGen) return;
+                if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                    refreshDynamicInfobarUi();
+                }
+            }
+
+            @Override
+            public void onCues(CueGroup cueGroup) {
+                if (gen != playbackGen || subtitleView == null) return;
+                subtitleView.setCues(cueGroup != null ? cueGroup.cues : null);
+            }
+        });
+
+        player.addAnalyticsListener(new AnalyticsListener() {
+            @Override
+            public void onDroppedVideoFrames(EventTime eventTime, int droppedFrames, long elapsedMs) {
+                if (gen == playbackGen && droppedFrames > 0) {
+                    droppedVideoFrames += (long) droppedFrames;
+                }
+            }
+
+            @Override
+            public void onVideoInputFormatChanged(EventTime eventTime, Format format, DecoderReuseEvaluation decoderReuseEvaluation) {
+                if (gen == playbackGen && format != null) {
+                    lastVideoFormat = format;
+                    if (format.frameRate > 1.0f && format.frameRate < 240.0f) {
+                        lastVideoFps = (double) format.frameRate;
+                    }
+                    if (format.width > 0 && format.height > 0 && lastVideoW <= 0) {
+                        lastVideoW = format.width;
+                        lastVideoH = normalizeHeight(format.height);
+                    }
+                    if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                        refreshDynamicInfobarUi();
+                    }
+                }
+            }
+
+            @Override
+            public void onVideoDecoderInitialized(EventTime eventTime, String decoderName,
+                                                  long initializedTimestampMs, long initializationDurationMs) {
+                if (gen == playbackGen && decoderName != null) {
+                    activeVideoDecoder = decoderName;
+                    Log.i(TAG, "Video decoder: " + decoderName + " (tunneled=" + wantTunneled + ")");
+                    if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                        refreshDynamicInfobarUi();
+                    }
+                }
+            }
+
+            @Override
+            public void onAudioDecoderInitialized(EventTime eventTime, String decoderName,
+                                                  long initializedTimestampMs, long initializationDurationMs) {
+                if (gen == playbackGen && decoderName != null) {
+                    activeAudioDecoder = decoderName;
+                    Log.i(TAG, "Audio decoder: " + decoderName);
+                }
+            }
+        });
+
+        player.setVideoFrameMetadataListener(new VideoFrameMetadataListener() {
+            @Override
+            public void onVideoFrameAboutToBeRendered(long presentationTimeUs, long releaseTimeNs,
+                                                      Format format, MediaFormat mediaFormat) {
+                if (gen != playbackGen) {
+                    return;
+                }
+                if (format != null && format.frameRate > 1.0f && format.frameRate < 240.0f) {
+                    lastVideoFps = (double) format.frameRate;
+                } else if (mediaFormat != null && mediaFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                    double mfFps = 0.0;
+                    try {
+                        mfFps = (double) mediaFormat.getFloat(MediaFormat.KEY_FRAME_RATE);
+                    } catch (Throwable ignored) {
+                        try {
+                            mfFps = (double) mediaFormat.getInteger(MediaFormat.KEY_FRAME_RATE);
+                        } catch (Throwable ignored2) {
+                        }
+                    }
+                    if (mfFps > 1.0 && mfFps < 240.0) {
+                        lastVideoFps = snapStandardFps(mfFps);
+                    }
+                }
+                long prevPts = lastFramePtsUs;
+                lastFramePtsUs = presentationTimeUs;
+                if (prevPts != C.TIME_UNSET && presentationTimeUs > prevPts) {
+                    long deltaUs = presentationTimeUs - prevPts;
+                    if (deltaUs >= 4000L && deltaUs <= 100000L) {
+                        double instFps = 1000000.0 / (double) deltaUs;
+                        if (ptsEmaFps <= 0.0) {
+                            ptsEmaFps = instFps;
+                        } else {
+                            ptsEmaFps = ptsEmaFps * 0.85 + instFps * 0.15;
+                        }
+                        ptsFrameSamples++;
+                        if (ptsFrameSamples >= 6) {
+                            double snapped = snapStandardFps(ptsEmaFps);
+                            if (snapped > 1.0 && Math.abs(snapped - measuredVideoFps) > 0.5) {
+                                measuredVideoFps = snapped;
+                                uiHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (gen == playbackGen && active && inFullscreen) {
+                                            applyRefreshRateSyncUi(getActivity());
+                                            if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                                                refreshDynamicInfobarUi();
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        exoPlayer = player;
+        return player;
+    }
+
+    private static String mapMimeCodec(String mime, String codecs) {
+        String m = mime != null ? mime.trim().toLowerCase(Locale.ROOT) : "";
+        String c = codecs != null ? codecs.trim().toLowerCase(Locale.ROOT) : "";
+        if (m.contains("avc") || c.startsWith("avc")) return "H.264";
+        if (m.contains("hevc") || c.startsWith("hvc") || c.startsWith("hev")) return "H.265/HEVC";
+        if (m.contains("mp2v") || m.contains("mpeg2")) return "MPEG-2";
+        if (m.contains("mp4v")) return "MPEG-4";
+        if (m.contains("av01")) return "AV1";
+        if (m.contains("vp9")) return "VP9";
+        if (m.equals("audio/ac3") || c.startsWith("ac-3")) return "AC3";
+        if (m.equals("audio/eac3") || c.startsWith("ec-3")) return "E-AC3";
+        if (m.equals("audio/mpeg-l2")) return "MP2";
+        if (m.equals("audio/mpeg-l1")) return "MP1";
+        if (m.equals("audio/mpeg")) return "MPEG";
+        if (m.contains("mp4a") || m.contains("aac")) return "AAC";
+        if (m.contains("dts")) return "DTS";
+        if (m.contains("opus")) return "OPUS";
+        if (m.contains("dvbsubs")) return "DVB Sub";
+        if (m.contains("ttml") || m.contains("cea") || m.contains("vtt") || m.contains("subrip")) return "Subtitles";
+        if (!m.isEmpty() && m.contains("/")) {
+            return m.substring(m.indexOf('/') + 1).toUpperCase(Locale.ROOT);
+        }
+        return "";
+    }
+
+    private static int normalizeHeight(int h) {
+        if (h == 1088) return 1080;
+        if (h == 544) return 540;
+        return h;
+    }
+
+    private static String qualityTag(int w, int h) {
+        if (h >= 2000 || w >= 3600) return "4K UHD";
+        if (h >= 1000 || w >= 1800) return "FHD";
+        if (h >= 700 || w >= 1200) return "HD";
+        if (h > 0) return "SD";
+        return "";
+    }
+
+    private static String channelsTag(int ch) {
+        if (ch == 1) return "1.0";
+        if (ch == 2) return "2.0";
+        if (ch == 6) return "5.1";
+        if (ch == 8) return "7.1";
+        return ch > 0 ? (ch + "ch") : "";
+    }
+
+    private static String aspectTag(int w, int h, float pixelRatio) {
+        if (w <= 0 || h <= 0) return "";
+        double dar = ((double) w / (double) h) * (pixelRatio > 0f ? (double) pixelRatio : 1.0);
+        if (Math.abs(dar - (16.0 / 9.0)) < 0.14) return "16:9";
+        if (Math.abs(dar - (4.0 / 3.0)) < 0.14) return "4:3";
+        if (dar > 2.15) return "21:9";
+        return String.format(Locale.US, "%.2f:1", dar);
+    }
+
+    private static String shortDecoderTag(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String low = raw.toLowerCase(Locale.ROOT);
+        if (low.contains("mtk")) return "MTK";
+        if (low.contains("amlogic")) return "Amlogic";
+        if (low.contains("google") || low.contains("swcodec")) return "SW";
+        int dot = raw.lastIndexOf('.');
+        return dot >= 0 && dot + 1 < raw.length() ? raw.substring(dot + 1) : raw;
+    }
+
+    private static void populateTrackListsUi() {
+        audioItems.clear();
+        subItems.clear();
+        if (exoPlayer == null) {
+            return;
+        }
+        Tracks tracks;
+        try {
+            tracks = exoPlayer.getCurrentTracks();
+        } catch (Throwable t) {
+            return;
+        }
+        if (tracks == null) {
+            return;
+        }
+
+        boolean anyAudioSelected = false;
+        boolean anySubSelected = false;
+        List<TrackItem> foundSubs = new ArrayList<TrackItem>();
+
+        List<Tracks.Group> groups = tracks.getGroups();
+        for (int gIdx = 0; gIdx < groups.size(); gIdx++) {
+            Tracks.Group grp = groups.get(gIdx);
+            int type = grp.getType();
+            if (type != C.TRACK_TYPE_AUDIO && type != C.TRACK_TYPE_TEXT) {
+                continue;
+            }
+            for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                Format fmt = grp.getTrackFormat(tIdx);
+                boolean isSel = grp.isTrackSelected(tIdx);
+                boolean isSup = grp.isTrackSupported(tIdx);
+                if (type == C.TRACK_TYPE_AUDIO) {
+                    if (isSel) anyAudioSelected = true;
+                    StringBuilder lbl = new StringBuilder();
+                    if (fmt.label != null && !fmt.label.trim().isEmpty()) {
+                        lbl.append(fmt.label.trim());
+                    } else if (fmt.language != null && !fmt.language.trim().isEmpty() && !"und".equalsIgnoreCase(fmt.language)) {
+                        lbl.append(fmt.language.trim().toUpperCase(Locale.ROOT));
+                    } else {
+                        lbl.append("Audio #").append(audioItems.size() + 1);
+                    }
+                    StringBuilder extra = new StringBuilder();
+                    String ac = mapMimeCodec(fmt.sampleMimeType, fmt.codecs);
+                    if (!ac.isEmpty()) extra.append(ac);
+                    String ch = channelsTag(fmt.channelCount);
+                    if (!ch.isEmpty()) {
+                        if (extra.length() > 0) extra.append(" ");
+                        extra.append(ch);
+                    }
+                    if (fmt.bitrate > 0) {
+                        if (extra.length() > 0) extra.append(" ");
+                        extra.append(fmt.bitrate / 1000).append("k");
+                    }
+                    if (!isSup) {
+                        if (extra.length() > 0) extra.append(" ");
+                        extra.append("brak dekodera");
+                    }
+                    if (extra.length() > 0) {
+                        lbl.append("  (").append(extra.toString()).append(")");
+                    }
+                    audioItems.add(new TrackItem(gIdx, tIdx, lbl.toString(), isSel, isSup));
+                } else {
+                    if (isSel) anySubSelected = true;
+                    StringBuilder lbl = new StringBuilder();
+                    if (fmt.label != null && !fmt.label.trim().isEmpty()) {
+                        lbl.append(fmt.label.trim());
+                    } else if (fmt.language != null && !fmt.language.trim().isEmpty() && !"und".equalsIgnoreCase(fmt.language)) {
+                        lbl.append(fmt.language.trim().toUpperCase(Locale.ROOT));
+                    } else {
+                        lbl.append("Napisy #").append(foundSubs.size() + 1);
+                    }
+                    String sc = mapMimeCodec(fmt.sampleMimeType, fmt.codecs);
+                    if (!sc.isEmpty()) {
+                        lbl.append("  (").append(sc).append(")");
+                    }
+                    foundSubs.add(new TrackItem(gIdx, tIdx, lbl.toString(), isSel, isSup));
+                }
+            }
+        }
+
+        if (audioItems.isEmpty()) {
+            audioItems.add(new TrackItem(-1, -1, "Brak dodatkowych ścieżek audio", false, false));
+        } else {
+            audioItems.add(new TrackItem(-1, -1, "Wyłącz dźwięk (brak ścieżki)", !anyAudioSelected, true));
+        }
+
+        if (foundSubs.isEmpty()) {
+            subItems.add(new TrackItem(-1, -1, "Brak ścieżek napisów w strumieniu", false, false));
+        } else {
+            subItems.add(new TrackItem(-1, -1, "Wyłącz napisy", !anySubSelected, true));
+            subItems.addAll(foundSubs);
+        }
+    }
+
+    private static void renderTrackMenuUi(Activity a) {
+        if (trackPanel == null || trackListBox == null) return;
+
+        int audioRealCount = 0;
+        for (TrackItem it : audioItems) {
+            if (it.groupIndex >= 0) audioRealCount++;
+        }
+        int subRealCount = 0;
+        for (TrackItem it : subItems) {
+            if (it.groupIndex >= 0) subRealCount++;
+        }
+
+        tabAudioBtn.setText("AUDIO (" + audioRealCount + ")");
+        tabSubBtn.setText("NAPISY (" + subRealCount + ")");
+
+        if (trackTab == 0) {
+            tabAudioBtn.setBackground(makeRoundedBg(Color.rgb(24, 92, 148), Color.rgb(102, 206, 250), Math.max(2, dp(a, 1.3f)), dp(a, 8)));
+            tabAudioBtn.setTextColor(Color.WHITE);
+            tabSubBtn.setBackground(makeRoundedBg(Color.argb(180, 20, 26, 38), Color.argb(110, 80, 96, 118), 1, dp(a, 8)));
+            tabSubBtn.setTextColor(Color.rgb(175, 190, 208));
+        } else {
+            tabSubBtn.setBackground(makeRoundedBg(Color.rgb(24, 112, 86), Color.rgb(76, 224, 138), Math.max(2, dp(a, 1.3f)), dp(a, 8)));
+            tabSubBtn.setTextColor(Color.WHITE);
+            tabAudioBtn.setBackground(makeRoundedBg(Color.argb(180, 20, 26, 38), Color.argb(110, 80, 96, 118), 1, dp(a, 8)));
+            tabAudioBtn.setTextColor(Color.rgb(175, 190, 208));
+        }
+
+        List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+        if (trackSelIdx < 0 || trackSelIdx >= list.size()) {
+            trackSelIdx = 0;
+        }
+
+        trackListBox.removeAllViews();
+        trackRowViews.clear();
+        for (int i = 0; i < list.size(); i++) {
+            TrackItem item = list.get(i);
+            TextView row = makeTv(a, 15f, Color.WHITE, item.active);
+            String prefix = item.active ? "●  " : "○  ";
+            if (!item.selectable) prefix = "    ";
+            row.setText(prefix + item.label);
+            row.setPadding(dp(a, 14), dp(a, 10), dp(a, 14), dp(a, 10));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.setMargins(0, dp(a, 3), 0, dp(a, 3));
+            trackListBox.addView(row, rlp);
+            trackRowViews.add(row);
+        }
+        highlightTrackRowsUi(a);
+    }
+
+    private static void highlightTrackRowsUi(Activity a) {
+        List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+        int accColor = (trackTab == 0) ? Color.rgb(102, 206, 250) : Color.rgb(76, 224, 138);
+        int focBg = (trackTab == 0) ? Color.rgb(28, 86, 138) : Color.rgb(24, 104, 78);
+
+        for (int i = 0; i < trackRowViews.size() && i < list.size(); i++) {
+            TextView row = trackRowViews.get(i);
+            TrackItem item = list.get(i);
+            if (i == trackSelIdx) {
+                row.setBackground(makeRoundedBg(focBg, accColor, Math.max(2, dp(a, 1.5f)), dp(a, 8)));
+                row.setTextColor(Color.WHITE);
+            } else if (item.active) {
+                row.setBackground(makeRoundedBg(Color.argb(180, 18, 38, 52), Color.argb(150, 86, 185, 225), 1, dp(a, 8)));
+                row.setTextColor(accColor);
+            } else {
+                row.setBackground(makeRoundedBg(Color.argb(150, 18, 22, 32), Color.argb(70, 70, 82, 100), 1, dp(a, 8)));
+                row.setTextColor(item.selectable ? Color.rgb(210, 220, 232) : Color.rgb(130, 142, 158));
+            }
+        }
+        if (trackScroll != null && trackSelIdx >= 0 && trackSelIdx < trackRowViews.size()) {
+            final View target = trackRowViews.get(trackSelIdx);
+            trackScroll.post(new Runnable() {
+                @Override
+                public void run() {
+                    int y = Math.max(0, target.getTop() - 40);
+                    trackScroll.smoothScrollTo(0, y);
+                }
+            });
+        }
+    }
+
+    private static void showTopPillUi(String msg, int durationMs) {
+        if (topPill == null || msg == null || msg.isEmpty()) return;
+        topPill.setText(msg);
+        topPill.setVisibility(View.VISIBLE);
+        topPill.bringToFront();
+        uiHandler.removeCallbacks(hideTopPillRunnable);
+        if (durationMs > 0) {
+            uiHandler.postDelayed(hideTopPillRunnable, (long) durationMs);
+        }
+    }
+
+    public static void openTrackMenu(final int startTab) {
+        final Activity activity = getActivity();
+        if (activity == null || exoPlayer == null || !active) {
+            return;
+        }
+        customAudioMode = false;
+        pendingCustomAudioId = -1;
+        trackMenuOpen = true;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ensureViewsUi(activity);
+                    if (exoPlayer == null || !active) {
+                        trackMenuOpen = false;
+                        return;
+                    }
+                    if (infobar != null) {
+                        infobar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideInfobarRunnable);
+                        uiHandler.removeCallbacks(infobarTickRunnable);
+                    }
+                    if (topPill != null) {
+                        topPill.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideTopPillRunnable);
+                    }
+                    if (trackTitleView != null) {
+                        trackTitleView.setText("AUDIO I NAPISY");
+                    }
+                    populateTrackListsUi();
+                    trackTab = (startTab == 1) ? 1 : 0;
+                    List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+                    trackSelIdx = 0;
+                    for (int i = 0; i < list.size(); i++) {
+                        if (list.get(i).active) {
+                            trackSelIdx = i;
+                            break;
+                        }
+                    }
+                    renderTrackMenuUi(activity);
+                    trackPanel.setVisibility(View.VISIBLE);
+                    trackPanel.bringToFront();
+                } catch (Throwable t) {
+                    trackMenuOpen = false;
+                    Log.e(TAG, "openTrackMenu failed", t);
+                }
+            }
+        });
+    }
+
+    public static void openCustomAudioMenu(final String titleText, final String itemsJson, final int currentId) {
+        final Activity activity = getActivity();
+        if (activity == null || exoPlayer == null || !active || itemsJson == null || itemsJson.isEmpty()) {
+            return;
+        }
+        customAudioMode = true;
+        pendingCustomAudioId = -1;
+        trackMenuOpen = true;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ensureViewsUi(activity);
+                    if (exoPlayer == null || !active) {
+                        trackMenuOpen = false;
+                        customAudioMode = false;
+                        return;
+                    }
+                    if (infobar != null) {
+                        infobar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideInfobarRunnable);
+                        uiHandler.removeCallbacks(infobarTickRunnable);
+                    }
+                    if (topPill != null) {
+                        topPill.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideTopPillRunnable);
+                    }
+                    populateTrackListsUi();
+                    audioItems.clear();
+                    JSONArray arr = new JSONArray(itemsJson);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject obj = arr.optJSONObject(i);
+                        if (obj == null) continue;
+                        int id = obj.optInt("id", i);
+                        String lbl = obj.optString("label", "Audio #" + id);
+                        audioItems.add(new TrackItem(id, 0, lbl, id == currentId, true));
+                    }
+                    if (audioItems.isEmpty()) {
+                        trackMenuOpen = false;
+                        customAudioMode = false;
+                        return;
+                    }
+                    if (trackTitleView != null) {
+                        String t = (titleText != null && !titleText.trim().isEmpty()) ? titleText.trim() : "AUDIO I NAPISY";
+                        trackTitleView.setText(t);
+                    }
+                    trackTab = 0;
+                    trackSelIdx = 0;
+                    for (int i = 0; i < audioItems.size(); i++) {
+                        if (audioItems.get(i).active) {
+                            trackSelIdx = i;
+                            break;
+                        }
+                    }
+                    renderTrackMenuUi(activity);
+                    trackPanel.setVisibility(View.VISIBLE);
+                    trackPanel.bringToFront();
+                } catch (Throwable t) {
+                    trackMenuOpen = false;
+                    customAudioMode = false;
+                    Log.e(TAG, "openCustomAudioMenu failed", t);
+                }
+            }
+        });
+    }
+
+    public static int pollCustomAudioChoice() {
+        int v = pendingCustomAudioId;
+        pendingCustomAudioId = -1;
+        return v;
+    }
+
+    public static void closeTrackMenu() {
+        trackMenuOpen = false;
+        customAudioMode = false;
+        pendingCustomAudioId = -1;
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (trackPanel != null) {
+                    trackPanel.setVisibility(View.GONE);
+                }
+            }
+        });
+    }
+
+    public static void moveTrackMenu(final int delta) {
+        final Activity activity = getActivity();
+        if (activity == null || !trackMenuOpen) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+                if (list.isEmpty()) return;
+                trackSelIdx = (trackSelIdx + delta) % list.size();
+                if (trackSelIdx < 0) trackSelIdx += list.size();
+                highlightTrackRowsUi(activity);
+            }
+        });
+    }
+
+    public static void toggleTrackTab() {
+        final Activity activity = getActivity();
+        if (activity == null || !trackMenuOpen) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                trackTab = (trackTab == 0) ? 1 : 0;
+                List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+                trackSelIdx = 0;
+                for (int i = 0; i < list.size(); i++) {
+                    if (list.get(i).active) {
+                        trackSelIdx = i;
+                        break;
+                    }
+                }
+                renderTrackMenuUi(activity);
+            }
+        });
+    }
+
+    public static void confirmTrackMenu() {
+        final Activity activity = getActivity();
+        if (activity == null || !trackMenuOpen) return;
+        final boolean wasCustomAudio = customAudioMode;
+        trackMenuOpen = false;
+        customAudioMode = false;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+                    if (exoPlayer != null && trackSelIdx >= 0 && trackSelIdx < list.size()) {
+                        TrackItem item = list.get(trackSelIdx);
+                        if (item.selectable) {
+                            if (trackTab == 0 && wasCustomAudio) {
+                                if (item.groupIndex >= 0) {
+                                    pendingCustomAudioId = item.groupIndex;
+                                    showTopPillUi("AUDIO: " + item.label, 2800);
+                                }
+                            } else if (trackSelector != null) {
+                                int trackType = (trackTab == 0) ? C.TRACK_TYPE_AUDIO : C.TRACK_TYPE_TEXT;
+                                TrackSelectionParameters.Builder b = exoPlayer.getTrackSelectionParameters().buildUpon();
+                                if (item.groupIndex < 0) {
+                                    b.clearOverridesOfType(trackType);
+                                    b.setTrackTypeDisabled(trackType, true);
+                                    if (trackType == C.TRACK_TYPE_TEXT && subtitleView != null) {
+                                        subtitleView.setCues(null);
+                                    }
+                                } else {
+                                    Tracks tracks = exoPlayer.getCurrentTracks();
+                                    List<Tracks.Group> groups = tracks.getGroups();
+                                    if (item.groupIndex < groups.size()) {
+                                        TrackGroup tg = groups.get(item.groupIndex).getMediaTrackGroup();
+                                        b.setTrackTypeDisabled(trackType, false);
+                                        b.setOverrideForType(new TrackSelectionOverride(tg, item.trackIndex));
+                                    }
+                                }
+                                exoPlayer.setTrackSelectionParameters(b.build());
+                                showTopPillUi((trackTab == 0 ? "AUDIO: " : "NAPISY: ") + item.label, 2800);
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "confirmTrackMenu failed", t);
+                } finally {
+                    if (trackPanel != null) {
+                        trackPanel.setVisibility(View.GONE);
+                    }
+                    refreshDynamicInfobarUi();
+                }
+            }
+        });
+    }
+
+    private static float sampleMeasuredBitrateMbps() {
+        long nowMs = SystemClock.elapsedRealtime();
+        long curSlot = nowMs / BITRATE_BUCKET_MS;
+        long partialMs = nowMs - (curSlot * BITRATE_BUCKET_MS);
+        long totalBytes = 0L;
+        long spanMs;
+        synchronized (bitrateLock) {
+            if (streamStartElapsedMs <= 0L) {
+                return 0f;
+            }
+            long windowSlots = currentStreamBurst ? 24L : 16L;
+            long minSlot = curSlot - windowSlots + 1L;
+            for (int i = 0; i < BITRATE_BUCKETS; i++) {
+                long s = brBucketSlot[i];
+                if (s >= minSlot && s <= curSlot) {
+                    totalBytes += brBucketBytes[i];
+                }
+            }
+            long coveredMs = (windowSlots - 1L) * BITRATE_BUCKET_MS + partialMs;
+            long elapsedSinceStart = Math.max(0L, nowMs - streamStartElapsedMs);
+            long minFloor = currentStreamBurst ? 1500L : 750L;
+            spanMs = Math.min(coveredMs, Math.max(minFloor, elapsedSinceStart));
+        }
+        if (totalBytes <= 0L || spanMs <= 0L) {
+            return 0f;
+        }
+        return (totalBytes * 8.0f) / ((spanMs / 1000.0f) * 1000000.0f);
+    }
+
+    private static String buildStreamDiagnostics() {
+        if (exoPlayer == null) {
+            return ibSourceTag + "  •  Oczekiwanie na strumień (Media3)...";
+        }
+        StringBuilder sb = new StringBuilder();
+        try {
+            Format vf = exoPlayer.getVideoFormat();
+            if (vf == null) {
+                vf = lastVideoFormat;
+            }
+            Format af = exoPlayer.getAudioFormat();
+
+            Format trackVf = null;
+            Format trackAf = null;
+            int audioCount = 0;
+            boolean audioSelected = false;
+            boolean audioDisabled = false;
+            int subCount = 0;
+            boolean subActive = false;
+            try {
+                audioDisabled = exoPlayer.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO);
+            } catch (Throwable ignored) {
+            }
+            try {
+                Tracks tracks = exoPlayer.getCurrentTracks();
+                for (Tracks.Group grp : tracks.getGroups()) {
+                    if (grp.getType() == C.TRACK_TYPE_VIDEO) {
+                        for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                            Format cand = grp.getTrackFormat(tIdx);
+                            if (trackVf == null || grp.isTrackSelected(tIdx)) {
+                                trackVf = cand;
+                            }
+                        }
+                    } else if (grp.getType() == C.TRACK_TYPE_AUDIO) {
+                        audioCount += grp.length;
+                        for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                            if (grp.isTrackSelected(tIdx)) {
+                                audioSelected = true;
+                                trackAf = grp.getTrackFormat(tIdx);
+                            }
+                        }
+                    } else if (grp.getType() == C.TRACK_TYPE_TEXT) {
+                        subCount += grp.length;
+                        if (grp.isSelected()) subActive = true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            if (vf == null) {
+                vf = trackVf;
+            }
+
+            int vw = lastVideoW > 0 ? lastVideoW : (vf != null ? vf.width : (trackVf != null ? trackVf.width : 0));
+            int vh = lastVideoH > 0 ? lastVideoH : (vf != null ? normalizeHeight(vf.height) : (trackVf != null ? normalizeHeight(trackVf.height) : 0));
+            float pr = (vf != null && vf.pixelWidthHeightRatio > 0f) ? vf.pixelWidthHeightRatio : lastPixelRatio;
+
+            if (vw > 0 && vh > 0) {
+                String q = qualityTag(vw, vh);
+                sb.append(vw).append("x").append(vh);
+                if (!q.isEmpty()) sb.append(" ").append(q);
+                String ar = aspectTag(vw, vh, pr);
+                if (!ar.isEmpty()) sb.append(" ").append(ar);
+            }
+
+            double fps = 0.0;
+            if (vf != null && vf.frameRate > 1.0f && vf.frameRate < 240.0f) {
+                fps = (double) vf.frameRate;
+                lastVideoFps = fps;
+            } else if (trackVf != null && trackVf.frameRate > 1.0f && trackVf.frameRate < 240.0f) {
+                fps = (double) trackVf.frameRate;
+                lastVideoFps = fps;
+            } else {
+                fps = getDetectedVideoFps();
+            }
+            if (fps > 1.0 && fps < 240.0) {
+                if (sb.length() > 0) sb.append("  •  ");
+                if (Math.abs(fps - Math.rint(fps)) < 0.05) {
+                    sb.append(Math.round(fps)).append(" fps");
+                } else {
+                    sb.append(String.format(Locale.US, "%.2f fps", fps));
+                }
+            }
+
+            String vc = "";
+            if (vf != null) {
+                vc = mapMimeCodec(vf.sampleMimeType, vf.codecs);
+            }
+            if (vc.isEmpty() && trackVf != null) {
+                vc = mapMimeCodec(trackVf.sampleMimeType, trackVf.codecs);
+            }
+            if (vc.isEmpty() && activeVideoDecoder != null && !activeVideoDecoder.isEmpty()) {
+                String decLow = activeVideoDecoder.toLowerCase(Locale.ROOT);
+                if (decLow.contains("avc") || decLow.contains("h264")) vc = "H.264";
+                else if (decLow.contains("hevc") || decLow.contains("h265")) vc = "H.265/HEVC";
+                else if (decLow.contains("mpeg2") || decLow.contains("mp2v")) vc = "MPEG-2";
+                else if (decLow.contains("vp9")) vc = "VP9";
+                else if (decLow.contains("av01") || decLow.contains("av1")) vc = "AV1";
+            }
+            if (!vc.isEmpty()) {
+                if (sb.length() > 0) sb.append("  •  ");
+                sb.append(vc);
+                int vBitrate = (vf != null && vf.bitrate > 0) ? vf.bitrate : (trackVf != null ? trackVf.bitrate : 0);
+                if (vBitrate > 0) {
+                    sb.append(String.format(Locale.US, " (%.1f Mbps)", vBitrate / 1000000.0));
+                }
+            }
+
+            Format effAf = audioDisabled ? null : (af != null ? af : trackAf);
+            if (effAf != null) {
+                StringBuilder ab = new StringBuilder();
+                String ac = mapMimeCodec(effAf.sampleMimeType, effAf.codecs);
+                if (ac.isEmpty() && trackAf != null) {
+                    ac = mapMimeCodec(trackAf.sampleMimeType, trackAf.codecs);
+                }
+                if (!ac.isEmpty()) ab.append(ac);
+                int aCh = effAf.channelCount > 0 ? effAf.channelCount : (trackAf != null ? trackAf.channelCount : 0);
+                String ch = channelsTag(aCh);
+                if (!ch.isEmpty()) {
+                    if (ab.length() > 0) ab.append(" ");
+                    ab.append(ch);
+                }
+                int aRate = effAf.sampleRate > 0 ? effAf.sampleRate : (trackAf != null ? trackAf.sampleRate : 0);
+                if (aRate > 0) {
+                    if (ab.length() > 0) ab.append(" ");
+                    ab.append(String.format(Locale.US, "%.0f kHz", aRate / 1000.0));
+                }
+                int aBitrate = effAf.bitrate > 0 ? effAf.bitrate : (trackAf != null ? trackAf.bitrate : 0);
+                if (aBitrate > 0) {
+                    ab.append(" ").append(aBitrate / 1000).append("k");
+                }
+                String aLang = effAf.language;
+                if ((aLang == null || aLang.trim().isEmpty() || "und".equalsIgnoreCase(aLang)) && trackAf != null) {
+                    aLang = trackAf.language;
+                }
+                if (aLang != null && !aLang.trim().isEmpty() && !"und".equalsIgnoreCase(aLang)) {
+                    ab.append(" [").append(aLang.trim().toUpperCase(Locale.ROOT)).append("]");
+                }
+                if (audioCount > 1) {
+                    ab.append(" (").append(audioCount).append(" aud)");
+                }
+                if (ab.length() > 0) {
+                    if (sb.length() > 0) sb.append("   |   ");
+                    sb.append("AUDIO: ").append(ab);
+                }
+            } else if (audioCount > 0 && (audioDisabled || (!audioSelected && playbackState == 2))) {
+                if (sb.length() > 0) sb.append("   |   ");
+                sb.append("AUDIO: WYŁ");
+            }
+
+            if (subCount > 0) {
+                if (sb.length() > 0) sb.append("   |   ");
+                sb.append("SUB: ").append(subActive ? "WŁ/" : "").append(subCount);
+            }
+
+            float mbps = sampleMeasuredBitrateMbps();
+            if (mbps <= 0.05f && vf != null && vf.bitrate > 0) {
+                mbps = vf.bitrate / 1000000.0f;
+            }
+            if (mbps > 0.05f) {
+                if (sb.length() > 0) sb.append("   |   ");
+                if (mbps >= 1.0f) {
+                    sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
+                } else {
+                    sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
+                }
+            }
+
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append("Drop: ").append(getCurrentDroppedVideoFrames());
+
+            sb.append("   |   ");
+            String decShort = shortDecoderTag(activeVideoDecoder);
+            sb.append(streamTunneled ? "EXO TUNNELED" : "EXO HW");
+            if (!decShort.isEmpty()) {
+                sb.append(" (").append(decShort).append(")");
+            }
+            sb.append("  •  ").append(ibSourceTag);
+        } catch (Throwable t) {
+            Log.w(TAG, "buildStreamDiagnostics error", t);
+        }
+        return sb.length() > 0 ? sb.toString() : (ibSourceTag + "  •  Analiza strumienia (Media3)...");
+    }
+
+    private static void refreshDynamicInfobarUi() {
+        if (infobar == null) return;
+
+        Calendar cal = Calendar.getInstance();
+        String dName = PL_DAYS_SHORT[cal.get(Calendar.DAY_OF_WEEK)];
+        String mName = PL_MONTHS_SHORT[cal.get(Calendar.MONTH)];
+        String clockStr = String.format(Locale.ROOT, "%02d:%02d:%02d  •  %s, %d %s",
+                cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), cal.get(Calendar.SECOND),
+                dName, cal.get(Calendar.DAY_OF_MONTH), mName);
+        if (ibClock != null) {
+            ibClock.setText(clockStr);
+        }
+
+        if (ibLiveBadge != null) {
+            String st = lastStatus != null ? lastStatus : "";
+            if (st.contains("BŁĄD")) {
+                ibLiveBadge.setText("BŁĄD");
+                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(225, 72, 72), 0, 0, 8));
+            } else if (st.contains("Bufor") || st.contains("Łączenie")) {
+                ibLiveBadge.setText("BUFOR");
+                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(240, 195, 65), 0, 0, 8));
+            } else {
+                ibLiveBadge.setText("LIVE");
+                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(76, 224, 138), 0, 0, 8));
+            }
+        }
+
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (ibNowBeginSec > 0L && ibNowDurSec > 0L) {
+            long elapsed = Math.max(0L, nowSec - ibNowBeginSec);
+            long remSec = Math.max(0L, (ibNowBeginSec + ibNowDurSec) - nowSec);
+            int remMin = (int) ((remSec + 59L) / 60L);
+            float frac = Math.max(0f, Math.min(1f, (float) elapsed / (float) ibNowDurSec));
+            float wFill = frac * 1000f;
+            if (ibProgFill != null && ibProgEmpty != null) {
+                ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
+                ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+            }
+            if (ibNowRem != null) {
+                ibNowRem.setText("+" + remMin + " min");
+            }
+        } else {
+            if (ibProgFill != null && ibProgEmpty != null) {
+                ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+                ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+            }
+            if (ibNowRem != null) {
+                ibNowRem.setText("");
+            }
+        }
+
+        String diagText = buildStreamDiagnostics();
+        if (ibStreamInfo != null) {
+            ibStreamInfo.setText(diagText);
+        }
+        if (ibEngineBadge != null) {
+            if (inFullscreen) {
+                ibEngineBadge.setText(streamTunneled ? "EXO TUNNELED" : "EXO HW");
+                ibEngineBadge.setVisibility(View.VISIBLE);
+            } else {
+                ibEngineBadge.setVisibility(View.GONE);
+            }
+        }
+        if (active && inFullscreen) {
+            applyRefreshRateSyncUi(getActivity());
+        }
+    }
+
+    private static void applyPiconUi(String piconPath) {
+        if (ibPicon == null || ibPiconWrap == null) return;
+        if (piconPath == null || piconPath.isEmpty()) {
+            ibLoadedPiconPath = "";
+            ibPicon.setImageBitmap(null);
+            ibPiconWrap.setVisibility(View.GONE);
+            return;
+        }
+        if (piconPath.equals(ibLoadedPiconPath) && ibPiconWrap.getVisibility() == View.VISIBLE) {
+            return;
+        }
+        File f = new File(piconPath);
+        if (!f.exists() || !f.isFile()) {
+            ibLoadedPiconPath = "";
+            ibPicon.setImageBitmap(null);
+            ibPiconWrap.setVisibility(View.GONE);
+            return;
+        }
+        try {
+            Bitmap bmp = BitmapFactory.decodeFile(piconPath);
+            if (bmp != null) {
+                ibLoadedPiconPath = piconPath;
+                ibPicon.setImageBitmap(bmp);
+                ibPiconWrap.setVisibility(View.VISIBLE);
+            } else {
+                ibPiconWrap.setVisibility(View.GONE);
+            }
+        } catch (Throwable ignored) {
+            ibPiconWrap.setVisibility(View.GONE);
+        }
+    }
+
+    private static void applyBoundsUi(final Activity activity, double fx, double fy, double fw, double fh, boolean fullscreen) {
+        inFullscreen = fullscreen;
+        FrameLayout content = (FrameLayout) activity.findViewById(android.R.id.content);
+        int cw = content != null ? content.getWidth() : 0;
+        int ch = content != null ? content.getHeight() : 0;
+        if (cw <= 0 || ch <= 0) {
+            DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+            cw = dm.widthPixels;
+            ch = dm.heightPixels;
+        }
+
+        FrameLayout.LayoutParams lp;
+        if (fullscreen) {
+            lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+            );
+            lp.gravity = Gravity.TOP | Gravity.LEFT;
+        } else {
+            int left = Math.max(0, (int) Math.round(fx * cw));
+            int top = Math.max(0, (int) Math.round(fy * ch));
+            int w = Math.max(2, (int) Math.round(fw * cw));
+            int h = Math.max(2, (int) Math.round(fh * ch));
+            lp = new FrameLayout.LayoutParams(w, h);
+            lp.gravity = Gravity.TOP | Gravity.LEFT;
+            lp.leftMargin = left;
+            lp.topMargin = top;
+        }
+
+        if (aspectLayout != null) {
+            aspectLayout.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+            if (lastVideoW > 0 && lastVideoH > 0) {
+                float dar = ((float) lastVideoW / (float) lastVideoH)
+                        * (lastPixelRatio > 0f ? lastPixelRatio : 1.0f);
+                aspectLayout.setAspectRatio(dar);
+            }
+            aspectLayout.requestLayout();
+        }
+        if (subtitleView != null) {
+            subtitleView.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
+        }
+        videoContainer.setLayoutParams(lp);
+        videoContainer.setVisibility(View.VISIBLE);
+        videoView.setVisibility(View.VISIBLE);
+        videoContainer.bringToFront();
+        videoContainer.requestLayout();
+
+        if (!fullscreen) {
+            trackMenuOpen = false;
+            customAudioMode = false;
+            pendingCustomAudioId = -1;
+            if (trackPanel != null) trackPanel.setVisibility(View.GONE);
+            if (topPill != null) topPill.setVisibility(View.GONE);
+            if (infobar != null) {
+                infobar.setVisibility(View.GONE);
+                uiHandler.removeCallbacks(hideInfobarRunnable);
+                uiHandler.removeCallbacks(infobarTickRunnable);
+            }
+        } else {
+            if (infobar != null) infobar.bringToFront();
+            if (trackPanel != null && trackMenuOpen) trackPanel.bringToFront();
+            if (topPill != null) topPill.bringToFront();
+        }
+    }
+
+    public static void play(final String url, final double fx, final double fy, final double fw, final double fh, final boolean fullscreen) {
+        playWithOptions(url, fx, fy, fw, fh, fullscreen, false);
+    }
+
+    public static void playWithOptions(final String url, final double fx, final double fy, final double fw, final double fh,
+                                       final boolean fullscreen, final boolean allowDeinterlace) {
+        final Activity activity = getActivity();
+        if (activity == null || url == null || url.isEmpty()) {
+            playbackState = -1;
+            lastStatus = "EXO BŁĄD: brak aktywności lub URL";
+            return;
+        }
+        // Tunneled playback uruchamiamy wyłącznie na pełnym ekranie (w PIP bezpieczniejszy zwykły SurfaceView HW)
+        final boolean wantTunneled = fullscreen && tunnelingPreferred;
+        final boolean samePipeline = (streamTunneled == wantTunneled);
+        final boolean preSame = url.equals(currentUrl) && active && playbackState == 2 && samePipeline;
+        final int reqGen = preSame ? playbackGen : ++playbackGen;
+        if (!preSame) {
+            playbackState = 1;
+            lastStatus = "EXO: Łączenie...";
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (reqGen != playbackGen) {
+                        return;
+                    }
+                    ensureViewsUi(activity);
+                    boolean samePlaying = url.equals(currentUrl)
+                            && active
+                            && exoPlayer != null
+                            && exoPlayer.isPlaying()
+                            && (streamTunneled == wantTunneled);
+
+                    applyBoundsUi(activity, fx, fy, fw, fh, fullscreen);
+
+                    if (!samePlaying) {
+                        trackMenuOpen = false;
+                        customAudioMode = false;
+                        pendingCustomAudioId = -1;
+                        if (trackPanel != null) trackPanel.setVisibility(View.GONE);
+                        if (ibEngineBadge != null) ibEngineBadge.setVisibility(View.GONE);
+                        if (subtitleView != null) subtitleView.setCues(null);
+                        if (aspectLayout != null) aspectLayout.setAspectRatio(0f);
+
+                        lastVideoW = 0;
+                        lastVideoH = 0;
+                        lastPixelRatio = 1.0f;
+                        resetFpsAndCounters();
+                        lastVideoFormat = null;
+                        activeVideoDecoder = "";
+                        activeAudioDecoder = "";
+                        appliedSurfaceFrameRate = 0f;
+                        initRetryCount = 0;
+                        hasBeenReady = false;
+                        playbackState = 1;
+
+                        final String prevUrl = currentUrl;
+                        final boolean prevWasActive = active && exoPlayer != null;
+                        final String[] urlAndAuth = extractAuthAndCleanUrl(url);
+                        final String cleanUrl = urlAndAuth[0];
+                        final String authHeader = urlAndAuth[1];
+                        final boolean isE2iProxy = url.contains("/stream?ref=") || url.contains("/stream/");
+                        final boolean isDirectEnigmaDvb = isDirectEnigmaDvbUrl(cleanUrl);
+                        final boolean isBurstStream = isE2iProxy || cleanUrl.toLowerCase(Locale.ROOT).contains(".m3u8");
+                        final boolean needTunerSettle = prevWasActive
+                                && isDirectEnigmaDvb
+                                && prevUrl != null
+                                && !prevUrl.isEmpty()
+                                && !prevUrl.equals(url)
+                                && extractHostPort(prevUrl).equals(extractHostPort(url));
+
+                        releaseExoPlayerUi();
+                        resetBitrateMeter(isBurstStream);
+                        currentUrl = url;
+                        streamTunneled = wantTunneled;
+                        lastStatus = "EXO: Łączenie...";
+                        active = true;
+
+                        Runnable startPlayerTask = new Runnable() {
+                            @Override
+                            public void run() {
+                                if (reqGen != playbackGen || !active || !url.equals(currentUrl)) {
+                                    return;
+                                }
+                                try {
+                                    ExoPlayer player = createExoPlayerUi(
+                                            activity, reqGen, wantTunneled, authHeader, isE2iProxy, isDirectEnigmaDvb);
+                                    player.setVideoSurfaceView(videoView);
+                                    player.setVolume(Math.max(0, Math.min(100, volume)) / 100.0f);
+                                    player.setMediaItem(MediaItem.fromUri(Uri.parse(cleanUrl)));
+                                    player.prepare();
+                                    player.play();
+                                    Log.i(TAG, "playWithOptions: " + (wantTunneled ? "EXO TUNNELED" : "EXO HW")
+                                            + " fs=" + fullscreen + " dvb=" + isDirectEnigmaDvb
+                                            + " settle=" + needTunerSettle + " url=" + redactUrl(url));
+                                } catch (Throwable t) {
+                                    playbackState = -1;
+                                    lastStatus = "EXO WYJĄTEK: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+                                    Log.e(TAG, "play start task failed", t);
+                                }
+                            }
+                        };
+                        if (needTunerSettle) {
+                            uiHandler.postDelayed(startPlayerTask, 180L);
+                        } else {
+                            startPlayerTask.run();
+                        }
+                    }
+                } catch (Throwable t) {
+                    playbackState = -1;
+                    lastStatus = "EXO WYJĄTEK: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+                    Log.e(TAG, "play failed", t);
+                }
+            }
+        });
+    }
+
+    public static void setBounds(final double fx, final double fy, final double fw, final double fh, final boolean fullscreen) {
+        final Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (videoContainer == null || videoView == null || exoPlayer == null || !active) {
+                        return;
+                    }
+                    applyBoundsUi(activity, fx, fy, fw, fh, fullscreen);
+                } catch (Throwable t) {
+                    Log.e(TAG, "setBounds failed", t);
+                }
+            }
+        });
+    }
+
+    public static void showInfobarRich(
+            final String chTitle,
+            final String nowTime,
+            final String nowTitle,
+            final long nowBeginSec,
+            final long nowDurSec,
+            final String nextTime,
+            final String nextTitle,
+            final String nextDurText,
+            final String piconPath,
+            final String sourceTag,
+            final int durationMs
+    ) {
+        final Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ensureViewsUi(activity);
+                    if (infobar == null) return;
+                    ibNowBeginSec = nowBeginSec;
+                    ibNowDurSec = nowDurSec;
+                    ibSourceTag = (sourceTag == null || sourceTag.isEmpty()) ? "ENIGMA2" : sourceTag;
+
+                    ibChannel.setText(chTitle == null ? "" : chTitle);
+                    ibNowTime.setText(nowTime == null ? "" : nowTime);
+                    ibNowTitle.setText((nowTitle == null || nowTitle.isEmpty()) ? "Brak danych EPG" : nowTitle);
+                    ibNextTime.setText(nextTime == null ? "" : nextTime);
+                    ibNextTitle.setText((nextTitle == null || nextTitle.isEmpty()) ? "Brak kolejnej audycji" : nextTitle);
+                    ibNextDur.setText(nextDurText == null ? "" : nextDurText);
+
+                    if (ibHint != null) {
+                        ibHint.setText(ibHintText);
+                    }
+                    applyPiconUi(piconPath);
+                    refreshDynamicInfobarUi();
+
+                    infobar.setVisibility(View.VISIBLE);
+                    infobar.bringToFront();
+
+                    uiHandler.removeCallbacks(hideInfobarRunnable);
+                    uiHandler.removeCallbacks(infobarTickRunnable);
+                    uiHandler.postDelayed(infobarTickRunnable, 500L);
+                    if (durationMs > 0) {
+                        uiHandler.postDelayed(hideInfobarRunnable, (long) durationMs);
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "showInfobarRich failed", t);
+                }
+            }
+        });
+    }
+
+    public static void setInfobarHint(final String hintText) {
+        if (hintText != null && !hintText.isEmpty()) {
+            ibHintText = hintText;
+        }
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (ibHint != null) {
+                    ibHint.setText(ibHintText);
+                }
+            }
+        });
+    }
+
+    public static void updateInfobarPicon(final String piconPath) {
+        final Activity activity = getActivity();
+        if (activity == null || piconPath == null || piconPath.isEmpty()) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                applyPiconUi(piconPath);
+            }
+        });
+    }
+
+    public static void showToast(final String title, final String subtitle, final int durationMs) {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                String msg = (title != null && !title.isEmpty()) ? (title + ": " + (subtitle == null ? "" : subtitle)) : (subtitle == null ? "" : subtitle);
+                showTopPillUi(msg, durationMs > 0 ? durationMs : 2200);
+            }
+        });
+    }
+
+    public static void hideInfobar() {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                uiHandler.removeCallbacks(hideInfobarRunnable);
+                uiHandler.removeCallbacks(infobarTickRunnable);
+                if (infobar != null) {
+                    infobar.setVisibility(View.GONE);
+                }
+            }
+        });
+    }
+
+    public static void toggleInfobar() {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (infobar == null) return;
+                if (infobar.getVisibility() == View.VISIBLE) {
+                    uiHandler.removeCallbacks(hideInfobarRunnable);
+                    uiHandler.removeCallbacks(infobarTickRunnable);
+                    infobar.setVisibility(View.GONE);
+                } else {
+                    if (ibHint != null) {
+                        ibHint.setText(ibHintText);
+                    }
+                    refreshDynamicInfobarUi();
+                    infobar.setVisibility(View.VISIBLE);
+                    infobar.bringToFront();
+                    uiHandler.removeCallbacks(hideInfobarRunnable);
+                    uiHandler.removeCallbacks(infobarTickRunnable);
+                    uiHandler.postDelayed(infobarTickRunnable, 500L);
+                    uiHandler.postDelayed(hideInfobarRunnable, 6000L);
+                }
+            }
+        });
+    }
+
+    public static void setVolume(final int vol) {
+        volume = Math.max(0, Math.min(100, vol));
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (exoPlayer != null) {
+                    try {
+                        exoPlayer.setVolume(volume / 100.0f);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    public static void hide() {
+        trackMenuOpen = false;
+        playbackGen++;
+        playbackState = 0;
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                uiHandler.removeCallbacks(hideInfobarRunnable);
+                uiHandler.removeCallbacks(infobarTickRunnable);
+                uiHandler.removeCallbacks(hideTopPillRunnable);
+                try {
+                    releaseExoPlayerUi();
+                    if (aspectLayout != null) aspectLayout.setAspectRatio(0f);
+                    if (videoView != null) videoView.setVisibility(View.GONE);
+                    if (videoContainer != null) videoContainer.setVisibility(View.GONE);
+                    if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (ibEngineBadge != null) ibEngineBadge.setVisibility(View.GONE);
+                    if (trackPanel != null) trackPanel.setVisibility(View.GONE);
+                    if (topPill != null) topPill.setVisibility(View.GONE);
+                } catch (Throwable t) {
+                    Log.e(TAG, "hide failed", t);
+                }
+                active = false;
+                inFullscreen = false;
+                streamTunneled = false;
+                currentUrl = "";
+                lastVideoW = 0;
+                lastVideoH = 0;
+                resetFpsAndCounters();
+                resetBitrateMeter(false);
+                lastVideoFormat = null;
+                appliedSurfaceFrameRate = 0f;
+            }
+        });
+    }
+
+    public static void stopAndRelease() {
+        trackMenuOpen = false;
+        playbackGen++;
+        playbackState = 0;
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                uiHandler.removeCallbacks(hideInfobarRunnable);
+                uiHandler.removeCallbacks(infobarTickRunnable);
+                uiHandler.removeCallbacks(hideTopPillRunnable);
+                try {
+                    releaseExoPlayerUi();
+                    if (aspectLayout != null) aspectLayout.setAspectRatio(0f);
+                    if (videoView != null) videoView.setVisibility(View.GONE);
+                    if (videoContainer != null) videoContainer.setVisibility(View.GONE);
+                    if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (ibEngineBadge != null) ibEngineBadge.setVisibility(View.GONE);
+                    if (trackPanel != null) trackPanel.setVisibility(View.GONE);
+                    if (topPill != null) topPill.setVisibility(View.GONE);
+                } catch (Throwable t) {
+                    Log.e(TAG, "stopAndRelease failed", t);
+                }
+                active = false;
+                inFullscreen = false;
+                streamTunneled = false;
+                currentUrl = "";
+                lastVideoW = 0;
+                lastVideoH = 0;
+                resetFpsAndCounters();
+                resetBitrateMeter(false);
+                lastVideoFormat = null;
+                restoreDisplayRefreshRateUi(activity);
+            }
+        });
+    }
+
+    public static void finishApp() {
+        trackMenuOpen = false;
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                uiHandler.removeCallbacks(hideInfobarRunnable);
+                uiHandler.removeCallbacks(infobarTickRunnable);
+                uiHandler.removeCallbacks(hideTopPillRunnable);
+                try {
+                    releaseExoPlayerUi();
+                } catch (Throwable ignored) {
+                }
+                active = false;
+                inFullscreen = false;
+                currentUrl = "";
+                restoreDisplayRefreshRateUi(activity);
+                try {
+                    activity.finishAndRemoveTask();
+                } catch (Throwable t) {
+                    try {
+                        activity.finish();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                uiHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        android.os.Process.killProcess(android.os.Process.myPid());
+                    }
+                }, 120L);
+            }
+        });
+    }
+}
+"""
+
 def _patch_manifest(manifest_file):
     text = manifest_file.read_text(encoding="utf-8")
 
@@ -2496,7 +5135,15 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v1.92 (SW Deinterlace 25i->50p + Failover + Custom Remote): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.1 (SW Deinterlace 25i->50p + Failover + Custom Remote): {target}")
+
+
+def _write_tv_exo_controller(dist_dir):
+    java_dir = dist_dir / "src" / "main" / "java" / "org" / "kivy" / "android"
+    java_dir.mkdir(parents=True, exist_ok=True)
+    target = java_dir / "TvExoController.java"
+    target.write_text(TV_EXO_CONTROLLER_JAVA, encoding="utf-8")
+    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.1 (HW + Tunneled): {target}")
 
 
 def _slim_gradle(dist_dir):
@@ -2504,6 +5151,42 @@ def _slim_gradle(dist_dir):
     if not gradle_file.exists():
         return
     g = gradle_file.read_text(encoding="utf-8")
+
+    # Zapewnia compileSdk >= 34 także przy reużyciu istniejącego dist (zbudowanego wcześniej pod API 33)
+    def _bump_compile_sdk(match):
+        prefix, ver_str = match.group(1), match.group(2)
+        ver = int(ver_str)
+        return f"{prefix}{max(ver, 34)}"
+
+    g = re.sub(
+        r"(?m)^([ \t]*compileSdk(?:Version)?\s*(?:=\s*)?)(\d+)\b",
+        _bump_compile_sdk,
+        g,
+    )
+
+    if "allprojects" in g:
+        ap_idx = g.index("allprojects")
+        if "mavenCentral()" not in g[ap_idx:]:
+            head, tail = g[:ap_idx], g[ap_idx:]
+            if re.search(r"(?m)^([ \t]*)repositories\s*\{", tail):
+                tail = re.sub(
+                    r"(?m)^([ \t]*repositories\s*\{)",
+                    r"\1\n        mavenCentral()",
+                    tail,
+                    count=1,
+                )
+            else:
+                tail += "\nallprojects {\n    repositories {\n        mavenCentral()\n    }\n}\n"
+            g = head + tail
+    elif "mavenCentral()" not in g:
+        if re.search(r"(?m)^([ \t]*)repositories\s*\{", g):
+            g = re.sub(
+                r"(?m)^([ \t]*repositories\s*\{)",
+                r"\1\n        mavenCentral()",
+                g,
+            )
+        else:
+            g += "\nallprojects {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\n"
 
     if "abiFilters" not in g:
         g = re.sub(
@@ -2521,8 +5204,26 @@ def _slim_gradle(dist_dir):
             count=1,
         )
 
+    if "compileOptions" not in g:
+        g = re.sub(
+            r"(?m)^android\s*\{",
+            "android {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n        sourceCompatibility JavaVersion.VERSION_1_8\n        targetCompatibility JavaVersion.VERSION_1_8\n    }",
+            g,
+            count=1,
+        )
+    elif "coreLibraryDesugaringEnabled" not in g:
+        g = re.sub(
+            r"(?m)^([ \t]*compileOptions\s*\{)",
+            r"\1\n        coreLibraryDesugaringEnabled true",
+            g,
+            count=1,
+        )
+
+    if "desugar_jdk_libs" not in g:
+        g += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'\n}\n"
+
     gradle_file.write_text(g, encoding="utf-8")
-    print(f"[HOOK] Odchudzono build.gradle (tylko armeabi-v7a + kompresja .so): {gradle_file}")
+    print(f"[HOOK] Zaktualizowano build.gradle (mavenCentral + desugaring + armeabi-v7a + kompresja .so + Java 1.8): {gradle_file}")
 
 
 def before_apk_build(toolchain):
@@ -2544,6 +5245,7 @@ def before_apk_assemble(toolchain):
     _copy_banner(dist_dir)
     _patch_python_activity(dist_dir)
     _write_tv_vlc_controller(dist_dir)
+    _write_tv_exo_controller(dist_dir)
     _slim_gradle(dist_dir)
 
     assets_dir = dist_dir / "src" / "main" / "assets"

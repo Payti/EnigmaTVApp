@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import threading
@@ -39,7 +40,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "1.95"
+APP_VERSION = "2.1"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -59,6 +60,12 @@ PICON_PRESETS = [
     "/media/hdd/picon",
     "/media/usb/picon",
     "/picon",
+]
+
+VIDEO_ENGINES = [
+    ("vlc", "LibVLC 3.6 (domyślny)"),
+    ("exo_hw", "ExoPlayer Media3 (HW)"),
+    ("exo_tunneled", "ExoPlayer Media3 (Tunneled)"),
 ]
 
 PIG_MODES = [
@@ -576,6 +583,22 @@ def is_valid_ipv4(ip_str):
     return len(parts) == 4 and all(p.isascii() and p.isdigit() and 0 <= int(p) <= 255 for p in parts)
 
 
+def probe_tcp_reachable(ip, port, timeout=1.5):
+    """Sprawdza szybko przez TCP, czy host dekodera odpowiada na wskazanym porcie."""
+    ip_s = (ip or "").strip()
+    if not ip_s:
+        return False
+    try:
+        p_int = int(str(port or "80").strip())
+    except Exception:
+        p_int = 80
+    try:
+        with socket.create_connection((ip_s, p_int), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
 def probe_e2i_proxy_status(cfg, timeout=2.5, ip_override=None):
     """Sprawdza czy na dekoderze działa aktywny serwis E2iStreamProxy (/status)."""
     ip = (ip_override if ip_override is not None else (cfg or {}).get("ip", "")).strip()
@@ -611,6 +634,18 @@ def notify_e2i_proxy_stop(cfg, ip_override=None):
             pass
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+def video_engine_label(engine_key):
+    for k, lbl in VIDEO_ENGINES:
+        if k == engine_key:
+            return lbl
+    return VIDEO_ENGINES[0][1]
+
+
+def normalize_video_engine(engine_key):
+    ek = str(engine_key or "").strip().lower()
+    return ek if any(k == ek for k, _ in VIDEO_ENGINES) else "vlc"
 
 
 def pig_mode_label(mode_key):
@@ -904,6 +939,9 @@ class DesktopVLCBackend:
     def set_infobar_hint(self, hint_text):
         pass
 
+    def set_video_engine(self, engine):
+        pass
+
     def set_deinterlace_mode(self, mode):
         self._deinterlace_mode = normalize_deinterlace_mode(mode)
 
@@ -992,7 +1030,7 @@ class DesktopVLCBackend:
 
 
 class AndroidLibVLCBackend:
-    """Na Android TV: natywny sprzętowy LibVLC (TvVlcController.java na TextureView) + Infobar Enigma2."""
+    """Na Android TV: natywny LibVLC (TvVlcController) lub AndroidX Media3/ExoPlayer (TvExoController) + Infobar Enigma2."""
     def __init__(self):
         self.current_sref = ""
         self.is_playing = False
@@ -1002,36 +1040,105 @@ class AndroidLibVLCBackend:
         self._muted = False
         self._volume = 100
         self._ctrl = None
+        self._vlc_ctrl = None
+        self._exo_ctrl = None
+        self._video_engine = "vlc"
         self._infobar_hint = ""
         self._deinterlace_mode = "off"
         self._auto_refresh_rate = True
 
+    def _apply_ctrl_settings(self, ctrl):
+        if not ctrl:
+            return
+        if self._infobar_hint:
+            try:
+                ctrl.setInfobarHint(self._infobar_hint)
+            except Exception:
+                pass
+        try:
+            ctrl.setDeinterlaceMode(self._deinterlace_mode)
+        except Exception:
+            pass
+        try:
+            ctrl.setAutoRefreshRate(bool(self._auto_refresh_rate))
+        except Exception:
+            pass
+        if self._video_engine in ("exo_hw", "exo_tunneled"):
+            try:
+                ctrl.setTunnelingMode(self._video_engine == "exo_tunneled")
+            except Exception:
+                pass
+
+    def _load_controller_for_engine(self, engine):
+        from jnius import autoclass
+        if engine in ("exo_hw", "exo_tunneled"):
+            if self._exo_ctrl is None:
+                self._exo_ctrl = autoclass("org.kivy.android.TvExoController")
+            return self._exo_ctrl
+        if self._vlc_ctrl is None:
+            self._vlc_ctrl = autoclass("org.kivy.android.TvVlcController")
+        return self._vlc_ctrl
+
     def _ensure_init(self):
-        if self._initialized:
+        if self._initialized and self._ctrl is not None:
             return not self._use_intent
         self._initialized = True
         try:
-            from jnius import autoclass
-            self._ctrl = autoclass("org.kivy.android.TvVlcController")
+            self._ctrl = self._load_controller_for_engine(self._video_engine)
+            self._use_intent = False
             self.is_embedded = True
-            if self._infobar_hint:
-                try:
-                    self._ctrl.setInfobarHint(self._infobar_hint)
-                except Exception:
-                    pass
-            try:
-                self._ctrl.setDeinterlaceMode(self._deinterlace_mode)
-            except Exception:
-                pass
-            try:
-                self._ctrl.setAutoRefreshRate(bool(self._auto_refresh_rate))
-            except Exception:
-                pass
+            self._apply_ctrl_settings(self._ctrl)
             return True
         except Exception:
+            if self._video_engine != "vlc":
+                try:
+                    self._video_engine = "vlc"
+                    self._ctrl = self._load_controller_for_engine("vlc")
+                    self._use_intent = False
+                    self.is_embedded = True
+                    self._apply_ctrl_settings(self._ctrl)
+                    return True
+                except Exception:
+                    pass
             self._use_intent = True
             self.is_embedded = False
             return False
+
+    def set_video_engine(self, engine):
+        new_eng = normalize_video_engine(engine)
+        old_eng = self._video_engine
+        self._video_engine = new_eng
+        if new_eng == old_eng:
+            if self.is_embedded and self._ctrl and new_eng in ("exo_hw", "exo_tunneled"):
+                try:
+                    self._ctrl.setTunnelingMode(new_eng == "exo_tunneled")
+                except Exception:
+                    pass
+            return
+
+        old_family = "exo" if old_eng in ("exo_hw", "exo_tunneled") else "vlc"
+        new_family = "exo" if new_eng in ("exo_hw", "exo_tunneled") else "vlc"
+
+        if old_family != new_family:
+            if self._ctrl is not None:
+                try:
+                    self._ctrl.stopAndRelease()
+                except Exception:
+                    pass
+            self.is_playing = False
+            self.current_sref = ""
+            if self._initialized:
+                try:
+                    self._ctrl = self._load_controller_for_engine(new_eng)
+                    self._use_intent = False
+                    self.is_embedded = True
+                    self._apply_ctrl_settings(self._ctrl)
+                except Exception:
+                    self._ctrl = None
+                    self._initialized = False
+        else:
+            if self.is_embedded and self._ctrl:
+                self._apply_ctrl_settings(self._ctrl)
 
     @staticmethod
     def _open_intent(url):
@@ -1285,7 +1392,16 @@ class AndroidLibVLCBackend:
         self.current_sref = ""
 
     def finish_app(self):
+        for c in (self._vlc_ctrl, self._exo_ctrl):
+            if c is not None and c is not self._ctrl:
+                try:
+                    c.stopAndRelease()
+                except Exception:
+                    pass
         try:
+            if self._ctrl is not None:
+                self._ctrl.finishApp()
+                return
             from jnius import autoclass
             autoclass("org.kivy.android.TvVlcController").finishApp()
             return
@@ -2750,14 +2866,15 @@ class SettingsScreen(Screen):
     # Opcje wspólne
     IDX_E2I_PORT = 12
     IDX_PICON = 13
-    IDX_PIG_MODE = 14
-    IDX_DEINTERLACE = 15
-    IDX_AUTO_REFRESH = 16
-    IDX_REMOTE_MODE = 17
+    IDX_VIDEO_ENGINE = 14
+    IDX_PIG_MODE = 15
+    IDX_DEINTERLACE = 16
+    IDX_AUTO_REFRESH = 17
+    IDX_REMOTE_MODE = 18
     # Przyciski dolne
-    IDX_BTN_SAVE = 18
-    IDX_BTN_CANCEL = 19
-    IDX_BTN_EXIT = 20
+    IDX_BTN_SAVE = 19
+    IDX_BTN_CANCEL = 20
+    IDX_BTN_EXIT = 21
 
     EDITABLE_FIELDS = (
         IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
@@ -2797,6 +2914,7 @@ class SettingsScreen(Screen):
         self.kb_mode = "123"
         self.pad_r, self.pad_c = 1, 0
         self.picon_options = list(PICON_PRESETS)
+        self.video_engine_key = "vlc"
         self.pig_mode_key = "follow"
         self.deinterlace_mode_key = "off"
         self.remote_mode_key = "android"
@@ -2913,12 +3031,16 @@ class SettingsScreen(Screen):
             "Ścieżka pikon w dekoderze", DEFAULT_PICON_DIR, "[OK/►] edytuj  [◄] preset",
             size_hint_y=None, height=field_h,
         )
+        self.video_engine_field = TVSettingField(
+            "Silnik wideo (odtwarzacz)", video_engine_label("vlc"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
         self.pig_field = TVSettingField(
             "Tryb podglądu PIP na liście", pig_mode_label("follow"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.deinterlace_field = TVSettingField(
-            "Konwertuj 25i na 50p (deinterlace)", deinterlace_mode_label("off"), "[OK / ◄ ►] zmień",
+            "Konwertuj 25i na 50p (deinterlace — tylko LibVLC)", deinterlace_mode_label("off"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.auto_refresh_field = TVCheckboxField(
@@ -2946,6 +3068,7 @@ class SettingsScreen(Screen):
             self.backup_stream_field,
             self.e2i_proxy_field,
             self.picon_field,
+            self.video_engine_field,
             self.pig_field,
             self.deinterlace_field,
             self.auto_refresh_field,
@@ -3095,6 +3218,9 @@ class SettingsScreen(Screen):
             self.picon_options.insert(0, pdir)
         self.picon_field.text = pdir
 
+        self.video_engine_key = normalize_video_engine(cfg.get("video_engine", "vlc"))
+        self.video_engine_field.text = video_engine_label(self.video_engine_key)
+
         pm = cfg.get("pig_mode", "follow")
         self.pig_mode_key = pm if any(k == pm for k, _ in PIG_MODES) else "follow"
         self.pig_field.text = pig_mode_label(self.pig_mode_key)
@@ -3203,6 +3329,12 @@ class SettingsScreen(Screen):
         idx = self.picon_options.index(cur) if cur in self.picon_options else 0
         self.picon_field.text = self.picon_options[(idx + step) % len(self.picon_options)]
 
+    def _cycle_video_engine(self, step):
+        keys = [k for k, _ in VIDEO_ENGINES]
+        idx = keys.index(self.video_engine_key) if self.video_engine_key in keys else 0
+        self.video_engine_key = keys[(idx + step) % len(keys)]
+        self.video_engine_field.text = video_engine_label(self.video_engine_key)
+
     def _cycle_pig_mode(self, step):
         keys = [k for k, _ in PIG_MODES]
         idx = keys.index(self.pig_mode_key) if self.pig_mode_key in keys else 0
@@ -3291,6 +3423,9 @@ class SettingsScreen(Screen):
         if idx in self.CHECKBOX_FIELDS:
             self.fields[idx].toggle()
             self.zone = "fields"
+        elif idx == self.IDX_VIDEO_ENGINE:
+            self._cycle_video_engine(1)
+            self.zone = "fields"
         elif idx == self.IDX_PIG_MODE:
             self._cycle_pig_mode(1)
             self.zone = "fields"
@@ -3358,6 +3493,8 @@ class SettingsScreen(Screen):
                     return True
                 if self.field_idx in self.CHECKBOX_FIELDS:
                     self.fields[self.field_idx].toggle()
+                elif self.field_idx == self.IDX_VIDEO_ENGINE:
+                    self._cycle_video_engine(1)
                 elif self.field_idx == self.IDX_PIG_MODE:
                     self._cycle_pig_mode(1)
                 elif self.field_idx == self.IDX_DEINTERLACE:
@@ -3375,6 +3512,8 @@ class SettingsScreen(Screen):
                     self.fields[self.field_idx].toggle()
                 elif self.field_idx == self.IDX_PICON:
                     self._cycle_picon(1)
+                elif self.field_idx == self.IDX_VIDEO_ENGINE:
+                    self._cycle_video_engine(-1)
                 elif self.field_idx == self.IDX_PIG_MODE:
                     self._cycle_pig_mode(-1)
                 elif self.field_idx == self.IDX_DEINTERLACE:
@@ -3392,6 +3531,9 @@ class SettingsScreen(Screen):
                     self._enter_pad_for_field(self.field_idx)
                 elif self.field_idx in self.CHECKBOX_FIELDS:
                     self.fields[self.field_idx].toggle()
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_VIDEO_ENGINE:
+                    self._cycle_video_engine(1)
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_PIG_MODE:
                     self._cycle_pig_mode(1)
@@ -3522,6 +3664,7 @@ class SettingsScreen(Screen):
             backup_password=self.backup_pass_field.text,
             backup_stream_auth=self.backup_stream_auth_field.checked,
             picon_dir=self.picon_field.text.strip() or DEFAULT_PICON_DIR,
+            video_engine=self.video_engine_key,
             pig_mode=self.pig_mode_key,
             deinterlace_mode=self.deinterlace_mode_key,
             auto_refresh_rate=self.auto_refresh_field.checked,
@@ -4501,9 +4644,11 @@ class EnigmaChannelSelectionScreen(Screen):
         self._using_backup_decoder = False
         self._failover_tried = False
         self._failover_ctx = None
-        # Po failoverze przez PRIMARY_RETRY_SEC kolejne kanały startują od razu z dekodera zapasowego
+        # Po awarii całego dekodera podstawowego (host nieosiągalny) przez PRIMARY_RETRY_SEC kolejne kanały startują od razu z zapasowego.
+        # Gdy podstawowy działa, a zawiódł tylko pojedynczy kanał (np. brak uprawnień/dekodowania), zapamiętujemy wyłącznie ten konkretny sref.
         self.PRIMARY_RETRY_SEC = 60.0
         self._primary_down_until = 0.0
+        self._channel_backup_until = {}
         self._failover_ev = None
         self._backup_err_ev = None
         self._backup_err_notified = False
@@ -4880,6 +5025,7 @@ class EnigmaChannelSelectionScreen(Screen):
         self.subinfo_lbl.text = f"OpenWebif: {prof['ip']}:{prof['web_port']}  |  Pikony: {pdir}"
         self.probe_e2i_proxy(force=True)
         self._primary_down_until = 0.0
+        self._channel_backup_until.clear()
         threading.Thread(target=self._fetch_bouquets_worker, args=(cfg,), daemon=True).start()
 
     def _fetch_bouquets_worker(self, cfg):
@@ -5125,15 +5271,17 @@ class EnigmaChannelSelectionScreen(Screen):
         sh = short_sref(sref)
         return mapping.get(sh) if sh and sh != sref else None
 
-    def _stop_e2i_proxy_if_active(self, next_is_e2i=False):
-        if next_is_e2i:
-            return
+    def _stop_e2i_proxy_if_active(self, next_is_e2i=False, next_ip=""):
         cur_sref = getattr(self.video_backend, "current_sref", "")
-        if is_e2iplayer_sref(cur_sref):
-            app = App.get_running_app()
-            if app:
-                stop_ip = self._active_stream_ip or app.config_data.get("ip", "")
-                notify_e2i_proxy_stop(app.config_data, ip_override=stop_ip)
+        if not is_e2iplayer_sref(cur_sref):
+            return
+        app = App.get_running_app()
+        if not app:
+            return
+        stop_ip = (self._active_stream_ip or app.config_data.get("ip", "")).strip()
+        if next_is_e2i and next_ip and stop_ip and next_ip.strip() == stop_ip:
+            return
+        notify_e2i_proxy_stop(app.config_data, ip_override=stop_ip)
 
     def _render_viewport(self):
         live_sref = self.video_backend.current_sref if self.video_backend.is_playing else ""
@@ -5371,18 +5519,54 @@ class EnigmaChannelSelectionScreen(Screen):
         self._cancel_failover_monitor()
         if not backup_ip or backup_ip == primary_ip:
             return
-        if not self._is_decoder_served_sref(item.get("sref", "")):
+        sref = item.get("sref", "")
+        if not self._is_decoder_served_sref(sref):
+            return
+        is_e2i = is_e2iplayer_sref(sref)
+        if is_e2i and not self.e2i_proxy_active_backup:
             return
         self._failover_ctx = {
             "attempt_id": self._play_attempt_id,
             "item": item,
             "mode": mode,
             "started_at": time.monotonic(),
-            "is_e2i": is_e2iplayer_sref(item.get("sref", "")),
+            "is_e2i": is_e2i,
             "primary_ip": primary_ip,
             "backup_ip": backup_ip,
         }
         self._failover_ev = Clock.schedule_interval(self._check_stream_failover, 0.4)
+
+    def _verify_primary_down_async(self, cfg, primary_ip, is_e2i):
+        """Sprawdza w tle, czy dekoder podstawowy faktycznie przestał odpowiadać (host/porty),
+        aby pojedynczy niedekodowany kanał (np. brak uprawnień SAT) nie blokował podstawowego dla innych kanałów.
+        """
+        prof = get_decoder_profile(cfg, use_backup=False)
+        stream_port = prof["stream_port"]
+        web_port = prof["web_port"]
+
+        def _worker():
+            if is_e2i:
+                proxy_up = probe_e2i_proxy_status(cfg, timeout=2.0, ip_override=primary_ip)
+                if not proxy_up:
+                    web_up = probe_tcp_reachable(primary_ip, web_port, timeout=2.0)
+                    def _apply_e2i(dt):
+                        self.e2i_proxy_active = False
+                        if not web_up:
+                            if not (not self._using_backup_decoder and self.video_backend.is_playing and self.video_backend.get_playback_state() == 2):
+                                self._primary_down_until = time.monotonic() + self.PRIMARY_RETRY_SEC
+                    Clock.schedule_once(_apply_e2i)
+                return
+
+            stream_up = probe_tcp_reachable(primary_ip, stream_port, timeout=2.0)
+            if not stream_up:
+                web_up = probe_tcp_reachable(primary_ip, web_port, timeout=2.0)
+                if not web_up:
+                    def _apply_dvb(dt):
+                        if not (not self._using_backup_decoder and self.video_backend.is_playing and self.video_backend.get_playback_state() == 2):
+                            self._primary_down_until = time.monotonic() + self.PRIMARY_RETRY_SEC
+                    Clock.schedule_once(_apply_dvb)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _check_stream_failover(self, dt):
         ctx = self._failover_ctx
@@ -5396,17 +5580,31 @@ class EnigmaChannelSelectionScreen(Screen):
             # Strumień podstawowy wystartował poprawnie — obserwuj dalej, na wypadek zerwania w trakcie
             ctx["live"] = True
             ctx["err_since"] = None
+            self._primary_down_until = 0.0
+            sref = ctx["item"].get("sref", "")
+            if sref:
+                self._channel_backup_until.pop(sref, None)
             return
+        # Timeout odczytu (IO_NETWORK_CONNECTION_TIMEOUT) na porcie 8001 oznacza zwykle brak dekodowania
+        # pojedynczego kanału SAT — nie może blokować całego dekodera podstawowego na 60 s;
+        # realną dostępność hosta weryfikuje asynchronicznie _verify_primary_down_async().
+        fast_err = (
+            "PARSING_CONTAINER" in st_txt
+            or "BAD_HTTP_STATUS" in st_txt
+            or "IO_NETWORK_CONNECTION_FAILED" in st_txt
+            or "IO_NETWORK_CONNECTION_TIMEOUT" in st_txt
+            or "ZAKOŃCZONY" in st_txt
+        )
         if ctx.get("live"):
             # Tolerancja na chwilowe przycięcia / utratę pakietów po Wi-Fi:
-            # pozwól LibVLC (--http-reconnect) odzyskać strumień zanim przełączysz na zapasowy.
+            # pozwól odtwarzaczowi odzyskać strumień zanim przełączysz na zapasowy.
             if pstate == -1:
                 err_since = ctx.get("err_since")
                 if err_since is None:
                     ctx["err_since"] = now
                     return
                 if (now - err_since) >= 4.5:
-                    self._trigger_backup_failover(ctx, reason="zerwany strumień")
+                    self._trigger_backup_failover(ctx, reason="zerwany strumień", host_down=False)
             else:
                 ctx["err_since"] = None
             return
@@ -5415,27 +5613,27 @@ class EnigmaChannelSelectionScreen(Screen):
             if err_since is None:
                 ctx["err_since"] = now
                 return
-            if (now - err_since) >= 2.5:
-                self._trigger_backup_failover(ctx, reason="błąd odtwarzania")
+            grace = 1.0 if fast_err else 2.2
+            if (now - err_since) >= grace:
+                self._trigger_backup_failover(ctx, reason="błąd odtwarzania", host_down=False)
             return
         ctx["err_since"] = None
         timeout_sec = 20.0 if ctx["is_e2i"] else 12.0
         if (now - ctx["started_at"]) >= timeout_sec:
-            self._trigger_backup_failover(ctx, reason="brak odpowiedzi")
+            self._trigger_backup_failover(ctx, reason="brak odpowiedzi", host_down=False)
 
-    def _trigger_backup_failover(self, ctx, reason="błąd odtwarzania"):
+    def _trigger_backup_failover(self, ctx, reason="błąd odtwarzania", host_down=False):
         self._cancel_failover_monitor()
         if ctx["attempt_id"] != self._play_attempt_id or self._failover_tried:
             return
         item = ctx["item"]
+        sref = item.get("sref", "")
         primary_ip = ctx["primary_ip"]
         backup_ip = ctx["backup_ip"]
-        ch_name = clean_epg_text(item.get("name", ""), single_line=True)
+        app = App.get_running_app()
 
-        if ctx["is_e2i"]:
-            app = App.get_running_app()
-            if app:
-                notify_e2i_proxy_stop(app.config_data, ip_override=primary_ip)
+        if ctx["is_e2i"] and app:
+            notify_e2i_proxy_stop(app.config_data, ip_override=primary_ip)
 
         self._toast_until = time.monotonic() + 5.0
         self.subinfo_lbl.color = (1.0, 0.80, 0.30, 1)
@@ -5443,10 +5641,17 @@ class EnigmaChannelSelectionScreen(Screen):
             f"Dekoder podstawowy ({primary_ip}): {reason} — przełączam na zapasowy ({backup_ip})..."
         )
         Clock.schedule_once(self._restore_subinfo_color, 5.05)
-        self._primary_down_until = time.monotonic() + self.PRIMARY_RETRY_SEC
+
+        # Zapamiętaj failover tylko dla tego konkretnego kanału; globalne _primary_down_until ustaw
+        # wyłącznie wtedy, gdy dekoder podstawowy jest faktycznie nieosiągalny w sieci.
+        if sref:
+            self._channel_backup_until[sref] = time.monotonic() + self.PRIMARY_RETRY_SEC
+        if host_down:
+            self._primary_down_until = time.monotonic() + self.PRIMARY_RETRY_SEC
+        elif app:
+            self._verify_primary_down_async(dict(app.config_data), primary_ip, ctx["is_e2i"])
 
         # Tryb wynika z ekranu, na którym użytkownik jest teraz (mógł przejść z odtwarzacza do EPG)
-        app = App.get_running_app()
         cur_screen = app.root.current if (app and app.root) else "main"
         if cur_screen == "player":
             self.play_channel_fullscreen(item, use_backup=True, failover_reason=reason)
@@ -5455,36 +5660,48 @@ class EnigmaChannelSelectionScreen(Screen):
             if cur_screen == "epg":
                 Clock.schedule_once(lambda dt: app.epg_screen._sync_pig(), 0.3)
 
-    def _route_to_backup(self, sref, is_e2i, use_backup, failover_reason, primary_ip, backup_ip):
+    def _route_to_backup(self, sref, is_e2i, use_backup, failover_reason, primary_ip, backup_ip, force_primary=False):
         """Decyduje, czy nowy start ma iść od razu na dekoder zapasowy.
 
         Zwraca (use_backup, failover_reason, direct, quiet): direct = nowa próba odtwarzania (nie kontynuacja
-        failoveru), quiet = bez komunikatu o błędzie (podstawowy jest już znany jako niedostępny).
+        failoveru), quiet = bez komunikatu o błędzie (podstawowy jest już znany jako niedostępny dla tego kanału/hosta).
         """
+        if force_primary:
+            return False, "", False, False
         if use_backup or not backup_ip or backup_ip == primary_ip:
             return use_backup, failover_reason, False, False
         if is_e2i and (not self.e2i_proxy_active) and self.e2i_proxy_active_backup:
             return True, "brak E2iStreamProxy na podstawowym", True, False
+        now = time.monotonic()
+        ch_until = self._channel_backup_until.get(sref, 0.0)
+        if ch_until > now and self._is_decoder_served_sref(sref) and (not is_e2i or self.e2i_proxy_active_backup):
+            return True, "kanał na zapasowym", True, True
+        if ch_until and ch_until <= now:
+            self._channel_backup_until.pop(sref, None)
         if (
-            time.monotonic() < self._primary_down_until
+            now < self._primary_down_until
             and self._is_decoder_served_sref(sref)
             and (not is_e2i or self.e2i_proxy_active_backup)
         ):
             return True, "podstawowy niedostępny", True, True
         return False, failover_reason, False, False
 
-    def _begin_play_attempt(self, use_backup, direct):
-        if not use_backup or direct:
+    def _begin_play_attempt(self, use_backup, direct, force_primary=False):
+        if (not use_backup) or direct:
             self._play_attempt_id += 1
             self._cancel_failover_monitor()
         self._using_backup_decoder = bool(use_backup)
-        self._failover_tried = bool(use_backup)
+        self._failover_tried = bool(use_backup) or bool(force_primary)
 
-    def _start_backup_error_watch(self, attempt_id, primary_ip, backup_ip):
+    def _start_backup_error_watch(self, attempt_id, primary_ip, backup_ip, item=None, direct_backup=False):
         if self._backup_err_ev is not None:
             self._backup_err_ev.cancel()
         self._backup_err_notified = False
         started_at = time.monotonic()
+        err_since = [None]
+        sref = item.get("sref", "") if item else ""
+        is_e2i = is_e2iplayer_sref(sref)
+        timeout_sec = 20.0 if is_e2i else 14.0
 
         def _watch(dt):
             if attempt_id != self._play_attempt_id or not self.video_backend.is_playing:
@@ -5492,28 +5709,73 @@ class EnigmaChannelSelectionScreen(Screen):
                     self._backup_err_ev.cancel()
                     self._backup_err_ev = None
                 return
+            now = time.monotonic()
             pstate = self.video_backend.get_playback_state()
             if pstate == 2:
+                if sref:
+                    self._channel_backup_until[sref] = now + self.PRIMARY_RETRY_SEC
                 if self._backup_err_ev is not None:
                     self._backup_err_ev.cancel()
                     self._backup_err_ev = None
                 return
-            if pstate == -1 or (time.monotonic() - started_at) >= 16.0:
-                if self._backup_err_ev is not None:
-                    self._backup_err_ev.cancel()
-                    self._backup_err_ev = None
-                if not self._backup_err_notified:
-                    self._backup_err_notified = True
-                    msg = f"Błąd odtwarzania na dekoderze podstawowym ({primary_ip}) i zapasowym ({backup_ip})"
-                    self._toast_until = time.monotonic() + 5.5
-                    self.subinfo_lbl.color = C_ERROR
-                    self.subinfo_lbl.text = msg
-                    Clock.schedule_once(self._restore_subinfo_color, 5.55)
-                    self.video_backend.show_toast("Błąd odtwarzania", f"Niedostępny na {primary_ip} oraz {backup_ip}", 4.5)
+            failed = False
+            if pstate == -1:
+                if err_since[0] is None:
+                    err_since[0] = now
+                elif (now - err_since[0]) >= 1.5:
+                    failed = True
+            else:
+                err_since[0] = None
+                if (now - started_at) >= timeout_sec:
+                    failed = True
+            if not failed:
+                return
+            if self._backup_err_ev is not None:
+                self._backup_err_ev.cancel()
+                self._backup_err_ev = None
+            if sref:
+                self._channel_backup_until.pop(sref, None)
 
-        self._backup_err_ev = Clock.schedule_interval(_watch, 0.6)
+            # Jeśli kanał trafił od razu na zapasowy bez wcześniejszej próby na podstawowym, wróć na podstawowy!
+            if direct_backup and item and primary_ip:
+                self._primary_down_until = 0.0
+                app = App.get_running_app()
+                if is_e2i and app:
+                    notify_e2i_proxy_stop(app.config_data, ip_override=backup_ip)
+                self._toast_until = time.monotonic() + 4.5
+                self.subinfo_lbl.color = C_CYAN
+                self.subinfo_lbl.text = (
+                    f"Dekoder zapasowy ({backup_ip}): błąd — przełączam na podstawowy ({primary_ip})..."
+                )
+                Clock.schedule_once(self._restore_subinfo_color, 4.55)
+                cur_screen = app.root.current if (app and app.root) else "main"
+                if cur_screen == "player":
+                    self.play_channel_fullscreen(item, use_backup=False, force_primary=True)
+                else:
+                    self._start_pig_for_item(item, save_last=False, use_backup=False, force_primary=True)
+                    if cur_screen == "epg":
+                        Clock.schedule_once(lambda _dt: app.epg_screen._sync_pig(), 0.3)
+                return
 
-    def _start_pig_for_item(self, item, save_last=True, use_backup=False, failover_reason=""):
+            if not self._backup_err_notified:
+                self._backup_err_notified = True
+                # Zwolnij wiszące połączenie/tuner na dekoderze zapasowym po obustronnym błędzie kanału
+                self._primary_down_until = 0.0
+                if is_e2i:
+                    app = App.get_running_app()
+                    if app:
+                        notify_e2i_proxy_stop(app.config_data, ip_override=backup_ip)
+                self.video_backend.hide()
+                msg = f"Błąd odtwarzania na dekoderze podstawowym ({primary_ip}) i zapasowym ({backup_ip})"
+                self._toast_until = time.monotonic() + 5.5
+                self.subinfo_lbl.color = C_ERROR
+                self.subinfo_lbl.text = msg
+                Clock.schedule_once(self._restore_subinfo_color, 5.55)
+                self.video_backend.show_toast("Błąd odtwarzania", f"Niedostępny na {primary_ip} oraz {backup_ip}", 4.5)
+
+        self._backup_err_ev = Clock.schedule_interval(_watch, 0.5)
+
+    def _start_pig_for_item(self, item, save_last=True, use_backup=False, failover_reason="", force_primary=False):
         if not item:
             return
         if self._is_e2i_blocked(item):
@@ -5524,15 +5786,15 @@ class EnigmaChannelSelectionScreen(Screen):
         backup_ip = (cfg.get("backup_ip") or "").strip()
         is_e2i = is_e2iplayer_sref(item["sref"])
 
-        # Od razu na zapasowy, gdy E2iStreamProxy działa tylko tam albo podstawowy właśnie zawiódł
+        # Od razu na zapasowy tylko gdy E2iStreamProxy działa wyłącznie tam, kanał jest na zapasowym albo cały host podstawowy nie odpowiada
         use_backup, failover_reason, direct_backup, _quiet = self._route_to_backup(
-            item["sref"], is_e2i, use_backup, failover_reason, primary_ip, backup_ip
+            item["sref"], is_e2i, use_backup, failover_reason, primary_ip, backup_ip, force_primary=force_primary
         )
 
-        self._stop_e2i_proxy_if_active(next_is_e2i=is_e2i and not use_backup)
-        self._begin_play_attempt(use_backup, direct_backup)
-
         target_ip = backup_ip if (use_backup and backup_ip) else primary_ip
+        self._stop_e2i_proxy_if_active(next_is_e2i=is_e2i, next_ip=target_ip)
+        self._begin_play_attempt(use_backup, direct_backup, force_primary=force_primary)
+
         self._active_stream_ip = target_ip
         self.playing_item = item
         if save_last:
@@ -5550,10 +5812,12 @@ class EnigmaChannelSelectionScreen(Screen):
             why = f" ({failover_reason})" if failover_reason else ""
             self.subinfo_lbl.text = f"Dekoder zapasowy ({backup_ip}){why}: {item['name']}"
             Clock.schedule_once(self._restore_subinfo_color, 4.55)
-            self._start_backup_error_watch(self._play_attempt_id, primary_ip, backup_ip)
+            self._start_backup_error_watch(
+                self._play_attempt_id, primary_ip, backup_ip, item=item, direct_backup=direct_backup
+            )
         else:
             self.subinfo_lbl.text = msg
-            if ok and backup_ip and backup_ip != primary_ip:
+            if ok and (not force_primary) and backup_ip and backup_ip != primary_ip:
                 self._start_failover_monitor(item, "pig", primary_ip, backup_ip)
             else:
                 self._cancel_failover_monitor()
@@ -5838,7 +6102,7 @@ class EnigmaChannelSelectionScreen(Screen):
         self._fetch_resolve_links_worker(sref, _cb)
         return True
 
-    def play_channel_fullscreen(self, item, use_backup=False, failover_reason=""):
+    def play_channel_fullscreen(self, item, use_backup=False, failover_reason="", force_primary=False):
         sref, name = item["sref"], item["name"]
 
         for i, x in enumerate(self.items):
@@ -5861,13 +6125,13 @@ class EnigmaChannelSelectionScreen(Screen):
         is_e2i = is_e2iplayer_sref(sref)
 
         use_backup, failover_reason, direct_backup, quiet_backup = self._route_to_backup(
-            sref, is_e2i, use_backup, failover_reason, primary_ip, backup_ip
+            sref, is_e2i, use_backup, failover_reason, primary_ip, backup_ip, force_primary=force_primary
         )
 
-        self._stop_e2i_proxy_if_active(next_is_e2i=is_e2i and not use_backup)
-        self._begin_play_attempt(use_backup, direct_backup)
-
         target_ip = backup_ip if (use_backup and backup_ip) else primary_ip
+        self._stop_e2i_proxy_if_active(next_is_e2i=is_e2i, next_ip=target_ip)
+        self._begin_play_attempt(use_backup, direct_backup, force_primary=force_primary)
+
         self._active_stream_ip = target_ip
         self.playing_item = item
         app.update_config_fields(last_sref=sref, last_bouquet_idx=self.bouquet_idx)
@@ -5888,10 +6152,12 @@ class EnigmaChannelSelectionScreen(Screen):
             self.subinfo_lbl.color = (1.0, 0.80, 0.30, 1)
             self.subinfo_lbl.text = f"Dekoder zapasowy ({backup_ip}){why}: {name}"
             Clock.schedule_once(self._restore_subinfo_color, 5.05)
-            self._start_backup_error_watch(self._play_attempt_id, primary_ip, backup_ip)
+            self._start_backup_error_watch(
+                self._play_attempt_id, primary_ip, backup_ip, item=item, direct_backup=direct_backup
+            )
         else:
             self.subinfo_lbl.text = msg
-            if backup_ip and backup_ip != primary_ip:
+            if (not force_primary) and backup_ip and backup_ip != primary_ip:
                 self._start_failover_monitor(item, "fullscreen", primary_ip, backup_ip)
             else:
                 self._cancel_failover_monitor()
@@ -6307,6 +6573,9 @@ class EnigmaTVApp(App):
         rm = (self.config_data or {}).get("remote_mode", "android")
         return rm if any(k == rm for k, _ in REMOTE_MODES) else "android"
 
+    def get_video_engine(self):
+        return normalize_video_engine((self.config_data or {}).get("video_engine", "vlc"))
+
     def get_deinterlace_mode(self):
         return normalize_deinterlace_mode((self.config_data or {}).get("deinterlace_mode", "off"))
 
@@ -6366,6 +6635,7 @@ class EnigmaTVApp(App):
         if hasattr(self, "main_screen") and self.main_screen:
             self.main_screen.refresh_remote_ui()
         if hasattr(self, "video_backend") and self.video_backend:
+            self.video_backend.set_video_engine(self.get_video_engine())
             self.video_backend.set_infobar_hint(self._build_infobar_hint_text())
             self.video_backend.set_deinterlace_mode(self.get_deinterlace_mode())
             self.video_backend.set_auto_refresh_rate(self.get_auto_refresh_rate())
@@ -6775,7 +7045,7 @@ class EnigmaTVApp(App):
         self.config_data.update(kwargs)
         self._write_config_file()
 
-    def save_config(self, ip, web_port, stream_port, picon_dir, pig_mode=None,
+    def save_config(self, ip, web_port, stream_port, picon_dir, video_engine=None, pig_mode=None,
                     deinterlace_mode=None, auto_refresh_rate=None,
                     username="", password="", stream_auth=False, e2i_proxy_port=DEFAULT_E2I_PROXY_PORT,
                     backup_ip="", backup_web_port="80", backup_stream_port="8001",
@@ -6797,6 +7067,10 @@ class EnigmaTVApp(App):
             "picon_dir": picon_dir,
             "e2i_proxy_port": str(e2i_proxy_port),
         })
+        if video_engine is not None:
+            self.config_data["video_engine"] = normalize_video_engine(video_engine)
+        elif "video_engine" not in self.config_data:
+            self.config_data["video_engine"] = "vlc"
         if pig_mode is not None:
             self.config_data["pig_mode"] = pig_mode
         elif "pig_mode" not in self.config_data:

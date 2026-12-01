@@ -4,9 +4,9 @@ package.name = enigma2tv
 package.domain = pl.dom.enigma
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas
-source.exclude_dirs = venv, tests, bin, .buildozer, .git, backup_v1.0, backup_v1.1, backup_v1.2, backup_v1.3, backup_v1.4, backup_v1.51, backup_v1.52, backup_v1.6, backup_v1.7, backup_v1.71, backup_v1.8, backup_v1.81, backup_v1.9, backup_v1.91, backup_v1.95, screenshots, .github
-version = 1.95
-android.numeric_version = 1024195
+source.exclude_dirs = venv, tests, bin, .buildozer, .git, backup_v1.0, backup_v1.1, backup_v1.2, backup_v1.3, backup_v1.4, backup_v1.51, backup_v1.52, backup_v1.6, backup_v1.7, backup_v1.71, backup_v1.8, backup_v1.81, backup_v1.9, backup_v1.91, backup_v1.95, backup_v2.0, backup_v2.1, screenshots, .github
+version = 2.1
+android.numeric_version = 1024210
 
 requirements = python3,kivy,pyjnius,openssl,certifi
 icon.filename = %(source.dir)s/icon.png
@@ -17,13 +17,13 @@ orientation = landscape
 fullscreen = 1
 
 android.permissions = INTERNET,ACCESS_NETWORK_STATE,WAKE_LOCK,REQUEST_INSTALL_PACKAGES
-android.api = 33
+android.api = 34
 android.minapi = 24
 android.archs = armeabi-v7a, arm64-v8a
 android.allow_backup = False
 android.accept_sdk_license = True
 android.enable_androidx = True
-android.gradle_dependencies = org.videolan.android:libvlc-all:3.6.0,androidx.core:core:1.10.1
+android.gradle_dependencies = org.videolan.android:libvlc-all:3.6.0,androidx.core:core:1.10.1,androidx.media3:media3-exoplayer:1.3.1,androidx.media3:media3-exoplayer-hls:1.3.1,androidx.media3:media3-ui:1.3.1,org.jellyfin.media3:media3-ffmpeg-decoder:1.3.1+2
 
 p4a.bootstrap = sdl2
 p4a.hook = p4a_hook.py
