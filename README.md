@@ -49,8 +49,22 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v2.1
+## Co nowego w v2.2
 
+* **Dokładniejszy i okresowo weryfikowany pomiar FPS na Infobarze (ExoPlayer):**
+  * Dodano fazę rozgrzewki po przełączeniu kanału (pomijanie początkowych klatek rozbiegu bufora) oraz zastąpiono średnią wykładniczą **medianą z okna przesuwnego**, co eliminuje fałszywe, skokowe odczyty klatkażu na starcie strumienia.
+  * Wprowadzono **okresową weryfikację FPS w trakcie oglądania** (zarówno na podstawie znaczników PTS, jak i liczników dekodera w trybie `EXO TUNNELED`) oraz dopracowane pasma dla standardów TV (`23.976` / `24` / `25` / `29.97` / `30` / `50` / `59.94` / `60 fps`), z automatyczną aktualizacją Infobaru i synchronizacji odświeżania ekranu.
+* **Stały wskaźnik przepływności (`0.0 Mbps`) na Infobarze:**
+  * W obu silnikach wideo (**ExoPlayer Media3** oraz **LibVLC**) wskaźnik przepływności nie znika już z dolnej belki przy braku transferu — wyświetla wówczas czytelne **`0.0 Mbps`**.
+* **Automatyczna obsługa kanałów SAT z opisem `#DESCRIPTION` (`::Nazwa kanału`) w bukietach:**
+  * Dodano automatyczną normalizację referencji DVB/SAT dla list kanałów zawierających dopisaną nazwę po `::` (np. `1:0:19:3B67:12C:13E:820000:0:0:0::Eurosport 1 Poland`), dzięki czemu odtwarzanie, EPG, timery oraz pikony działają od razu bez ręcznej konfiguracji i bez wpływu na streamy IPTV.
+* **Aktualizacja OTA (`versionCode = 1024220`):**
+  * Podbity `android.numeric_version = 1024220` zapewnia bezproblemową aktualizację z pilota nad wszystkimi poprzednimi wydaniami (`v1.4`–`v2.1`).
+
+<details>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v2.1)</strong></summary>
+
+### v2.1
 * **Nowy silnik wideo ExoPlayer (AndroidX Media3):**
   * W Ustawieniach (sekcja **OPCJE WSPÓLNE I STEROWANIE**) dodano wybór silnika wideo: **`LibVLC 3.6 (domyślny)`**, **`ExoPlayer Media3 (HW)`** oraz **`ExoPlayer Media3 (Tunneled)`**.
   * Zintegrowany dekoder audio **FFmpeg** dla Media3 zapewnia obsługę ścieżek **AC3, E-AC3, DTS oraz MP2** (również na przystawkach bez sprzętowego dekodera MP2), przy zachowaniu sprzętowego DSP tam, gdzie jest dostępny.
@@ -66,9 +80,6 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
   * Dodano dwukierunkowy powrót z dekodera zapasowego na podstawowy, natychmiastowe zwalnianie gniazd HTTP i głowicy tunera przy zmianie kanału oraz automatyczne ponawianie startu strumienia.
 * **Aktualizacja OTA (`versionCode = 1024210`):**
   * Podbity `android.numeric_version = 1024210` zapewnia bezproblemową aktualizację z pilota nad wszystkimi poprzednimi wydaniami (`v1.4`–`v1.95`).
-
-<details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v1.95)</strong></summary>
 
 ### v1.95
 * **Znacznie płynniejszy obraz bez mikro-przycięć (`SurfaceView` + synchronizacja PCR):**
@@ -183,7 +194,7 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 - **Dwa tryby podglądu PIP (PIG) na liście kanałów:**
   - *Enigma2 (ostatni oglądany)* — po uruchomieniu odtwarza ostatni oglądany kanał, a przeglądanie listy i bukietów nie przerywa podglądu.
   - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po ok. 1 s postoju na wybranym kanale.
-- **Infobar w stylu Enigma2 (pod `OK` na pełnym ekranie)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, realny FPS, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bieżący bitrate (Mbps), zgubione klatki (`Drop`) oraz tryb dekodowania (`HW` / `DEINT 50p` / `EXO HW` / `EXO TUNNELED`).
+- **Infobar w stylu Enigma2 (pod `OK` na pełnym ekranie)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, weryfikowany na bieżąco FPS, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bieżący bitrate (`Mbps` / `0.0 Mbps`), zgubione klatki (`Drop`) oraz tryb dekodowania (`HW` / `DEINT 50p` / `EXO HW` / `EXO TUNNELED`).
 - **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub i Teletext oraz możliwością ich wyłączenia.
 - **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, okresowe odświeżanie `now/next`, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne dodawanie timerów nagrywania na dekoderze (z obsługą failover na dekoder zapasowy).
 - **Bezpieczne aktualizacje OTA z GitHuba** — sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 oraz instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
@@ -287,14 +298,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.1-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.2-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-2.1-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-2.2-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -307,7 +318,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.1-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.2-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 

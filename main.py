@@ -40,7 +40,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "2.1"
+APP_VERSION = "2.2"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -353,18 +353,6 @@ def clean_epg_events(events):
     return [clean_epg_event(ev) for ev in (events or [])]
 
 
-def clean_services(services):
-    for b in (services or []):
-        if not isinstance(b, dict):
-            continue
-        if "servicename" in b and b["servicename"] is not None:
-            b["servicename"] = clean_epg_text(b["servicename"], single_line=True)
-        for sub in b.get("subservices", []) or []:
-            if isinstance(sub, dict) and "servicename" in sub and sub["servicename"] is not None:
-                sub["servicename"] = clean_epg_text(sub["servicename"], single_line=True)
-    return services or []
-
-
 def is_e2iplayer_sref(sref):
     """Wykrywa wtyczkowy format strumienia E2iPlayer w ServiceReference (bez dekodowania base64)."""
     if not sref:
@@ -390,6 +378,48 @@ def short_sref(sref):
     if len(parts) >= 10:
         return ":".join(parts[:10]) + ":"
     return sref.strip()
+
+
+def normalize_dvb_sref(sref):
+    """Usuwa dopisaną nazwę kanału (#DESCRIPTION) po pustym polu URL '::' dla kanałów DVB/SAT.
+
+    Np. '1:0:19:3B67:12C:13E:820000:0:0:0::Eurosport 1 Poland' -> '1:0:19:3B67:12C:13E:820000:0:0:0:'.
+    Nie modyfikuje markerów (1:64:), bukietów (1:7:), streamów IPTV ani E2iPlayer.
+    """
+    if not sref:
+        return ""
+    s = str(sref).strip()
+    if s.startswith("1:64:") or s.startswith("1:7:"):
+        return s
+    if is_e2iplayer_sref(s):
+        return s
+    parts = s.split(":", 11)
+    if len(parts) >= 12 and parts[10].strip() == "":
+        if all(p and all(c in "0123456789abcdefABCDEF" for c in p) for p in parts[:10]):
+            return ":".join(parts[:10]) + ":"
+    return s
+
+
+def clean_services(services):
+    for b in (services or []):
+        if not isinstance(b, dict):
+            continue
+        if "servicename" in b and b["servicename"] is not None:
+            b["servicename"] = clean_epg_text(b["servicename"], single_line=True)
+        for sub in b.get("subservices", []) or []:
+            if not isinstance(sub, dict):
+                continue
+            raw_sref = sub.get("servicereference") or ""
+            norm_sref = normalize_dvb_sref(raw_sref)
+            if norm_sref != raw_sref:
+                sub["servicereference"] = norm_sref
+                if not (sub.get("servicename") or "").strip():
+                    parts = str(raw_sref).split(":", 11)
+                    if len(parts) >= 12 and parts[11].strip():
+                        sub["servicename"] = parts[11].strip()
+            if "servicename" in sub and sub["servicename"] is not None:
+                sub["servicename"] = clean_epg_text(sub["servicename"], single_line=True)
+    return services or []
 
 
 def get_e2i_proxy_port(cfg):
@@ -4145,7 +4175,7 @@ class EPGScreen(Screen):
             return
         self._req_id += 1
         rid = self._req_id
-        sref = self.channel_item.get("sref", "")
+        sref = normalize_dvb_sref(self.channel_item.get("sref", ""))
         cfg = dict(App.get_running_app().config_data)
         profiles = self._get_epg_profiles(cfg)
 
@@ -4494,6 +4524,7 @@ class EPGScreen(Screen):
             rec = self.multi_rows[self.sel_idx]
             sref, ev = rec["ch"]["sref"], rec["now"]
 
+        sref = normalize_dvb_sref(sref)
         event_id = ev.get("id") if ev else None
         if not sref or not event_id:
             self.toast_lbl.text = "Brak ID audycji do dodania timera."
@@ -5103,7 +5134,7 @@ class EnigmaChannelSelectionScreen(Screen):
 
     def _find_last_or_first_channel(self):
         cfg = App.get_running_app().config_data
-        last_sref = cfg.get("last_sref", "")
+        last_sref = normalize_dvb_sref(cfg.get("last_sref", ""))
         if last_sref:
             for it in self.items:
                 if it["type"] == "channel" and it["sref"] == last_sref:
@@ -5144,7 +5175,7 @@ class EnigmaChannelSelectionScreen(Screen):
         self.selected_idx = self._find_next_channel(0, 1)
 
         if is_initial:
-            last_sref = App.get_running_app().config_data.get("last_sref", "")
+            last_sref = normalize_dvb_sref(App.get_running_app().config_data.get("last_sref", ""))
             if last_sref:
                 for i, it in enumerate(self.items):
                     if it["type"] == "channel" and it["sref"] == last_sref:
@@ -5466,6 +5497,7 @@ class EnigmaChannelSelectionScreen(Screen):
             return 0
 
     def _stream_url_for(self, sref, ip_override=None, use_backup=False):
+        sref = normalize_dvb_sref(sref)
         cfg = App.get_running_app().config_data
         prof = get_decoder_profile(cfg, use_backup=use_backup)
         ip = (ip_override if ip_override is not None else prof["ip"]).strip()
@@ -6271,7 +6303,8 @@ class EnigmaChannelSelectionScreen(Screen):
         def worker():
             for prof in profiles:
                 base = f"http://{prof['ip']}:{prof['web_port']}"
-                url = f"{base}/api/epgservice?sRef={urllib.parse.quote(sref, safe='')}"
+                q_sref = normalize_dvb_sref(sref)
+                url = f"{base}/api/epgservice?sRef={urllib.parse.quote(q_sref, safe='')}"
                 try:
                     req = make_webif_request(url, profile=prof)
                     with urllib.request.urlopen(req, timeout=5) as r:

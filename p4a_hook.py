@@ -1731,14 +1731,14 @@ public class TvVlcController {
                         if (br <= 0.0001f) {
                             br = readFloatField(st, "inputBitrate");
                         }
-                        if (br > 0.0001f) {
-                            float mbps = br * 8.0f;
-                            if (sb.length() > 0) sb.append("   |   ");
-                            if (mbps >= 1.0f) {
-                                sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
-                            } else {
-                                sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
-                            }
+                        float mbps = (br > 0.0001f) ? (br * 8.0f) : 0.0f;
+                        if (sb.length() > 0) sb.append("   |   ");
+                        if (mbps >= 1.0f) {
+                            sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
+                        } else if (mbps >= 0.05f) {
+                            sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
+                        } else {
+                            sb.append("0.0 Mbps");
                         }
                         int lost = readIntField(st, "lostPictures");
                         if (lost >= 0) {
@@ -2428,6 +2428,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
@@ -2516,9 +2517,21 @@ public class TvExoController {
     private static volatile float lastPixelRatio = 1.0f;
     private static volatile double lastVideoFps = 0.0;
     private static volatile double measuredVideoFps = 0.0;
+    private static volatile long firstReadyElapsedMs = 0L;
+    private static volatile long lastPtsCallbackMs = 0L;
+    private static final Object fpsLock = new Object();
+    private static final int PTS_WARMUP_FRAMES = 10;
+    private static final int PTS_RING_SIZE = 25;
+    private static final long[] ptsDeltaRing = new long[PTS_RING_SIZE];
+    private static int ptsRingCount = 0;
+    private static int ptsRingPos = 0;
+    private static int ptsWarmupSeen = 0;
+    private static int ptsFramesSinceEval = 0;
     private static volatile long lastFramePtsUs = C.TIME_UNSET;
-    private static volatile double ptsEmaFps = 0.0;
-    private static volatile int ptsFrameSamples = 0;
+    private static final int COUNTER_FPS_RING_SIZE = 5;
+    private static final double[] counterFpsRing = new double[COUNTER_FPS_RING_SIZE];
+    private static int counterFpsCount = 0;
+    private static int counterFpsPos = 0;
     private static volatile long lastRenderedSampleCount = -1L;
     private static volatile long lastRenderedSampleMs = 0L;
     private static volatile Format lastVideoFormat = null;
@@ -2587,6 +2600,22 @@ public class TvExoController {
             }
         }
     };
+    private static final Runnable fpsVerifyRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!active || exoPlayer == null) {
+                return;
+            }
+            if (playbackState == 2) {
+                long nowMs = SystemClock.elapsedRealtime();
+                // W trybie Tunneled (lub gdy MediaCodec nie wywołuje VideoFrameMetadataListener) okresowo weryfikuj FPS z liczników
+                if (nowMs - lastPtsCallbackMs > 2500L) {
+                    sampleTunneledFpsFromCounters();
+                }
+            }
+            uiHandler.postDelayed(this, 3000L);
+        }
+    };
 
     private static void resetBitrateMeter(boolean burstMode) {
         synchronized (bitrateLock) {
@@ -2642,55 +2671,92 @@ public class TvExoController {
         if (rawFps <= 1.0 || rawFps >= 240.0) {
             return 0.0;
         }
-        final double[] std = {23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0};
-        for (double s : std) {
-            if (Math.abs(rawFps - s) <= 0.35) {
-                return s;
-            }
-        }
+        if (rawFps >= 23.85 && rawFps < 23.988) return 23.976;
+        if (rawFps >= 23.988 && rawFps <= 24.30) return 24.0;
+        if (rawFps >= 24.35 && rawFps <= 25.65) return 25.0;
+        if (rawFps >= 29.80 && rawFps < 29.985) return 29.97;
+        if (rawFps >= 29.985 && rawFps <= 30.55) return 30.0;
+        if (rawFps >= 48.80 && rawFps <= 51.20) return 50.0;
+        if (rawFps >= 59.50 && rawFps < 59.97) return 59.94;
+        if (rawFps >= 59.97 && rawFps <= 61.20) return 60.0;
         return rawFps;
     }
 
     private static void resetFpsAndCounters() {
         lastVideoFps = 0.0;
         measuredVideoFps = 0.0;
+        firstReadyElapsedMs = 0L;
+        lastPtsCallbackMs = 0L;
         lastFramePtsUs = C.TIME_UNSET;
-        ptsEmaFps = 0.0;
-        ptsFrameSamples = 0;
         lastRenderedSampleCount = -1L;
         lastRenderedSampleMs = 0L;
         droppedVideoFrames = 0L;
+        synchronized (fpsLock) {
+            ptsRingCount = 0;
+            ptsRingPos = 0;
+            ptsWarmupSeen = 0;
+            ptsFramesSinceEval = 0;
+            counterFpsCount = 0;
+            counterFpsPos = 0;
+        }
     }
 
     private static void sampleTunneledFpsFromCounters() {
-        if (exoPlayer == null) {
+        if (exoPlayer == null || playbackState != 2) {
             return;
         }
         try {
+            long nowMs = SystemClock.elapsedRealtime();
+            // Pomiń pierwsze 1,5 s po STATE_READY, żeby skok startowy bufora nie zawyżał/zaniżał FPS
+            if (firstReadyElapsedMs <= 0L || (nowMs - firstReadyElapsedMs) < 1500L) {
+                return;
+            }
             DecoderCounters dc = exoPlayer.getVideoDecoderCounters();
             if (dc == null) {
                 return;
             }
             dc.ensureUpdated();
-            long rendered = (long) dc.renderedOutputBufferCount;
-            long nowMs = SystemClock.elapsedRealtime();
-            if (rendered <= 0L) {
+            long totalOut = (long) dc.renderedOutputBufferCount + (long) dc.droppedBufferCount;
+            if (totalOut <= 0L) {
                 return;
             }
-            if (lastRenderedSampleCount < 0L || rendered < lastRenderedSampleCount) {
-                lastRenderedSampleCount = rendered;
+            if (lastRenderedSampleCount < 0L || totalOut < lastRenderedSampleCount) {
+                lastRenderedSampleCount = totalOut;
                 lastRenderedSampleMs = nowMs;
                 return;
             }
             long dtMs = nowMs - lastRenderedSampleMs;
-            if (dtMs >= 1000L) {
-                long dFrames = rendered - lastRenderedSampleCount;
-                lastRenderedSampleCount = rendered;
+            if (dtMs >= 2000L) {
+                long dFrames = totalOut - lastRenderedSampleCount;
+                lastRenderedSampleCount = totalOut;
                 lastRenderedSampleMs = nowMs;
-                if (dFrames >= 10L) {
+                if (dFrames >= 15L) {
                     double est = ((double) dFrames * 1000.0) / (double) dtMs;
-                    if (est >= 15.0 && est <= 125.0) {
-                        measuredVideoFps = snapStandardFps(est);
+                    if (est >= 12.0 && est <= 125.0) {
+                        double verified;
+                        synchronized (fpsLock) {
+                            counterFpsRing[counterFpsPos] = est;
+                            counterFpsPos = (counterFpsPos + 1) % COUNTER_FPS_RING_SIZE;
+                            if (counterFpsCount < COUNTER_FPS_RING_SIZE) {
+                                counterFpsCount++;
+                            }
+                            double[] copy = new double[counterFpsCount];
+                            System.arraycopy(counterFpsRing, 0, copy, 0, counterFpsCount);
+                            Arrays.sort(copy);
+                            double med = (counterFpsCount % 2 == 1)
+                                    ? copy[counterFpsCount / 2]
+                                    : (copy[(counterFpsCount / 2) - 1] + copy[counterFpsCount / 2]) * 0.5;
+                            verified = snapStandardFps(med);
+                        }
+                        if (verified > 1.0 && Math.abs(verified - measuredVideoFps) > 0.25) {
+                            measuredVideoFps = verified;
+                            if (active && inFullscreen) {
+                                applyRefreshRateSyncUi(getActivity());
+                            }
+                            if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                                refreshDynamicInfobarUi();
+                            }
+                        }
                     }
                 }
             }
@@ -2893,18 +2959,21 @@ public class TvExoController {
     }
 
     private static double getDetectedVideoFps() {
-        if (lastVideoFps > 1.0 && lastVideoFps < 240.0) {
-            return lastVideoFps;
-        }
-        if (exoPlayer != null) {
+        if (lastVideoFps <= 1.0 && exoPlayer != null) {
             try {
                 Format vf = exoPlayer.getVideoFormat();
                 if (vf != null && vf.frameRate > 1.0f && vf.frameRate < 240.0f) {
-                    lastVideoFps = (double) vf.frameRate;
-                    return lastVideoFps;
+                    lastVideoFps = snapStandardFps((double) vf.frameRate);
                 }
             } catch (Throwable ignored) {
             }
+        }
+        if (lastVideoFps > 1.0 && lastVideoFps < 240.0) {
+            // Jeśli dekoder sprzętowy podwaja klatkaż (np. 25i -> 50p), pokaż realną liczbę klatek na wyjściu
+            if (measuredVideoFps > 1.0 && Math.abs(measuredVideoFps - lastVideoFps * 2.0) <= 1.5) {
+                return measuredVideoFps;
+            }
+            return lastVideoFps;
         }
         if (measuredVideoFps > 1.0 && measuredVideoFps < 240.0) {
             return measuredVideoFps;
@@ -3373,6 +3442,7 @@ public class TvExoController {
     }
 
     private static void releaseExoPlayerUi() {
+        uiHandler.removeCallbacks(fpsVerifyRunnable);
         abortActiveHttpSourcesAsync();
         if (exoPlayer != null) {
             try {
@@ -3534,8 +3604,13 @@ public class TvExoController {
                     lastStatus = "EXO: Buforowanie...";
                 } else if (state == Player.STATE_READY) {
                     hasBeenReady = true;
+                    if (firstReadyElapsedMs <= 0L) {
+                        firstReadyElapsedMs = SystemClock.elapsedRealtime();
+                    }
                     playbackState = 2;
                     lastStatus = "EXO: LIVE";
+                    uiHandler.removeCallbacks(fpsVerifyRunnable);
+                    uiHandler.postDelayed(fpsVerifyRunnable, 2000L);
                     if (active && inFullscreen) {
                         applyRefreshRateSyncUi(getActivity());
                     }
@@ -3633,7 +3708,7 @@ public class TvExoController {
                 if (gen == playbackGen && format != null) {
                     lastVideoFormat = format;
                     if (format.frameRate > 1.0f && format.frameRate < 240.0f) {
-                        lastVideoFps = (double) format.frameRate;
+                        lastVideoFps = snapStandardFps((double) format.frameRate);
                     }
                     if (format.width > 0 && format.height > 0 && lastVideoW <= 0) {
                         lastVideoW = format.width;
@@ -3674,8 +3749,9 @@ public class TvExoController {
                 if (gen != playbackGen) {
                     return;
                 }
+                lastPtsCallbackMs = SystemClock.elapsedRealtime();
                 if (format != null && format.frameRate > 1.0f && format.frameRate < 240.0f) {
-                    lastVideoFps = (double) format.frameRate;
+                    lastVideoFps = snapStandardFps((double) format.frameRate);
                 } else if (mediaFormat != null && mediaFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
                     double mfFps = 0.0;
                     try {
@@ -3694,30 +3770,47 @@ public class TvExoController {
                 lastFramePtsUs = presentationTimeUs;
                 if (prevPts != C.TIME_UNSET && presentationTimeUs > prevPts) {
                     long deltaUs = presentationTimeUs - prevPts;
-                    if (deltaUs >= 4000L && deltaUs <= 100000L) {
-                        double instFps = 1000000.0 / (double) deltaUs;
-                        if (ptsEmaFps <= 0.0) {
-                            ptsEmaFps = instFps;
-                        } else {
-                            ptsEmaFps = ptsEmaFps * 0.85 + instFps * 0.15;
+                    if (deltaUs >= 4000L && deltaUs <= 120000L) {
+                        double verifiedFps = 0.0;
+                        synchronized (fpsLock) {
+                            if (ptsWarmupSeen < PTS_WARMUP_FRAMES) {
+                                ptsWarmupSeen++;
+                                return;
+                            }
+                            ptsDeltaRing[ptsRingPos] = deltaUs;
+                            ptsRingPos = (ptsRingPos + 1) % PTS_RING_SIZE;
+                            if (ptsRingCount < PTS_RING_SIZE) {
+                                ptsRingCount++;
+                            }
+                            ptsFramesSinceEval++;
+                            boolean needEval = (ptsRingCount >= 15 && measuredVideoFps <= 0.0)
+                                    || (ptsRingCount >= PTS_RING_SIZE && ptsFramesSinceEval >= 25);
+                            if (needEval) {
+                                ptsFramesSinceEval = 0;
+                                long[] copy = new long[ptsRingCount];
+                                System.arraycopy(ptsDeltaRing, 0, copy, 0, ptsRingCount);
+                                Arrays.sort(copy);
+                                double medUs = (ptsRingCount % 2 == 1)
+                                        ? (double) copy[ptsRingCount / 2]
+                                        : ((double) copy[(ptsRingCount / 2) - 1] + (double) copy[ptsRingCount / 2]) * 0.5;
+                                if (medUs > 0.0) {
+                                    verifiedFps = snapStandardFps(1000000.0 / medUs);
+                                }
+                            }
                         }
-                        ptsFrameSamples++;
-                        if (ptsFrameSamples >= 6) {
-                            double snapped = snapStandardFps(ptsEmaFps);
-                            if (snapped > 1.0 && Math.abs(snapped - measuredVideoFps) > 0.5) {
-                                measuredVideoFps = snapped;
-                                uiHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (gen == playbackGen && active && inFullscreen) {
-                                            applyRefreshRateSyncUi(getActivity());
-                                            if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
-                                                refreshDynamicInfobarUi();
-                                            }
+                        if (verifiedFps > 1.0 && Math.abs(verifiedFps - measuredVideoFps) > 0.25) {
+                            measuredVideoFps = verifiedFps;
+                            uiHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (gen == playbackGen && active && inFullscreen) {
+                                        applyRefreshRateSyncUi(getActivity());
+                                        if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                                            refreshDynamicInfobarUi();
                                         }
                                     }
-                                });
-                            }
+                                }
+                            });
                         }
                     }
                 }
@@ -4300,16 +4393,12 @@ public class TvExoController {
                 if (!ar.isEmpty()) sb.append(" ").append(ar);
             }
 
-            double fps = 0.0;
             if (vf != null && vf.frameRate > 1.0f && vf.frameRate < 240.0f) {
-                fps = (double) vf.frameRate;
-                lastVideoFps = fps;
+                lastVideoFps = snapStandardFps((double) vf.frameRate);
             } else if (trackVf != null && trackVf.frameRate > 1.0f && trackVf.frameRate < 240.0f) {
-                fps = (double) trackVf.frameRate;
-                lastVideoFps = fps;
-            } else {
-                fps = getDetectedVideoFps();
+                lastVideoFps = snapStandardFps((double) trackVf.frameRate);
             }
+            double fps = getDetectedVideoFps();
             if (fps > 1.0 && fps < 240.0) {
                 if (sb.length() > 0) sb.append("  •  ");
                 if (Math.abs(fps - Math.rint(fps)) < 0.05) {
@@ -4391,16 +4480,13 @@ public class TvExoController {
             }
 
             float mbps = sampleMeasuredBitrateMbps();
-            if (mbps <= 0.05f && vf != null && vf.bitrate > 0) {
-                mbps = vf.bitrate / 1000000.0f;
-            }
-            if (mbps > 0.05f) {
-                if (sb.length() > 0) sb.append("   |   ");
-                if (mbps >= 1.0f) {
-                    sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
-                } else {
-                    sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
-                }
+            if (sb.length() > 0) sb.append("   |   ");
+            if (mbps >= 1.0f) {
+                sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
+            } else if (mbps >= 0.05f) {
+                sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
+            } else {
+                sb.append("0.0 Mbps");
             }
 
             if (sb.length() > 0) sb.append("  •  ");
@@ -5135,7 +5221,7 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.1 (SW Deinterlace 25i->50p + Failover + Custom Remote): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.2 (SW Deinterlace 25i->50p + Failover + Custom Remote): {target}")
 
 
 def _write_tv_exo_controller(dist_dir):
@@ -5143,7 +5229,7 @@ def _write_tv_exo_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvExoController.java"
     target.write_text(TV_EXO_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.1 (HW + Tunneled): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.2 (HW + Tunneled): {target}")
 
 
 def _slim_gradle(dist_dir):
