@@ -85,6 +85,74 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 * **Aktualizacja OTA (`versionCode = 1024250`):**
   * Podbity `android.numeric_version = 1024250` zapewnia bezproblemową aktualizację z pilota nad wszystkimi poprzednimi wydaniami (`v1.4`–`v2.2`).
 
+### ** Jak wgrać własny motyw skin_user.json (od wersji v2.5) **
+
+Aplikacja obsługuje zewnętrzny plik skin_user.json (odpowiednik skin_user.xml z Enigma2), który pozwala nadpisać kolory, przezroczystość, zaokrąglenia, skalę czcionek, marginesy ekranu (overscan), tryb górnego paska HUD oraz widoczność poszczególnych odznak telemetrii. Błędne wartości lub uszkodzony plik nie blokują aplikacji – w razie błędu Enigma2 TV bezpiecznie wraca do skórki domyślnej.
+
+1. Gdzie wrzucić plik skin_user.json (Android TV)
+
+Najlepiej i najpewniej (działa na Android TV 7–14 bez dodatkowych uprawnień):
+/sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json
+(pełna ścieżka: /storage/emulated/0/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json)
+
+Alternatywne lokalizacje sprawdzane automatycznie (w kolejności):
+- /sdcard/Download/Enigma2TV/skin_user.json
+- /sdcard/skin_user.json
+
+2. Najprostszy sposób – wygenerowanie szablonu prosto z aplikacji
+
+1) Wejdź w Ustawienia (Konfiguracja dekodera Enigma2) -> sekcja WYGLĄD, SKÓRKI I HUD (v2.5).
+2) Wybierz skórkę bazową (np. Classic E2 FHD lub Modern OTT).
+3) Najedź na pole "Plik skin_user.json (eksport / przeładuj)" i naciśnij OK – aplikacja zapisze gotowy, pełny plik skin_user.json w katalogu aplikacji i wyświetli na dole dokładną ścieżkę.
+4) Zgraj plik na komputer, edytuj wybrane wartości i wrzuć go z powrotem.
+
+3. Wgranie pliku na TV / Boxa przez ADB (z komputera)
+
+Pobranie wyeksportowanego szablonu z TV:
+adb connect <IP_TELEWIZORA>:5555
+adb -s <IP_TELEWIZORA>:5555 pull /sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json .
+
+Wgranie zmodyfikowanego pliku z powrotem na TV:
+adb -s <IP_TELEWIZORA>:5555 push skin_user.json /sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json
+
+Plik można też skopiować bez ADB przez menedżer plików na Android TV (np. X-plore, File Manager+) lub aplikację Send Files to TV.
+
+4. Aktywacja i podgląd statusu
+
+1) W Ustawieniach upewnij się, że zaznaczona jest opcja "Własny motyw skin_user.json" (WŁ).
+2) Na polu "Plik skin_user.json (eksport / przeładuj)" naciśnij LEWO – aplikacja natychmiast przeładuje plik i pokaże status (albo ewentualny komunikat o błędzie składni JSON).
+3) Zatwierdź przyciskiem ZAPISZ.
+(Uwaga: użycie opcji szybkiej zmiany skórki w menu bukietów wyłącza na czas zmiany nadpisanie z skin_user.json – aby wrócić do własnego pliku, wystarczy ponownie włączyć checkbox w Ustawieniach.)
+
+5. Minimalny przykład skin_user.json (nie trzeba wpisywać wszystkich pól – wystarczą tylko te, które chcesz zmienić)
+
+```
+{
+  "base_skin": "modern_ott",
+  "name": "Mój motyw",
+  "radius_panel": 14,
+  "panel_alpha": 0.88,
+  "infobar_alpha": 0.85,
+  "font_scale": 1.05,
+  "overscan_x": 16,
+  "overscan_y": 10,
+  "top_hud": "always",
+  "colors": {
+    "accent": "#00D4FF",
+    "accent_secondary": "#52E5A0",
+    "infobar_bg": "#0A101CE0"
+  },
+  "badges": {
+    "drop": true,
+    "hz": true
+  }
+}
+```
+
+Dostępne wartości base_skin: "classic_e2", "modern_ott", "compact_telemetry", "picon_wall".
+Dostępne wartości top_hud: "auto", "always", "off".
+Kolory można podawać w formacie #RRGGBB lub #RRGGBBAA (z kanałem przezroczystości).
+
 <details>
 <summary><strong>Historia wcześniejszych zmian (v1.0 – v2.2)</strong></summary>
 
