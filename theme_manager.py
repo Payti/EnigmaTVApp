@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v2.5 — Dwuwarstwowy system skórek (ThemeManager) + walidacja skin_user.json.
+Enigma2 TV v2.7 — Dwuwarstwowy system skórek (ThemeManager) + walidacja skin_userXX.json (01–16).
 
 Warstwa 1 (Theme Tokens):
     Palety kolorów RGBA, zaokrąglenia, przezroczystość, skala czcionek, overscan,
@@ -13,6 +13,10 @@ Warstwa 2 (Layout Presets):
       - modern_ott        (Modern OTT — wysuwany panel po lewej, karty z zaokrągleniami)
       - compact_telemetry (Compact / Telemetry — gęsta lista + górny HUD techniczny)
       - picon_wall        (Picon Wall — siatka kafelkowa pikon 4x3 / 4x4)
+
+Nowości v2.7:
+    - Tryby nakładki HUD dla wszystkich skórek: Auto / Wyłączona / Mini / Pełna diagnostyka (SNR + wykres bitrate).
+    - Wybór pliku skórki użytkownika: skin_user.json (domyślny) oraz skin_user01.json – skin_user16.json.
 """
 
 import copy
@@ -33,10 +37,19 @@ AFR_MODES = [
     ("force_50hz", "Wymuś 50 Hz (SAT/Sport)"),
 ]
 
+HUD_STYLES = [
+    ("full", "Pełny HUD (diagnostyka + SNR + wykres 120s)"),
+    ("mini", "Mini HUD (kompaktowy pasek)"),
+]
+
 HUD_MODES = [
+    ("off", "Wyłączony przy starcie (włączany pilotem)"),
+    ("on", "Włączony automatycznie przy starcie"),
     ("auto", "Auto (wg skórki)"),
-    ("always", "Zawsze widoczny"),
-    ("off", "Wyłączony"),
+]
+
+USER_SKIN_SLOTS = [("default", "skin_user.json (domyślny)")] + [
+    (f"{i:02d}", f"skin_user{i:02d}.json") for i in range(1, 17)
 ]
 
 DEFAULT_BADGES = {
@@ -50,6 +63,11 @@ DEFAULT_BADGES = {
     "audio": True,
     "drop": True,
     "engine": True,
+    "hdr": True,
+    "atmos": True,
+    "signal": True,
+    "buffer": True,
+    "graph": True,
 }
 
 _HEX_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -95,12 +113,34 @@ def afr_mode_label(mode_key):
     return AFR_MODES[1][1]
 
 
+def normalize_hud_style(val):
+    s = str(val or "").strip().lower()
+    if s in ("mini", "1", "compact"):
+        return "mini"
+    return "full"
+
+
+def hud_style_label(style_key):
+    sk = normalize_hud_style(style_key)
+    for k, lbl in HUD_STYLES:
+        if k == sk:
+            return lbl
+    return HUD_STYLES[0][1]
+
+
+def hud_style_to_level(style_key):
+    return 1 if normalize_hud_style(style_key) == "mini" else 2
+
+
 def normalize_hud_mode(val):
     s = str(val or "").strip().lower()
-    for k, _ in HUD_MODES:
-        if k == s:
-            return k
-    return "auto"
+    if s in ("off", "0", "none", "disabled", "false"):
+        return "off"
+    if s in ("on", "always", "true", "yes", "1", "2", "mini", "full", "compact", "diagnostic", "diagnostics", "detailed"):
+        return "on"
+    if s == "auto":
+        return "auto"
+    return "off"
 
 
 def hud_mode_label(mode_key):
@@ -109,6 +149,40 @@ def hud_mode_label(mode_key):
         if k == mk:
             return lbl
     return HUD_MODES[0][1]
+
+
+def hud_mode_to_level(mode_key, default_level=0, preferred_level=2):
+    mk = normalize_hud_mode(mode_key)
+    if mk == "off":
+        return 0
+    if mk == "on":
+        return int(preferred_level)
+    return int(default_level)
+
+
+def normalize_user_skin_slot(val):
+    s = str(val or "").strip().lower()
+    if not s or s in ("default", "0", "00", "skin_user.json"):
+        return "default"
+    m = re.search(r"(\d{1,2})", s)
+    if m:
+        num = int(m.group(1))
+        if 1 <= num <= 16:
+            return f"{num:02d}"
+    return "default"
+
+
+def user_skin_filename(slot):
+    sl = normalize_user_skin_slot(slot)
+    return "skin_user.json" if sl == "default" else f"skin_user{sl}.json"
+
+
+def user_skin_slot_label(slot):
+    sl = normalize_user_skin_slot(slot)
+    for k, lbl in USER_SKIN_SLOTS:
+        if k == sl:
+            return lbl
+    return USER_SKIN_SLOTS[0][1]
 
 
 def _clamp(val, lo, hi, fallback):
@@ -196,7 +270,6 @@ def get_panel_gradient_texture(top_rgba, bottom_rgba, steps=32):
     except Exception:
         return None
     buf = bytearray()
-    # Kivy Texture ma y=0 na dole, więc iterujemy od bottom_rgba do top_rgba
     n = max(2, int(steps))
     for i in range(n):
         t = i / float(n - 1)
@@ -237,6 +310,7 @@ BUILTIN_SKINS = {
             "grid_rows_desktop": 16,
             "infobar_style": "classic",
             "default_top_hud": False,
+            "default_hud_level": 0,
             "row_spacing": 1.0,
             "panel_padding": 14.0,
             "show_upcoming_count": 4,
@@ -262,7 +336,7 @@ BUILTIN_SKINS = {
             "live_dot": (0.300, 0.880, 0.540, 1.0),
             "infobar_bg": (0.031, 0.051, 0.086, 0.91),
             "infobar_border": (0.337, 0.769, 0.961, 0.69),
-            "hud_bg": (0.024, 0.039, 0.067, 0.84),
+            "hud_bg": (0.024, 0.039, 0.067, 0.86),
         },
         "metrics": {
             "radius_panel": 10.0,
@@ -292,6 +366,7 @@ BUILTIN_SKINS = {
             "grid_rows_desktop": 14,
             "infobar_style": "modern",
             "default_top_hud": False,
+            "default_hud_level": 0,
             "row_spacing": 4.0,
             "panel_padding": 16.0,
             "show_upcoming_count": 3,
@@ -317,7 +392,7 @@ BUILTIN_SKINS = {
             "live_dot": (0.340, 0.920, 0.600, 1.0),
             "infobar_bg": (0.048, 0.062, 0.098, 0.84),
             "infobar_border": (0.720, 0.840, 1.000, 0.32),
-            "hud_bg": (0.045, 0.058, 0.092, 0.80),
+            "hud_bg": (0.045, 0.058, 0.092, 0.82),
         },
         "metrics": {
             "radius_panel": 16.0,
@@ -347,6 +422,7 @@ BUILTIN_SKINS = {
             "grid_rows_desktop": 20,
             "infobar_style": "compact",
             "default_top_hud": True,
+            "default_hud_level": 1,
             "row_spacing": 0.5,
             "panel_padding": 10.0,
             "show_upcoming_count": 2,
@@ -372,7 +448,7 @@ BUILTIN_SKINS = {
             "live_dot": (0.220, 0.940, 0.620, 1.0),
             "infobar_bg": (0.016, 0.024, 0.032, 0.84),
             "infobar_border": (0.220, 0.920, 0.720, 0.65),
-            "hud_bg": (0.012, 0.020, 0.028, 0.86),
+            "hud_bg": (0.012, 0.020, 0.028, 0.88),
         },
         "metrics": {
             "radius_panel": 6.0,
@@ -385,7 +461,7 @@ BUILTIN_SKINS = {
             "overscan_y": 0.0,
             "use_panel_gradient": False,
         },
-        "top_hud": "always",
+        "top_hud": "mini",
         "badges": dict(DEFAULT_BADGES),
     },
     "picon_wall": {
@@ -402,6 +478,7 @@ BUILTIN_SKINS = {
             "grid_rows_desktop": 4,
             "infobar_style": "picon",
             "default_top_hud": False,
+            "default_hud_level": 0,
             "row_spacing": 8.0,
             "panel_padding": 14.0,
             "show_upcoming_count": 3,
@@ -427,7 +504,7 @@ BUILTIN_SKINS = {
             "live_dot": (0.300, 0.900, 0.560, 1.0),
             "infobar_bg": (0.034, 0.038, 0.062, 0.90),
             "infobar_border": (0.480, 0.760, 1.000, 0.62),
-            "hud_bg": (0.028, 0.032, 0.052, 0.84),
+            "hud_bg": (0.028, 0.032, 0.052, 0.86),
         },
         "metrics": {
             "radius_panel": 14.0,
@@ -447,13 +524,15 @@ BUILTIN_SKINS = {
 
 
 class ThemeManager:
-    """Centralny menedżer skórek v2.5: Warstwa 1 (tokeny), Warstwa 2 (układy), skin_user.json."""
+    """Centralny menedżer skórek v2.7: Warstwa 1 (tokeny), Warstwa 2 (układy), skin_user01–16.json."""
 
     def __init__(self, user_data_dir=""):
         self.user_data_dir = user_data_dir or ""
         self.skin_id = "classic_e2"
         self.use_user_skin = True
-        self.hud_mode_override = "auto"
+        self.user_skin_slot = "default"
+        self.hud_mode_override = "off"
+        self.hud_style_override = "full"
         self.active_skin = copy.deepcopy(BUILTIN_SKINS["classic_e2"])
         self.user_skin_path = ""
         self.user_skin_loaded = False
@@ -476,11 +555,9 @@ class ThemeManager:
             except Exception as e:
                 print(f"[THEME][ERR] {cb}: {e}", flush=True)
 
-    def get_candidate_user_skin_paths(self, extra_path=""):
-        """Zwraca listę ścieżek przeszukiwanych pod kątem pliku skin_user.json."""
-        paths = []
-        if extra_path:
-            paths.append(extra_path)
+    def get_search_dirs(self):
+        """Zwraca uporządkowaną listę katalogów przeszukiwanych pod kątem plików skin_user*.json."""
+        dirs = []
         try:
             from kivy.utils import platform as kivy_platform
         except Exception:
@@ -492,17 +569,34 @@ class ThemeManager:
                 act = autoclass("org.kivy.android.PythonActivity").mActivity
                 ext_dir = act.getExternalFilesDir(None)
                 if ext_dir is not None:
-                    paths.append(os.path.join(ext_dir.getAbsolutePath(), "skin_user.json"))
+                    dirs.append(ext_dir.getAbsolutePath())
             except Exception:
                 pass
-            paths.append("/storage/emulated/0/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json")
-            paths.append("/storage/emulated/0/Download/Enigma2TV/skin_user.json")
-            paths.append("/sdcard/Download/Enigma2TV/skin_user.json")
-            paths.append("/sdcard/skin_user.json")
+            dirs.append("/storage/emulated/0/Android/data/pl.dom.enigma.enigma2tv/files")
+            dirs.append("/storage/emulated/0/Download/Enigma2TV")
+            dirs.append("/sdcard/Download/Enigma2TV")
+            dirs.append("/sdcard")
 
         if self.user_data_dir:
-            paths.append(os.path.join(self.user_data_dir, "skin_user.json"))
-        paths.append(os.path.join(os.getcwd(), "skin_user.json"))
+            dirs.append(self.user_data_dir)
+        dirs.append(os.getcwd())
+
+        seen = set()
+        unique = []
+        for d in dirs:
+            if d and d not in seen:
+                seen.add(d)
+                unique.append(d)
+        return unique
+
+    def get_candidate_user_skin_paths(self, extra_path="", slot=None):
+        """Zwraca listę ścieżek przeszukiwanych pod kątem wybranego pliku skin_user.json / skin_userXX.json."""
+        fname = user_skin_filename(self.user_skin_slot if slot is None else slot)
+        paths = []
+        if extra_path:
+            paths.append(extra_path)
+        for d in self.get_search_dirs():
+            paths.append(os.path.join(d, fname))
 
         seen = set()
         unique = []
@@ -512,9 +606,9 @@ class ThemeManager:
                 unique.append(p)
         return unique
 
-    def get_preferred_export_path(self):
-        """Ścieżka dostępna dla użytkownika (Android: Android/data/.../files/skin_user.json, PC: user_data_dir)."""
-        cands = self.get_candidate_user_skin_paths()
+    def get_preferred_export_path(self, slot=None):
+        """Ścieżka zapisu dostępna dla użytkownika (Android/data/.../files/skin_userXX.json lub user_data_dir)."""
+        cands = self.get_candidate_user_skin_paths(slot=slot)
         for p in cands:
             parent = os.path.dirname(p)
             try:
@@ -523,10 +617,11 @@ class ThemeManager:
                     return p
             except Exception:
                 continue
-        return os.path.join(self.user_data_dir or os.getcwd(), "skin_user.json")
+        fname = user_skin_filename(self.user_skin_slot if slot is None else slot)
+        return os.path.join(self.user_data_dir or os.getcwd(), fname)
 
-    def find_user_skin_file(self, extra_path=""):
-        for p in self.get_candidate_user_skin_paths(extra_path=extra_path):
+    def find_user_skin_file(self, extra_path="", slot=None):
+        for p in self.get_candidate_user_skin_paths(extra_path=extra_path, slot=slot):
             try:
                 if os.path.isfile(p):
                     return p
@@ -534,15 +629,38 @@ class ThemeManager:
                 continue
         return ""
 
+    def scan_available_user_skins(self):
+        """Skanuje wszystkie sloty (default oraz 01–16) i zwraca słownik znalezionych plików z nazwą motywu."""
+        found = {}
+        dirs = self.get_search_dirs()
+        for slot_key, _ in USER_SKIN_SLOTS:
+            fname = user_skin_filename(slot_key)
+            for d in dirs:
+                p = os.path.join(d, fname)
+                try:
+                    if os.path.isfile(p):
+                        skin_name = ""
+                        try:
+                            with open(p, "r", encoding="utf-8") as f:
+                                raw = json.load(f)
+                            if isinstance(raw, dict) and isinstance(raw.get("name"), str):
+                                skin_name = raw["name"].strip()[:36]
+                        except Exception:
+                            skin_name = "błąd JSON"
+                        found[slot_key] = {"path": p, "filename": fname, "name": skin_name}
+                        break
+                except Exception:
+                    continue
+        return found
+
     def _apply_user_overrides(self, base_skin, raw_data):
-        """Bezpiecznie waliduje i nakłada nadpisania z skin_user.json na kopię skórki bazowej."""
+        """Bezpiecznie waliduje i nakłada nadpisania z skin_user*.json na kopię skórki bazowej."""
         warnings = []
         if not isinstance(raw_data, dict):
-            return base_skin, ["Plik skin_user.json musi zawierać obiekt JSON ({...})."]
+            return base_skin, ["Plik skórki użytkownika musi zawierać obiekt JSON ({...})."]
 
         out = copy.deepcopy(base_skin)
 
-        # Opcjonalna zmiana skórki bazowej z pliku użytkownika
         if "base_skin" in raw_data and raw_data["base_skin"]:
             req_base = str(raw_data["base_skin"]).strip().lower()
             if req_base in BUILTIN_SKINS:
@@ -553,7 +671,6 @@ class ThemeManager:
         if isinstance(raw_data.get("name"), str) and raw_data["name"].strip():
             out["name"] = raw_data["name"].strip()[:40]
 
-        # Kolory
         raw_colors = raw_data.get("colors")
         if isinstance(raw_colors, dict):
             for ck, cval in raw_colors.items():
@@ -568,7 +685,6 @@ class ThemeManager:
         elif raw_colors is not None:
             warnings.append("Pole 'colors' musi być obiektem JSON.")
 
-        # Metryki (z obsługą pól płaskich i zagnieżdżonych pod 'metrics')
         m_src = {}
         if isinstance(raw_data.get("metrics"), dict):
             m_src.update(raw_data["metrics"])
@@ -592,7 +708,6 @@ class ThemeManager:
         }
         for mk, (lo, hi) in ranges.items():
             if mk in m_src:
-                cur = out["metrics"][mk]
                 val = _clamp(m_src[mk], lo, hi, None)
                 if val is None:
                     warnings.append(f"Nieprawidłowa wartość '{mk}': {m_src[mk]!r}")
@@ -602,7 +717,6 @@ class ThemeManager:
         if "use_panel_gradient" in m_src:
             out["metrics"]["use_panel_gradient"] = bool(m_src["use_panel_gradient"])
 
-        # Zastosowanie panel_alpha / infobar_alpha do kolorów bazowych jeśli podane jawnie
         if "panel_alpha" in m_src:
             pa = out["metrics"]["panel_alpha"]
             for ck in ("bg_panel", "bg_list", "bg_card"):
@@ -613,15 +727,13 @@ class ThemeManager:
             c = out["colors"]["infobar_bg"]
             out["colors"]["infobar_bg"] = (c[0], c[1], c[2], ia)
 
-        # Górny pasek HUD
         if "top_hud" in raw_data:
             th = str(raw_data["top_hud"]).strip().lower()
-            if th in ("auto", "always", "off"):
-                out["top_hud"] = th
+            if th in ("auto", "off", "on", "mini", "full", "always"):
+                out["top_hud"] = "on" if th == "always" else th
             else:
-                warnings.append(f"Nieznany tryb 'top_hud': {th!r} (dozwolone: auto, always, off)")
+                warnings.append(f"Nieznany tryb 'top_hud': {th!r} (dozwolone: auto, off, on, mini, full)")
 
-        # Odznaki telemetrii
         raw_badges = raw_data.get("badges")
         if isinstance(raw_badges, dict):
             for bk, bval in raw_badges.items():
@@ -634,14 +746,19 @@ class ThemeManager:
 
         return out, warnings
 
-    def apply(self, skin_id=None, use_user_skin=None, hud_mode=None, extra_user_path=""):
-        """Ładuje wybraną skórkę + opcjonalny skin_user.json i powiadamia subskrybentów."""
+    def apply(self, skin_id=None, use_user_skin=None, hud_mode=None,
+              hud_style=None, user_skin_slot=None, extra_user_path=""):
+        """Ładuje wybraną skórkę + opcjonalny skin_userXX.json i powiadamia subskrybentów."""
         if skin_id is not None:
             self.skin_id = normalize_skin_id(skin_id)
         if use_user_skin is not None:
             self.use_user_skin = bool(use_user_skin)
         if hud_mode is not None:
             self.hud_mode_override = normalize_hud_mode(hud_mode)
+        if hud_style is not None:
+            self.hud_style_override = normalize_hud_style(hud_style)
+        if user_skin_slot is not None:
+            self.user_skin_slot = normalize_user_skin_slot(user_skin_slot)
 
         base = copy.deepcopy(BUILTIN_SKINS[self.skin_id])
         self.user_skin_path = ""
@@ -650,7 +767,7 @@ class ThemeManager:
         self.user_skin_error = ""
 
         if self.use_user_skin:
-            found = self.find_user_skin_file(extra_path=extra_user_path)
+            found = self.find_user_skin_file(extra_path=extra_user_path, slot=self.user_skin_slot)
             if found:
                 self.user_skin_path = found
                 try:
@@ -660,7 +777,7 @@ class ThemeManager:
                     self.user_skin_loaded = True
                     self.user_skin_warnings = warns
                 except Exception as e:
-                    self.user_skin_error = f"Błąd skin_user.json ({os.path.basename(found)}): {e}"
+                    self.user_skin_error = f"Błąd {os.path.basename(found)}: {e}"
                     self.user_skin_loaded = False
 
         self.active_skin = base
@@ -674,15 +791,17 @@ class ThemeManager:
         self._notify()
         return self.active_skin
 
-    def export_user_skin_template(self, target_path=None):
-        """Zapisuje czytelny, gotowy do edycji plik skin_user.json z aktualnymi tokenami."""
-        dest = target_path or self.get_preferred_export_path()
+    def export_user_skin_template(self, target_path=None, slot=None):
+        """Zapisuje czytelny, gotowy do edycji plik skin_userXX.json z aktualnymi tokenami."""
+        use_slot = self.user_skin_slot if slot is None else normalize_user_skin_slot(slot)
+        dest = target_path or self.get_preferred_export_path(slot=use_slot)
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
         skin = self.active_skin
+        fname = os.path.basename(dest)
         template = {
-            "_info": "Enigma2 TV v2.5 — własny motyw skin_user.json. Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
+            "_info": f"Enigma2 TV v2.7 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
             "base_skin": skin["id"],
-            "name": f"{skin['name']} (User)",
+            "name": f"{skin['name']} ({use_slot if use_slot != 'default' else 'User'})",
             "radius_panel": skin["metrics"]["radius_panel"],
             "radius_item": skin["metrics"]["radius_item"],
             "border_width": skin["metrics"]["border_width"],
@@ -753,35 +872,54 @@ class ThemeManager:
         )
         return get_panel_gradient_texture(top, bot)
 
-    def effective_top_hud_enabled(self):
-        if self.hud_mode_override == "always":
-            return True
+    def effective_hud_style_level(self):
+        """Zwraca preferowany poziom nakładki HUD wybrany przez użytkownika: 1 = Mini HUD, 2 = Pełny HUD."""
+        return hud_style_to_level(self.hud_style_override)
+
+    def effective_hud_level(self):
+        """Zwraca startowy poziom nakładki HUD: 0 = wyłączony, 1 = Mini HUD, 2 = Pełny HUD."""
+        pref = self.effective_hud_style_level()
         if self.hud_mode_override == "off":
-            return False
-        skin_hud = self.active_skin.get("top_hud", "auto")
-        if skin_hud == "always":
-            return True
+            return 0
+        if self.hud_mode_override == "on":
+            return pref
+        skin_hud = str(self.active_skin.get("top_hud", "auto")).strip().lower()
         if skin_hud == "off":
-            return False
-        return bool(self.layout("default_top_hud", False))
+            return 0
+        if skin_hud == "mini":
+            return 1
+        if skin_hud == "full":
+            return 2
+        if skin_hud in ("on", "always"):
+            return pref
+        default_lvl = int(self.layout("default_hud_level", 1 if self.layout("default_top_hud", False) else 0))
+        return pref if default_lvl > 0 else 0
+
+    def effective_top_hud_enabled(self):
+        return self.effective_hud_level() > 0
 
     def status_summary(self):
         name = self.active_skin.get("name", skin_label(self.skin_id))
+        fname = user_skin_filename(self.user_skin_slot)
         if self.user_skin_error:
-            return f"{name} (błąd skin_user.json)"
+            return f"{name} (błąd {fname})"
         if self.user_skin_loaded:
             w = f", {len(self.user_skin_warnings)} ostrz." if self.user_skin_warnings else ""
-            return f"{name} + skin_user.json{w}"
+            return f"{name} + {os.path.basename(self.user_skin_path)}{w}"
         return name
 
     def build_native_skin_json(self):
         """Buduje kompaktowy payload JSON przekazywany do TvVlcController / TvExoController."""
         m = self.active_skin["metrics"]
         lay = self.active_skin["layout"]
+        hud_lvl = self.effective_hud_level()
+        hud_pref = self.effective_hud_style_level()
         payload = {
             "skin_id": self.active_skin["id"],
             "infobar_style": lay.get("infobar_style", "classic"),
-            "top_hud": self.effective_top_hud_enabled(),
+            "hud_level": int(hud_lvl),
+            "hud_preferred_level": int(hud_pref),
+            "top_hud": bool(hud_lvl > 0),
             "radius_dp": float(m.get("radius_panel", 10.0)),
             "overscan_x_dp": float(m.get("overscan_x", 0.0)),
             "overscan_y_dp": float(m.get("overscan_y", 0.0)),

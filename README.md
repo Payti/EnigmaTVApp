@@ -7,7 +7,7 @@
 [![Last Commit](https://img.shields.io/github/last-commit/Payti/EnigmaTVApp?style=flat-square&label=Last%20Commit)](https://github.com/Payti/EnigmaTVApp/commits/main)
 [![License: All Rights Reserved](https://img.shields.io/badge/license-All%20Rights%20Reserved-red?style=flat-square)](#licencja-i-prawa-autorskie)
 
-Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera. Odtwarzanie realizują dwa natywne silniki do wyboru w Ustawieniach: **LibVLC 3.6.0** oraz **ExoPlayer (AndroidX Media3 — tryb HW i Tunneled)** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu (**AFR 50/60 Hz**). Aplikacja obsługuje kanały **SD / HD / Full HD / 4K UHD** (w tym **HDR** i **Dolby Atmos** z natywną sygnalizacją na ekranie TV / Boxa), streamy IPTV z bukietów, **4 wbudowane skórki wizualne** (+ własny plik `skin_user.json`) oraz **przeglądarkę nagrań (HDD/NAS) i menedżer timerów**.
+Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera. Odtwarzanie realizują dwa natywne silniki do wyboru w Ustawieniach: **LibVLC 3.6.0** oraz **ExoPlayer (AndroidX Media3 — tryb HW i Tunneled)** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu (**AFR 50/60 Hz**). Aplikacja obsługuje kanały **SD / HD / Full HD / 4K UHD** (w tym **HDR** i **Dolby Atmos** z natywną sygnalizacją na ekranie TV / Boxa), streamy IPTV z bukietów, **4 wbudowane skórki wizualne** (+ własne pliki `skin_user.json` oraz `skin_user01–16.json`), **Pełny i Mini HUD z sygnałem SAT i wykresem bitrate 120 s**, **przeglądarkę nagrań (HDD/NAS) z menedżerem timerów** oraz **eksport i import ustawień (JSON / QR / LAN)**.
 
 Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
@@ -23,17 +23,25 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 | :---: | :---: |
 | ![Lista kanałów z podglądem PIP](screenshots/03_lista.png) | ![Infobar Enigma2 z pikoną i parametrami strumienia](screenshots/04_infobar.png) |
 
-| Nowe ustawienia v2.5 (Skórki, HUD, AFR, `skin_user.json`) | Rozbudowane menu bukietów (Nagrania, Timery, Skórka) |
+| Pełny HUD diagnostyczny (sygnał SAT + zdrowie + wykres 120 s) | Nowe ustawienia v2.7 (HUD, tuner, `skin_user01–16.json`, cache i backup) |
 | :---: | :---: |
-| ![Nowe ustawienia v2.5](screenshots/16_new_settings.png) | ![Rozbudowane menu bukietów](screenshots/17_new_menu_adds.png) |
+| ![Pełny HUD diagnostyczny](screenshots/24_full_hud.png) | ![Nowe ustawienia v2.7](screenshots/25_new_sets.png) |
+
+| Eksport / Import ustawień (JSON / Kod QR / Serwer LAN) | Panel WWW kopii i transferu konfiguracji na telefonie |
+| :---: | :---: |
+| ![Eksport i import ustawień JSON QR LAN](screenshots/26_backup_json.png) | ![Panel WWW kopii konfiguracji na telefonie](screenshots/27_backup_phone.jpg) |
+
+| Ustawienia skórek i AFR | Rozbudowane menu bukietów (Nagrania, Timery, Skórka) |
+| :---: | :---: |
+| ![Ustawienia skórek i AFR](screenshots/16_new_settings.png) | ![Rozbudowane menu bukietów](screenshots/17_new_menu_adds.png) |
 
 | Skórka `Modern OTT` | Skórka `Compact / Telemetry` |
 | :---: | :---: |
 | ![Skórka Modern OTT](screenshots/20_modern_ott.png) | ![Skórka Compact / Telemetry](screenshots/21_compact_telemetry.png) |
 
-| Górny pasek telemetrii HUD (`Compact / Telemetry`) | Skórka `Picon Wall` (siatka kafelkowa 2D) |
+| Mini HUD telemetrii (`Compact / Telemetry`) | Skórka `Picon Wall` (siatka kafelkowa 2D) |
 | :---: | :---: |
-| ![Górny pasek telemetrii HUD](screenshots/22_compact_telemetry_hud.png) | ![Skórka Picon Wall](screenshots/23_picon_wall.png) |
+| ![Mini HUD telemetrii](screenshots/22_compact_telemetry_hud.png) | ![Skórka Picon Wall](screenshots/23_picon_wall.png) |
 
 | Przeglądarka nagrań (HDD / NAS) | Menedżer zaplanowanych Timerów |
 | :---: | :---: |
@@ -65,68 +73,77 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v2.5
+## Co nowego w v2.7
 
-* **Dwuwarstwowy system skórek (60 FPS) i 4 wbudowane style wizualne:**
-  * **`Classic E2 FHD` (domyślna):** tradycyjny układ dekodera Enigma2 z pełnym dolnym Infobarem.
-  * **`Modern OTT`:** odwrócony układ z listą kanałów po lewej stronie, większym oknem podglądu PIP po prawej, półprzezroczystymi kartami z zaokrągleniami i lekkim gradientem bez narzutu shaderów.
-  * **`Compact / Telemetry`:** maksymalna gęstość listy kanałów (15/20 wierszy), smukły 2-liniowy Infobar oraz domyślnie aktywny **górny pasek telemetrii HUD** (`rozdzielczość`, `FPS`, `@Hz`, `kodek`, `bitrate`, `Drop`, `silnik`) przełączany klawiszem `INFO` / `h`.
-  * **`Picon Wall`:** siatka kafelkowa pikon (`4×3` na Android TV / `4×4` na PC) z pełną nawigacją 2D pilotem i paskami postępu EPG pod kafelkami.
-  * Optymalizacja płynności: wspólny cache pikon, stałe pule widgetów oraz usypianie timerów warstwy UI Kivy podczas oglądania wideo na pełnym ekranie.
-* **Własny plik motywu `skin_user.json`:**
-  * Możliwość nadpisania kolorów, zaokrągleń, przezroczystości paneli i Infobaru, skali czcionek, marginesów bezpieczeństwa ekranu (**overscan**) oraz widoczności odznak telemetrii z pliku `skin_user.json` w pamięci urządzenia — z pełną walidacją, bezpiecznym fallbackiem i opcją eksportu gotowego szablonu bezpośrednio z Ustawień.
-* **Rozbudowany Auto Frame Rate (AFR 50/60 Hz):**
-  * Trzy tryby do wyboru w Ustawieniach: **`Wyłączony`**, **`Auto (50/60/24 Hz)`** oraz **`Wymuś 50 Hz (SAT/Sport)`** (idealny dla transmisji satelitarnych i sportowych).
-  * Wsparcie 3-argumentowego `Surface.setFrameRate()` (`CHANGE_FRAME_RATE_ALWAYS`) na Android 12+ (API 31+) oraz wskaźnik realnego odświeżania matrycy **`@50Hz` / `@60Hz`** w telemetrii Infobaru i HUD.
-* **Przeglądarka nagrań (HDD / NAS) i Menedżer Timerów:**
-  * Nowy ekran dostępny z menu bukietów: przeglądanie nagrań z dysku i udziałów sieciowych (`/api/movielist`, `/api/getlocations`), podgląd wolnego miejsca na HDD, **zapamiętywanie pozycji wznowienia** (*Wznów / Od początku*), sterowanie odtwarzaniem nagrań (`PLAY/PAUSE`, `◄/► ±30 s`, `▲/▼ ±5 min`), usuwanie nagrań oraz zarządzanie timerami (`/api/timerlist`: włącz/wyłącz, usuń, wyczyść zakończone).
-  * Kolorowe przyciski zgodne z fizycznym pilotem (**Czerwony** – Usuń, **Zielony** – Katalog / Wyczyść, **Żółty** – przełączanie między dekoderem **podstawowym i zapasowym**, **Niebieski** – Odśwież).
-  * Rozbudowane okno planowania timera w przewodniku EPG (**REC / ZAP**, margines przed/po oraz wybór katalogu docelowego).
-* **Aktualizacja OTA (`versionCode = 1024250`):**
-  * Podbity `android.numeric_version = 1024250` zapewnia bezproblemową aktualizację z pilota nad wszystkimi poprzednimi wydaniami (`v1.4`–`v2.2`).
+* **Pełny HUD i Mini HUD dla wszystkich skórek (z bezpośrednim przełączaniem WŁ / WYŁ):**
+  * **Pełny HUD** ma szerokość dopasowaną dokładnie do dolnego Infobaru i prezentuje kompletny podgląd parametrów wideo/audio (w tym odznaki **`HDR10` / `HLG` / `Dolby Vision`** oraz **`ATMOS`**), linię **zdrowia strumienia**, **sygnał satelitarny** oraz **wykres stabilności bitrate'u z ostatnich 120 sekund** rozciągnięty na całą szerokość okna — spójnie w obu silnikach (**LibVLC** oraz **ExoPlayer Media3**).
+  * **Mini HUD** to lekki, wyśrodkowany pasek z kluczowymi parametrami strumienia (`rozdzielczość`, `HDR`/`ATMOS`, `FPS`, `@Hz`, `bitrate`).
+  * W Ustawieniach rozdzielono konfigurację na dwa pola: **Styl nakładki HUD** (`Pełny HUD` lub `Mini HUD`) oraz **HUD przy starcie pełnego ekranu** (`Wyłączony przy starcie` / `Włączony automatycznie` / `Auto wg skórki`). Wciskanie przypisanego klawisza na pilocie (np. długie `OK`, `INFO` lub `h`) bezpośrednio włącza i wyłącza wybrany HUD bez sekwencyjnego przeklikiwania.
+* **Sygnał satelitarny z dekodera w czasie rzeczywistym (`/api/signal`):**
+  * Na Pełnym HUD podczas oglądania kanałów SAT wyświetlane są na żywo: **SNR (`dB` i `%`)** z automatycznym kolorowaniem jakości (zielony `≥70%`, żółty `45–69%`, czerwony `<45%`), **AGC (`%`)**, **BER** oraz nazwa/typ aktywnego tunera (zarówno dla dekodera podstawowego, jak i zapasowego). Odpytywanie działa wyłącznie przy aktywnym Pełnym HUD i wyłącza się natychmiast po jego ukryciu lub przełączeniu na nagranie VOD.
+* **Zdrowie strumienia i wykres bitrate 120 s:**
+  * Bieżąca przepływność (`Mbps` / `kbps`), licznik zgubionych klatek (**`Drop`**), stan bufora w milisekundach (**`Bufor: ... ms`**), aktywny tryb dekodera (**`HW` / `SW` / `DEINT 50p`**) oraz natywny wykres 120 s ze średnią i wartością szczytową (`śr / max Mbps`).
+* **Kontrola tunera przy starcie i wyjściu:**
+  * **Zapuj dekoder przed streamem (`1 tuner`)** — opcjonalne przełączenie głowicy (`/api/zap`) przed startem strumienia DVB na dekoderach jednogłowicowych.
+  * **Autostart ostatniego kanału na pełnym ekranie** — po załadowaniu bukietów aplikacja automatycznie uruchamia ostatnio oglądany kanał na pełnym ekranie.
+  * Natychmiastowe zwalnianie sesji, odpytywania sygnału i zasobów odtwarzacza przy zejściu aplikacji w tło lub wyjściu.
+* **Szybki zapping, Recall i długie przytrzymanie `OK`:**
+  * **Mini-infobar podczas szybkiego zappingu (`CH±`)** — dyskretny dolny pasek z pikoną, nazwą kanału i postępem bieżącej audycji oraz lekkim opóźnieniem przełączenia (`240 ms`), dzięki któremu szybkie klikanie `CH+`/`CH-` przeskakuje od razu do docelowego kanału bez zapychania głowicy.
+  * **Zapping numeryczny (`1`–`9`)** na pełnym ekranie oraz **Recall** (błyskawiczny powrót na poprzedni kanał klawiszem `0`, `LAST_CH`, `DEL/Backspace` lub przypisaniem w trybie *Własne*).
+  * **Długie przytrzymanie `OK` (550 ms)** na pełnym ekranie — w Ustawieniach można wybrać akcję: *Włącz / Wyłącz wybrany HUD*, *Włącz / Wyłącz Pełny HUD*, *Włącz / Wyłącz Mini HUD*, *Wybór Audio i Napisów*, *Pełny przewodnik EPG*, *Poprzedni kanał (Recall)* albo *Wyłączone (natychmiastowy OK)*.
+* **Eksport i import ustawień (JSON / Kod QR / Serwer LAN):**
+  * Nowe okno dostępne w głównych Ustawieniach (sekcja **KOPIA ZAPASOWA, CACHE I AKTUALIZACJE**) pozwala wyeksportować i zaimportować pełną konfigurację do pliku `enigma_backup.json`, uruchomić tymczasowy **serwer WWW w sieci LAN z kodem QR** (pobieranie i wgrywanie pliku JSON prosto z telefonu lub komputera) albo pobrać konfigurację bezpośrednio z **drugiego telewizora / boxa Android TV** po wpisaniu jego adresu IP.
+* **Czyszczenie pikon w cache:**
+  * Nowa opcja w Ustawieniach (bezpośrednio przed *Aktualizacją aplikacji z GitHub*) oraz w menu bukietów z licznikiem zbuforowanych plików i rozmiarem w MB — usuwa całą lokalną pamięć podręczną pikon jednym kliknięciem.
+* **Wybór pliku skórki użytkownika `skin_user01.json` – `skin_user16.json`:**
+  * Rozszerzono obsługę własnych motywów o **16 numerowanych slotów (`01`–`16`)** obok domyślnego `skin_user.json`. Ustawienia automatycznie skanują obecność plików, wyświetlają zapisaną nazwę motywu i pozwalają zapisać szablon lub natychmiast załadować wybrany plik.
+* **Aktualizacja OTA (`versionCode = 1024270`):**
+  * Podbity `android.numeric_version = 1024270` zapewnia bezproblemową aktualizację z pilota nad wszystkimi poprzednimi wydaniami (`v1.4`–`v2.5`).
 
-### ** Jak wgrać własny motyw skin_user.json (od wersji v2.5) **
+### Jak wgrać własny motyw `skin_user.json` / `skin_user01–16.json`
 
-Aplikacja obsługuje zewnętrzny plik skin_user.json (odpowiednik skin_user.xml z Enigma2), który pozwala nadpisać kolory, przezroczystość, zaokrąglenia, skalę czcionek, marginesy ekranu (overscan), tryb górnego paska HUD oraz widoczność poszczególnych odznak telemetrii. Błędne wartości lub uszkodzony plik nie blokują aplikacji – w razie błędu Enigma2 TV bezpiecznie wraca do skórki domyślnej.
+Aplikacja obsługuje zewnętrzne pliki **`skin_user.json`** oraz **`skin_user01.json` – `skin_user16.json`** (odpowiednik `skin_user.xml` z Enigma2), które pozwalają nadpisać kolory, przezroczystość, zaokrąglenia, skalę czcionek, marginesy ekranu (**overscan**), zachowanie górnego paska HUD oraz widoczność poszczególnych odznak telemetrii. Błędne wartości lub uszkodzony plik nie blokują aplikacji — w razie błędu Enigma2 TV bezpiecznie wraca do skórki domyślnej.
 
-**1. Gdzie wrzucić plik skin_user.json (Android TV)**
+**1. Gdzie wrzucić pliki `skin_user*.json` (Android TV)**
 
 Najlepiej i najpewniej (działa na Android TV 7–14 bez dodatkowych uprawnień):
-/sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json
-(pełna ścieżka: /storage/emulated/0/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json)
+`/sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json` *(lub `skin_user01.json` … `skin_user16.json`)*
+*(pełna ścieżka: `/storage/emulated/0/Android/data/pl.dom.enigma.enigma2tv/files/`)*
 
 Alternatywne lokalizacje sprawdzane automatycznie (w kolejności):
-- /sdcard/Download/Enigma2TV/skin_user.json
-- /sdcard/skin_user.json
+- `/sdcard/Download/Enigma2TV/`
+- `/sdcard/`
 
-**2. Najprostszy sposób – wygenerowanie szablonu prosto z aplikacji**
+**2. Najprostszy sposób — wygenerowanie szablonu prosto z aplikacji**
 
-1) Wejdź w Ustawienia (Konfiguracja dekodera Enigma2) -> sekcja WYGLĄD, SKÓRKI I HUD (v2.5).
-2) Wybierz skórkę bazową (np. Classic E2 FHD lub Modern OTT).
-3) Najedź na pole "Plik skin_user.json (eksport / przeładuj)" i naciśnij OK – aplikacja zapisze gotowy, pełny plik skin_user.json w katalogu aplikacji i wyświetli na dole dokładną ścieżkę.
-4) Zgraj plik na komputer, edytuj wybrane wartości i wrzuć go z powrotem.
+1. Wejdź w **Ustawienia (Konfiguracja dekodera Enigma2)** → sekcja **WYGLĄD, SKÓRKI I HUD (v2.7)**.
+2. Wybierz skórkę bazową (np. `Classic E2 FHD` lub `Modern OTT`) oraz numer pliku w polu **Wybór pliku skórki (`skin_user01–16.json`)**.
+3. Najedź na pole **Szablon `skin_userXX.json` (eksport / przeładuj)** i naciśnij **OK** — aplikacja zapisze gotowy plik szablonu pod wybraną nazwą i wyświetli na dole dokładną ścieżkę.
+4. Zgraj plik na komputer, edytuj wybrane wartości i wgraj go z powrotem.
 
 **3. Wgranie pliku na TV / Boxa przez ADB (z komputera)**
 
-Pobranie wyeksportowanego szablonu z TV:
+```bash
+# Pobranie wyeksportowanego szablonu z TV (np. skin_user01.json):
 adb connect <IP_TELEWIZORA>:5555
-adb -s <IP_TELEWIZORA>:5555 pull /sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json .
+adb -s <IP_TELEWIZORA>:5555 pull /sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user01.json .
 
-Wgranie zmodyfikowanego pliku z powrotem na TV:
-adb -s <IP_TELEWIZORA>:5555 push skin_user.json /sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json
+# Wgranie zmodyfikowanego pliku z powrotem na TV:
+adb -s <IP_TELEWIZORA>:5555 push skin_user01.json /sdcard/Android/data/pl.dom.enigma.enigma2tv/files/skin_user01.json
+```
 
-Plik można też skopiować bez ADB przez menedżer plików na Android TV (np. X-plore, File Manager+) lub aplikację Send Files to TV.
+Plik można też skopiować bez ADB przez menedżer plików na Android TV (np. *X-plore*, *File Manager+*) lub aplikację *Send Files to TV*.
 
 **4. Aktywacja i podgląd statusu**
 
-1) W Ustawieniach upewnij się, że zaznaczona jest opcja "Własny motyw skin_user.json" (WŁ).
-2) Na polu "Plik skin_user.json (eksport / przeładuj)" naciśnij LEWO – aplikacja natychmiast przeładuje plik i pokaże status (albo ewentualny komunikat o błędzie składni JSON).
-3) Zatwierdź przyciskiem ZAPISZ.
-(Uwaga: użycie opcji szybkiej zmiany skórki w menu bukietów wyłącza na czas zmiany nadpisanie z skin_user.json – aby wrócić do własnego pliku, wystarczy ponownie włączyć checkbox w Ustawieniach.)
+1. W Ustawieniach upewnij się, że zaznaczona jest opcja **Własny motyw `skin_userXX.json`** (`WŁ`).
+2. Wybierz numer pliku w polu **Wybór pliku skórki (`skin_user01–16.json`)** (dla istniejących plików pojawi się znacznik `[ZNALEZIONO — nazwa]`) i naciśnij **OK** (lub **◄** na polu szablonu), aby natychmiast załadować plik i zobaczyć status walidacji.
+3. Zatwierdź przyciskiem **ZAPISZ**.
+*(Uwaga: użycie opcji szybkiej zmiany skórki w menu bukietów wyłącza na czas zmiany nadpisanie z pliku użytkownika — aby wrócić do własnej skórki, wystarczy ponownie włączyć checkbox w Ustawieniach.)*
 
-**5. Minimalny przykład skin_user.json (nie trzeba wpisywać wszystkich pól – wystarczą tylko te, które chcesz zmienić)**
+**5. Minimalny przykład `skin_user01.json` (wystarczą tylko te pola, które chcesz zmienić)**
 
-```
+```json
 {
   "base_skin": "modern_ott",
   "name": "Mój motyw",
@@ -136,7 +153,7 @@ Plik można też skopiować bez ADB przez menedżer plików na Android TV (np. X
   "font_scale": 1.05,
   "overscan_x": 16,
   "overscan_y": 10,
-  "top_hud": "always",
+  "top_hud": "off",
   "colors": {
     "accent": "#00D4FF",
     "accent_secondary": "#52E5A0",
@@ -144,17 +161,30 @@ Plik można też skopiować bez ADB przez menedżer plików na Android TV (np. X
   },
   "badges": {
     "drop": true,
-    "hz": true
+    "hz": true,
+    "signal": true,
+    "graph": true
   }
 }
 ```
 
-Dostępne wartości base_skin: "classic_e2", "modern_ott", "compact_telemetry", "picon_wall".
-Dostępne wartości top_hud: "auto", "always", "off".
-Kolory można podawać w formacie #RRGGBB lub #RRGGBBAA (z kanałem przezroczystości).
+Dostępne wartości `base_skin`: `"classic_e2"`, `"modern_ott"`, `"compact_telemetry"`, `"picon_wall"`.
+Dostępne wartości `top_hud`: `"auto"`, `"off"`, `"on"`, `"mini"`, `"full"`.
+Kolory można podawać w formacie `#RRGGBB` lub `#RRGGBBAA` (z kanałem przezroczystości).
 
 <details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v2.2)</strong></summary>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v2.5)</strong></summary>
+
+### v2.5
+* **Dwuwarstwowy system skórek (60 FPS) i 4 wbudowane style wizualne:**
+  * **`Classic E2 FHD` (domyślna):** tradycyjny układ dekodera Enigma2 z pełnym dolnym Infobarem.
+  * **`Modern OTT`:** odwrócony układ z listą kanałów po lewej stronie, większym oknem podglądu PIP po prawej, półprzezroczystymi kartami z zaokrągleniami i lekkim gradientem bez narzutu shaderów.
+  * **`Compact / Telemetry`:** maksymalna gęstość listy kanałów (15/20 wierszy), smukły 2-liniowy Infobar oraz domyślnie aktywny górny pasek telemetrii HUD.
+  * **`Picon Wall`:** siatka kafelkowa pikon (`4×3` na Android TV / `4×4` na PC) z pełną nawigacją 2D pilotem i paskami postępu EPG pod kafelkami.
+  * Optymalizacja płynności: wspólny cache pikon, stałe pule widgetów oraz usypianie timerów warstwy UI Kivy podczas oglądania wideo na pełnym ekranie.
+* **Własny plik motywu `skin_user.json`:** nadpisywanie kolorów, zaokrągleń, przezroczystości, skali czcionek, overscanu i odznak z walidacją oraz eksportem szablonu z Ustawień.
+* **Rozbudowany Auto Frame Rate (AFR 50/60 Hz):** tryby `Wyłączony`, `Auto (50/60/24 Hz)` oraz `Wymuś 50 Hz (SAT/Sport)`, wsparcie 3-argumentowego `Surface.setFrameRate()` na Android 12+ (API 31+) oraz wskaźnik `@50Hz` / `@60Hz`.
+* **Przeglądarka nagrań (HDD / NAS) i Menedżer Timerów:** obsługa `/api/movielist`, `/api/getlocations`, wolnego miejsca na HDD, zapamiętywania pozycji wznowienia, pauzy i przewijania (`±30 s` / `±5 min`), usuwania nagrań, zarządzania timerami (`/api/timerlist`), przełączania dekodera podstawowego/zapasowego (`Żółty`) oraz rozbudowanego okna dodawania timera w EPG (`REC / ZAP`, marginesy, katalog docelowy).
 
 ### v2.2
 * **Dokładniejszy i okresowo weryfikowany pomiar FPS na Infobarze (ExoPlayer):**
@@ -237,10 +267,13 @@ Kolory można podawać w formacie #RRGGBB lub #RRGGBBAA (z kanałem przezroczyst
 
 ## Najważniejsze funkcje
 
-- **Dwuwarstwowy system skórek (4 style + własny `skin_user.json`)** — natychmiastowe przełączanie między **`Classic E2 FHD`**, **`Modern OTT`**, **`Compact / Telemetry`** oraz **`Picon Wall`** bez utraty płynności (60 FPS), z opcjonalnym własnym plikiem `skin_user.json` (kolory, zaokrąglenia, przezroczystość, skala czcionek, overscan, odznaki).
+- **Dwuwarstwowy system skórek (4 style + własne `skin_user01–16.json`)** — natychmiastowe przełączanie między **`Classic E2 FHD`**, **`Modern OTT`**, **`Compact / Telemetry`** oraz **`Picon Wall`** bez utraty płynności (60 FPS), z obsługą do 16 własnych plików motywów użytkownika (`skin_user.json` oraz `skin_user01–16.json`).
+- **Pełny i Mini HUD z sygnałem SAT i wykresem bitrate 120 s** — wybór stylu nakładki (*Pełny HUD* o szerokości dolnego Infobaru z odznakami `HDR`/`ATMOS`, buforem w `ms`, `Drop`, sygnałem `SNR`/`AGC`/`BER` z `/api/signal` i wykresem 120 s, albo kompaktowy *Mini HUD*) oraz szybkie włączanie i wyłączanie pilotem (`długie OK` / `INFO` / `h`).
+- **Kontrola tunera, szybki zapping i Recall** — opcjonalne zapowanie tunera przed streamem (`/api/zap` dla odbiorników 1-głowicowych), autostart ostatniego kanału na pełnym ekranie, dyskretny mini-infobar przy przełączaniu `CH±`, zapping numeryczny (`1`–`9`), powrót na poprzedni kanał (`0` / `LAST_CH`) oraz konfigurowalna akcja długiego przytrzymania `OK`.
+- **Eksport i import ustawień (JSON / Kod QR / Serwer LAN)** — kopia zapasowa do pliku `enigma_backup.json`, tymczasowy serwer WWW z kodem QR do przesyłania ustawień z telefonu/PC oraz bezpośrednie klonowanie konfiguracji między telewizorami/boxami w sieci LAN.
 - **Przeglądarka nagrań (HDD / NAS) i Menedżer Timerów** — przeglądanie katalogów i wolnego miejsca na dysku dekodera, odtwarzanie nagrań z zapamiętywaniem pozycji wznowienia, pauza i przewijanie (`±30 s` / `±5 min`), zarządzanie timerami, planowanie nagrań REC/ZAP z marginesami z poziomu EPG oraz szybkie przełączanie widoku między dekoderem podstawowym i zapasowym.
 - **Dwa silniki wideo do wyboru (`LibVLC 3.6` oraz `ExoPlayer Media3 HW / Tunneled`)** — przełączane bezpośrednio z pilota w Ustawieniach, z dekoderem audio FFmpeg (AC3, E-AC3, DTS, MP2) oraz pełną obsługą sprzętowego dekodowania wideo.
-- **Obsługa HDR i Dolby Atmos** — jeśli strumień niesie sygnał **HDR** lub ścieżkę **Dolby Atmos**, telewizor / Android TV Box natywnie rozpoznaje i obsługuje te formaty, wyświetlając odpowiednią informację (badge HDR / Dolby Atmos) na ekranie.
+- **Obsługa HDR i Dolby Atmos** — jeśli strumień niesie sygnał **HDR** lub ścieżkę **Dolby Atmos**, telewizor / Android TV Box natywnie rozpoznaje i obsługuje te formaty, wyświetlając odpowiednią informację (badge HDR / Dolby Atmos) na ekranie oraz na nakładce HUD.
 - **Płynne odtwarzanie na `SurfaceView` i Auto Frame Rate (AFR 50/60 Hz)** — bezpośredni tor wideo do sprzętowego kompozytora `SurfaceFlinger` (VSync), tryby `Wyłączony` / `Auto (50/60/24 Hz)` / `Wymuś 50 Hz (SAT/Sport)` z obsługą `Display.Mode` (np. Mi Box 4K) oraz `Surface.setFrameRate()` na Android TV 11+ (np. Philips TV).
 - **Konwersja 25i → 50p (deinterlace) z ochroną 4K UHD** — cztery tryby do wyboru w Ustawieniach dla LibVLC (*Wyłączony*, *50p Yadif 2x*, *50p Linear*, *50p Bob*) zwiększające płynność kanałów z przeplotem (`1080i`), z automatycznym zachowaniem pełnego trybu `HW` dla kanałów 4K UHD.
 - **Trzy tryby sterowania pilotem** — *Android (domyślny)*, *Enigma2 (jak w dekoderze)* oraz *Własne (konfiguracja klawiszy)* z uczeniem przycisków pilota i zapisem ustawień.
@@ -252,10 +285,10 @@ Kolory można podawać w formacie #RRGGBB lub #RRGGBBAA (z kanałem przezroczyst
 - **Dwa tryby podglądu PIP (PIG) na liście kanałów:**
   - *Enigma2 (ostatni oglądany)* — po uruchomieniu odtwarza ostatni oglądany kanał, a przeglądanie listy i bukietów nie przerywa podglądu.
   - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po ok. 1 s postoju na wybranym kanale.
-- **Infobar w stylu Enigma2 (`OK`) oraz górny pasek HUD (`INFO` / `h`)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, weryfikowany na bieżąco FPS, realne odświeżanie `@Hz`, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bieżący bitrate (`Mbps` / `0.0 Mbps`), zgubione klatki (`Drop`) oraz tryb dekodowania (`HW` / `DEINT 50p` / `EXO HW` / `EXO TUNNELED`).
+- **Infobar w stylu Enigma2 (`OK`)** — pikona kanału, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, weryfikowany na bieżąco FPS, realne odświeżanie `@Hz`, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bieżący bitrate (`Mbps` / `0.0 Mbps`), zgubione klatki (`Drop`) oraz tryb dekodowania (`HW` / `DEINT 50p` / `EXO HW` / `EXO TUNNELED`).
 - **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub i Teletext oraz możliwością ich wyłączenia.
 - **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, okresowe odświeżanie `now/next`, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne planowanie timerów nagrywania.
-- **Bezpieczne aktualizacje OTA z GitHuba** — sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 oraz instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
+- **Zarządzanie cache pikon i bezpieczne aktualizacje OTA z GitHuba** — czyszczenie pamięci podręcznej pikon z poziomu Ustawień i menu oraz sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 i instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
 
 ---
 
@@ -268,15 +301,18 @@ Kolory można podawać w formacie #RRGGBB lub #RRGGBBAA (z kanałem przezroczyst
 | **Lista kanałów** | `▲` / `▼` | Zmiana kanału (w `Picon Wall`: wiersz w górę/dół) |
 | | `►` / `CH-` / `CH+` | Przewijanie stroną (w `Picon Wall`: `◄`/`►` między kafelkami) |
 | | `OK` | Odtwarzanie na pełnym ekranie |
-| | `◄` (pojedyncze) / **Czerwony** | Menu bukietów, Nagrania, Timery, zmiana skórki i PIP |
+| | `◄` (pojedyncze) / **Czerwony** | Menu bukietów, Nagrania, Timery, zmiana skórki, cache pikon i PIP |
 | | **`2× ◄` (szybko)** | Fokus na dolny pasek **`EPG` / `MENU` / `EXIT`** |
 | | **Zielony** | Odśwież listę bukietów z dekodera |
 | | **Żółty** | Podgląd PIP wybranego kanału |
-| | **Niebieski** / `MENU` | Ustawienia IP, skórek, AFR, pikon i PIP |
+| | **Niebieski** / `MENU` | Ustawienia IP, skórek, HUD, AFR, kopii zapasowej i PIP |
 | | `2× Wstecz` | Zamknięcie aplikacji |
-| **Pełny ekran (Live TV)** | `OK` | Pokaż / ukryj Infobar |
-| | `INFO` / `h` | Pokaż / ukryj górny pasek telemetrii HUD |
-| | `▲` / `▼` | Przełączanie kanałów |
+| **Pełny ekran (Live TV)** | `OK` (krótkie) | Pokaż / ukryj Infobar |
+| | **`OK` (przytrzymanie)** | Akcja z Ustawień (domyślnie: Włącz / Wyłącz wybrany HUD) |
+| | `INFO` / `h` | Włącz / Wyłącz wybrany HUD (Pełny lub Mini) |
+| | `▲` / `▼` | Szybki zapping kanałów (z mini-infobarem) |
+| | `1`–`9` | Bezpośredni wybór numeru kanału |
+| | `0` / `LAST_CH` / `DEL` | Powrót na poprzedni kanał (Recall) |
 | | `◄` / `MENU` / `AUDIO` / `SUB` | Wybór ścieżki Audio i Napisów |
 | | `►` / `EPG` | Otwórz przewodnik EPG |
 | | `Wstecz` | Powrót do listy kanałów |
@@ -284,7 +320,7 @@ Kolory można podawać w formacie #RRGGBB lub #RRGGBBAA (z kanałem przezroczyst
 | | `PLAY / PAUSE` | Pauza / wznowienie odtwarzania |
 | | `◄` / `►` | Przewijanie `-30 s` / `+30 s` |
 | | `▲` / `▼` | Przewijanie `+5 min` / `-5 min` |
-| | `AUDIO` / `SUB` / `INFO` | Audio, Napisy, pasek HUD |
+| | `AUDIO` / `SUB` / `INFO` | Audio, Napisy, Włącz / Wyłącz HUD |
 | | `Wstecz` / `STOP` | Zapis pozycji wznowienia i powrót do listy nagrań |
 
 ### Tryb `Enigma2` (jak w dekoderze)
@@ -301,10 +337,12 @@ Kolory można podawać w formacie #RRGGBB lub #RRGGBBAA (z kanałem przezroczyst
 | | **Niebieski** (`Odśwież listę`) | Odświeżanie listy kanałów i EPG |
 | | `EPG` / `INFO` | Pełny przewodnik EPG |
 | | `2× Wstecz` | Zamknięcie aplikacji |
-| **Pełny ekran (Live TV)** | `OK` | Pokaż / ukryj Infobar |
-| | `INFO` / `h` | Pokaż / ukryj górny pasek telemetrii HUD |
+| **Pełny ekran (Live TV)** | `OK` (krótkie) | Pokaż / ukryj Infobar |
+| | **`OK` (przytrzymanie)** | Akcja z Ustawień (domyślnie: Włącz / Wyłącz wybrany HUD) |
+| | `INFO` / `h` | Włącz / Wyłącz wybrany HUD (Pełny lub Mini) |
 | | `▲` / `▼` / **Czerwony** / `Wstecz` | Powrót do listy kanałów |
-| | `◄` / `►` / `CH-` / `CH+` | Przełączanie kanałów |
+| | `◄` / `►` / `CH-` / `CH+` | Szybki zapping kanałów (z mini-infobarem) |
+| | `1`–`9` / `0` (`LAST_CH`) | Wybór numeru kanału / Powrót na poprzedni kanał (Recall) |
 | | `AUDIO` / **Żółty** | Wybór ścieżki Audio i Napisów |
 | | `SUB` | Wybór Napisów |
 | | `EPG` | Otwórz przewodnik EPG |
@@ -376,14 +414,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.5-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.7-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-2.5-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-2.7-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -396,7 +434,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.5-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.7-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
@@ -408,7 +446,7 @@ adb disconnect <IP_TELEWIZORA>:5555
 
 Po zainstalowaniu wersji **v1.4 lub nowszej** nie trzeba już używać komputera ani `adb` — kolejne wydania można instalować bezpośrednio z ekranu telewizora:
 
-1. Otwórz menu w aplikacji **Enigma2 TV** i wybierz **Aktualizacja aplikacji z GitHub**.
+1. Otwórz menu (lub Ustawienia) w aplikacji **Enigma2 TV** i wybierz **Aktualizacja aplikacji z GitHub**.
 2. Jeśli na GitHubie jest nowsze wydanie, potwierdź pobranie i poczekaj, aż pasek postępu dojdzie do `100%`.
 3. **Jednorazowe uprawnienie (przy pierwszej aktualizacji):** Android TV poprosi o zgodę na instalowanie aplikacji z nieznanych źródeł. Wybierz **Ustawienia** (lub ręcznie: *Ustawienia → Aplikacje → Specjalny dostęp do aplikacji → Instalowanie nieznanych aplikacji*), włącz przełącznik dla **Enigma2 TV** i wróć do instalatora.
 4. W systemowym oknie instalatora Android TV zatwierdź **Zainstaluj** (lub **Aktualizuj**).
@@ -424,7 +462,7 @@ Po zainstalowaniu wersji **v1.4 lub nowszej** nie trzeba już używać komputera
 Projekt buduje się automatycznie w **GitHub Actions** (`.github/workflows/build-apk.yml`) po wypchnięciu tagu `v*` lub ręcznym uruchomieniu workflow, a także lokalnie przez Buildozer:
 
 ```bash
-python3 -m py_compile main.py theme_manager.py recordings_screen.py p4a_hook.py
+python3 -m py_compile main.py theme_manager.py config_sync.py recordings_screen.py p4a_hook.py
 buildozer -v android debug
 ```
 

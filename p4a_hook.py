@@ -4,10 +4,27 @@ from pathlib import Path
 
 
 TV_KEY_FIELDS = """
-    // TV_KEY_FIELDS_V17_BEGIN
+    // TV_KEY_FIELDS_V27_BEGIN
+    public static final int TV_KEY_LONG_OK = 10023;
     private static final java.util.concurrent.ConcurrentLinkedQueue<Integer> tvKeyQueue =
             new java.util.concurrent.ConcurrentLinkedQueue<Integer>();
     private static volatile boolean tvKeyCaptureMode = false;
+    private static volatile boolean tvLongOkEnabled = false;
+    private static volatile boolean tvOkDownActive = false;
+    private static volatile boolean tvOkLongFired = false;
+    private static volatile int tvOkPendingKeyCode = android.view.KeyEvent.KEYCODE_DPAD_CENTER;
+    private static final android.os.Handler tvLongOkHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private static final Runnable tvLongOkRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (tvOkDownActive && !tvOkLongFired) {
+                tvOkLongFired = true;
+                tvOkDownActive = false;
+                tvKeyQueue.offer(TV_KEY_LONG_OK);
+            }
+        }
+    };
     private static final java.util.Set<Integer> customTvKeys =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Integer, Boolean>());
 
@@ -18,6 +35,20 @@ TV_KEY_FIELDS = """
 
     public static void setTvKeyCaptureMode(boolean enabled) {
         tvKeyCaptureMode = enabled;
+        if (enabled) {
+            tvOkDownActive = false;
+            tvOkLongFired = false;
+            tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
+        }
+    }
+
+    public static void setTvLongOkEnabled(boolean enabled) {
+        tvLongOkEnabled = enabled;
+        if (!enabled) {
+            tvOkDownActive = false;
+            tvOkLongFired = false;
+            tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
+        }
     }
 
     public static void setCustomTvKeys(String csv) {
@@ -34,6 +65,12 @@ TV_KEY_FIELDS = """
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static boolean isOkKeyCode(int keyCode) {
+        return keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                || keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER;
     }
 
     private static boolean isSystemReservedKey(int keyCode) {
@@ -112,15 +149,37 @@ TV_KEY_FIELDS = """
                 return false;
         }
     }
-    // TV_KEY_FIELDS_V17_END
+    // TV_KEY_FIELDS_V27_END
 """
 
 TV_DISPATCH_BODY = """
-        // TV_DISPATCH_V17_BEGIN
+        // TV_DISPATCH_V27_BEGIN
         int _tvKc = event.getKeyCode();
         if (tvKeyCaptureMode && !isSystemReservedKey(_tvKc)) {
             if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 tvKeyQueue.offer(_tvKc);
+            }
+            return true;
+        }
+        if (tvLongOkEnabled && isOkKeyCode(_tvKc)) {
+            int _act = event.getAction();
+            if (_act == android.view.KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0) {
+                    tvOkDownActive = true;
+                    tvOkLongFired = false;
+                    tvOkPendingKeyCode = _tvKc;
+                    tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
+                    tvLongOkHandler.postDelayed(tvLongOkRunnable, 550L);
+                }
+            } else if (_act == android.view.KeyEvent.ACTION_UP) {
+                tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
+                if (tvOkDownActive && !tvOkLongFired) {
+                    tvOkDownActive = false;
+                    tvKeyQueue.offer(tvOkPendingKeyCode);
+                } else {
+                    tvOkDownActive = false;
+                    tvOkLongFired = false;
+                }
             }
             return true;
         }
@@ -137,7 +196,7 @@ TV_DISPATCH_BODY = """
             }
             return true;
         }
-        // TV_DISPATCH_V17_END
+        // TV_DISPATCH_V27_END
 """
 
 TV_VLC_CONTROLLER_JAVA = r"""package org.kivy.android;
@@ -145,7 +204,10 @@ TV_VLC_CONTROLLER_JAVA = r"""package org.kivy.android;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -197,6 +259,132 @@ public class TvVlcController {
 
     private static final String[] PL_DAYS_SHORT = {"", "ndz", "pon", "wt", "śr", "czw", "pt", "sob"};
     private static final String[] PL_MONTHS_SHORT = {"sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"};
+
+    private static class BitrateGraphView extends View {
+        private static final int CAPACITY = 120;
+        private final float[] samples = new float[CAPACITY];
+        private int count = 0;
+        private int head = 0;
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint gridPaint = new Paint();
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path linePath = new Path();
+        private final Path fillPath = new Path();
+        private final float density;
+
+        BitrateGraphView(Activity a) {
+            super(a);
+            density = Math.max(1f, a.getResources().getDisplayMetrics().density);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeWidth(Math.max(2f, dp(a, 1.5f)));
+            fillPaint.setStyle(Paint.Style.FILL);
+            gridPaint.setStyle(Paint.Style.STROKE);
+            gridPaint.setStrokeWidth(1f);
+            gridPaint.setColor(Color.argb(65, 180, 200, 220));
+            textPaint.setColor(Color.argb(225, 214, 226, 242));
+            textPaint.setTextSize(TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP, 10.0f, a.getResources().getDisplayMetrics()));
+            setAccentColor(colAccent);
+        }
+
+        void setAccentColor(int color) {
+            linePaint.setColor(color);
+            fillPaint.setColor(Color.argb(68, Color.red(color), Color.green(color), Color.blue(color)));
+            invalidate();
+        }
+
+        void pushSample(float mbps) {
+            float v = (mbps < 0f || Float.isNaN(mbps) || Float.isInfinite(mbps)) ? 0f : mbps;
+            samples[head] = v;
+            head = (head + 1) % CAPACITY;
+            if (count < CAPACITY) count++;
+            if (getVisibility() == View.VISIBLE) {
+                invalidate();
+            }
+        }
+
+        void clearSamples() {
+            count = 0;
+            head = 0;
+            if (getVisibility() == View.VISIBLE) {
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 4 || h <= 4) return;
+
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float padL = 4f * density;
+            float padR = 4f * density;
+            float padB = 4f * density;
+            float textBaseline = -fm.top + (1.5f * density);
+            float padT = textBaseline + fm.bottom + (4f * density);
+            float gw = Math.max(1f, w - padL - padR);
+            float gh = Math.max(8f * density, h - padT - padB);
+
+            canvas.drawLine(padL, padT, w - padR, padT, gridPaint);
+            canvas.drawLine(padL, padT + gh * 0.5f, w - padR, padT + gh * 0.5f, gridPaint);
+            canvas.drawLine(padL, h - padB, w - padR, h - padB, gridPaint);
+
+            if (count <= 0) {
+                canvas.drawText("Stabilność bitrate (120s): zbieranie danych...", padL + 2f * density, textBaseline, textPaint);
+                return;
+            }
+
+            float maxVal = 0.5f;
+            float sum = 0f;
+            int start = (head - count + CAPACITY) % CAPACITY;
+            for (int i = 0; i < count; i++) {
+                float v = samples[(start + i) % CAPACITY];
+                if (v > maxVal) maxVal = v;
+                sum += v;
+            }
+            float avgVal = sum / (float) count;
+            float scaleMax = Math.max(1.5f, maxVal * 1.15f);
+
+            linePath.reset();
+            fillPath.reset();
+            float stepX = (CAPACITY > 1) ? (gw / (float) (CAPACITY - 1)) : gw;
+            float offsetX = padL + (CAPACITY - count) * stepX;
+            float baseY = h - padB;
+
+            for (int i = 0; i < count; i++) {
+                float v = samples[(start + i) % CAPACITY];
+                float x = offsetX + i * stepX;
+                float y = baseY - (Math.min(v, scaleMax) / scaleMax) * gh;
+                if (i == 0) {
+                    linePath.moveTo(x, y);
+                    fillPath.moveTo(x, baseY);
+                    fillPath.lineTo(x, y);
+                } else {
+                    linePath.lineTo(x, y);
+                    fillPath.lineTo(x, y);
+                }
+            }
+            float lastX = offsetX + (count - 1) * stepX;
+            if (count == 1) {
+                float firstY = baseY - (Math.min(samples[start], scaleMax) / scaleMax) * gh;
+                float stubX = Math.max(padL, lastX - Math.max(3f, 2.5f * density));
+                linePath.lineTo(stubX, firstY);
+                fillPath.lineTo(stubX, firstY);
+                fillPath.lineTo(stubX, baseY);
+            }
+            fillPath.lineTo(lastX, baseY);
+            fillPath.close();
+
+            canvas.drawPath(fillPath, fillPaint);
+            canvas.drawPath(linePath, linePaint);
+
+            String label = String.format(Locale.US, "Bitrate 120s  •  śr %.1f  /  max %.1f Mbps", avgVal, maxVal);
+            canvas.drawText(label, padL + 2f * density, textBaseline, textPaint);
+        }
+    }
 
     private static class TrackItem {
         final int id;
@@ -289,6 +477,42 @@ public class TvVlcController {
     private static volatile boolean badgeAudio = true;
     private static volatile boolean badgeDrop = true;
     private static volatile boolean badgeEngine = true;
+    // Nakładka telemetrii v2.7 (0=Wył, 1=Mini, 2=Pełna diagnostyka + SNR + Wykres 60s) + Mini-Infobar Zappingu
+    private static TextView topHudHealthText;
+    private static TextView topHudSignalText;
+    private static BitrateGraphView topHudGraph;
+    private static volatile int skinHudLevel = 0;
+    private static volatile int skinHudPreferredLevel = 2; // 1=Mini HUD, 2=Pełny HUD
+    private static volatile int hudUserLevel = -1; // -1 = wg ustawienia startowego, 0=Wył, 1=Mini, 2=Pełna
+    private static volatile boolean badgeHdr = true;
+    private static volatile boolean badgeAtmos = true;
+    private static volatile boolean badgeSignal = true;
+    private static volatile boolean badgeBuffer = true;
+    private static volatile boolean badgeGraph = true;
+
+    private static volatile int sigSnrPct = -1;
+    private static volatile String sigSnrDb = "";
+    private static volatile int sigAgcPct = -1;
+    private static volatile int sigBer = -1;
+    private static volatile String sigTunerInfo = "";
+    private static volatile boolean sigHasData = false;
+
+    private static volatile String lastHdrTag = "";
+    private static volatile String lastAtmosTag = "";
+    private static volatile float lastBitrateMbps = 0f;
+
+    private static LinearLayout quickZapBar;
+    private static FrameLayout qzPiconWrap;
+    private static ImageView qzPicon;
+    private static TextView qzChannel;
+    private static TextView qzRem;
+    private static TextView qzNowTitle;
+    private static View qzProgFill;
+    private static View qzProgEmpty;
+    private static String qzLoadedPiconPath = "";
+    private static volatile int lastBufferingPct = 100;
+    private static volatile int lastCacheMs = 1200;
+    private static volatile int lastVlcLostPics = 0;
 
     private static volatile boolean vodMode = false;
     private static volatile boolean pausedState = false;
@@ -356,11 +580,25 @@ public class TvVlcController {
             }
         }
     };
+    private static final Runnable hideQuickZapRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (quickZapBar != null) {
+                quickZapBar.setVisibility(View.GONE);
+            }
+        }
+    };
     private static final Runnable hudTickRunnable = new Runnable() {
         @Override
         public void run() {
-            if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && active && inFullscreen) {
-                refreshTopHudUi();
+            if (active && inFullscreen) {
+                float mbps = sampleBitrateForGraph();
+                if (topHudGraph != null) {
+                    topHudGraph.pushSample(mbps);
+                }
+                if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE) {
+                    refreshTopHudUi();
+                }
                 uiHandler.postDelayed(this, 1000L);
             }
         }
@@ -423,6 +661,7 @@ public class TvVlcController {
                         break;
                     case MediaPlayer.Event.Buffering:
                         int pct = (int) event.getBuffering();
+                        lastBufferingPct = Math.max(0, Math.min(100, pct));
                         if (pct >= 100) {
                             playbackState = 2;
                             lastStatus = "VLC: LIVE";
@@ -552,21 +791,97 @@ public class TvVlcController {
         return String.format(Locale.ROOT, "%02d:%02d", m, r);
     }
 
+    private static int getEffectiveHudLevel() {
+        if (hudUserLevel >= 0 && hudUserLevel <= 2) {
+            return hudUserLevel;
+        }
+        return skinHudLevel;
+    }
+
     private static boolean shouldShowTopHud() {
-        return topHudUserOverride ? topHudUserState : skinTopHudWanted;
+        return getEffectiveHudLevel() > 0;
+    }
+
+    public static int getHudLevel() {
+        return getEffectiveHudLevel();
+    }
+
+    public static void setHudLevel(final int level) {
+        final int clamped = Math.max(0, Math.min(2, level));
+        hudUserLevel = clamped;
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    syncTopHudVisibilityUi();
+                }
+            });
+        }
+    }
+
+    public static int toggleHudMode(final int targetLevel) {
+        final int target = (targetLevel == 1 || targetLevel == 2) ? targetLevel : skinHudPreferredLevel;
+        final int cur = getEffectiveHudLevel();
+        final int next = (cur == target) ? 0 : target;
+        hudUserLevel = next;
+        final String label = (next == 0) ? "HUD: WYŁĄCZONY"
+                : (next == 1 ? "Mini HUD: WŁĄCZONY" : "Pełny HUD: WŁĄCZONY");
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    syncTopHudVisibilityUi();
+                    showTopPillUi(label, 1800);
+                }
+            });
+        }
+        return next;
+    }
+
+    public static int cycleHudMode() {
+        return toggleHudMode(0);
+    }
+
+    public static void updateSignalInfo(final int snrPct, final String snrDb,
+                                        final int agcPct, final int ber, final String tunerInfo) {
+        sigSnrPct = snrPct;
+        sigSnrDb = (snrDb != null) ? snrDb.trim() : "";
+        sigAgcPct = agcPct;
+        sigBer = ber;
+        sigTunerInfo = (tunerInfo != null) ? tunerInfo.trim() : "";
+        sigHasData = (snrPct >= 0 || !sigSnrDb.isEmpty() || agcPct >= 0);
+        final Activity activity = getActivity();
+        if (activity != null && topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && getEffectiveHudLevel() == 2) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    refreshTopHudUi();
+                }
+            });
+        }
+    }
+
+    public static void clearSignalInfo() {
+        sigSnrPct = -1;
+        sigSnrDb = "";
+        sigAgcPct = -1;
+        sigBer = -1;
+        sigTunerInfo = "";
+        sigHasData = false;
     }
 
     private static void buildTopHudUi(Activity a, FrameLayout content) {
         topHudBar = new LinearLayout(a);
-        topHudBar.setOrientation(LinearLayout.HORIZONTAL);
-        topHudBar.setGravity(Gravity.CENTER_VERTICAL);
+        topHudBar.setOrientation(LinearLayout.VERTICAL);
         topHudBar.setBackground(makeRoundedBg(
                 colHudBg,
                 colInfobarBorder,
                 Math.max(1, dp(a, 1.0f)),
                 dp(a, Math.min(12f, skinRadiusDp))
         ));
-        topHudBar.setPadding(dp(a, 14), dp(a, 5), dp(a, 14), dp(a, 5));
+        topHudBar.setPadding(dp(a, 16), dp(a, 6), dp(a, 16), dp(a, 6));
         topHudBar.setVisibility(View.GONE);
 
         topHudText = makeTv(a, 12.0f, colTextPrimary, true);
@@ -574,36 +889,386 @@ public class TvVlcController {
         topHudBar.addView(topHudText, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        topHudHealthText = makeTv(a, 11.2f, colTextSecondary, true);
+        topHudHealthText.setVisibility(View.GONE);
+        LinearLayout.LayoutParams hlLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlLp.topMargin = dp(a, 2);
+        topHudBar.addView(topHudHealthText, hlLp);
+
+        topHudSignalText = makeTv(a, 11.2f, colLiveDot, true);
+        topHudSignalText.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sgLp.topMargin = dp(a, 2);
+        topHudBar.addView(topHudSignalText, sgLp);
+
+        topHudGraph = new BitrateGraphView(a);
+        topHudGraph.setVisibility(View.GONE);
+        LinearLayout.LayoutParams grLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 66));
+        grLp.topMargin = dp(a, 4);
+        topHudBar.addView(topHudGraph, grLp);
+
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        boolean isModern = "modern".equals(skinInfobarStyle);
+        int hudSideMargin = dp(a, (isModern ? 36f : 28f) + skinOverscanXDp);
+        lp.leftMargin = hudSideMargin;
+        lp.rightMargin = hudSideMargin;
         lp.topMargin = dp(a, 12f + skinOverscanYDp);
         content.addView(topHudBar, lp);
+
+        buildQuickZapUi(a, content);
+    }
+
+    private static void buildQuickZapUi(Activity a, FrameLayout content) {
+        quickZapBar = new LinearLayout(a);
+        quickZapBar.setOrientation(LinearLayout.HORIZONTAL);
+        quickZapBar.setGravity(Gravity.CENTER_VERTICAL);
+        quickZapBar.setBackground(makeRoundedBg(
+                colInfobarBg,
+                colInfobarBorder,
+                Math.max(1, dp(a, 1.2f)),
+                dp(a, Math.max(8f, skinRadiusDp))
+        ));
+        quickZapBar.setPadding(dp(a, 14), dp(a, 9), dp(a, 16), dp(a, 9));
+        quickZapBar.setVisibility(View.GONE);
+
+        qzPiconWrap = new FrameLayout(a);
+        qzPiconWrap.setBackground(makeRoundedBg(
+                Color.argb(180, 14, 20, 32), Color.argb(110, 90, 115, 140), 1, dp(a, 6)));
+        qzPiconWrap.setPadding(dp(a, 4), dp(a, 3), dp(a, 4), dp(a, 3));
+        qzPicon = new ImageView(a);
+        qzPicon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qzPiconWrap.addView(qzPicon, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams qplp = new LinearLayout.LayoutParams(dp(a, 74), dp(a, 44));
+        qplp.rightMargin = dp(a, 12);
+        quickZapBar.addView(qzPiconWrap, qplp);
+
+        LinearLayout qCol = new LinearLayout(a);
+        qCol.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout qTop = new LinearLayout(a);
+        qTop.setOrientation(LinearLayout.HORIZONTAL);
+        qTop.setGravity(Gravity.CENTER_VERTICAL);
+        qzChannel = makeTv(a, 16.5f, colAccent, true);
+        qTop.addView(qzChannel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        qzRem = makeTv(a, 12.0f, colTextSecondary, true);
+        qzRem.setGravity(Gravity.END);
+        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qrLp.leftMargin = dp(a, 10);
+        qTop.addView(qzRem, qrLp);
+        qCol.addView(qTop, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        qzNowTitle = makeTv(a, 13.5f, colTextPrimary, false);
+        LinearLayout.LayoutParams qnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qnLp.topMargin = dp(a, 2);
+        qCol.addView(qzNowTitle, qnLp);
+
+        LinearLayout qProg = new LinearLayout(a);
+        qProg.setOrientation(LinearLayout.HORIZONTAL);
+        qProg.setWeightSum(1000f);
+        qProg.setBackground(makeRoundedBg(Color.argb(170, 28, 36, 48), 0, 0, dp(a, 2)));
+        qzProgFill = new View(a);
+        GradientDrawable qGrad = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.rgb(42, 148, 255), Color.rgb(48, 224, 210), Color.rgb(104, 232, 118)}
+        );
+        qGrad.setCornerRadius(dp(a, 2));
+        qzProgFill.setBackground(qGrad);
+        qzProgEmpty = new View(a);
+        qzProgEmpty.setBackgroundColor(Color.TRANSPARENT);
+        qProg.addView(qzProgFill, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+        qProg.addView(qzProgEmpty, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+        LinearLayout.LayoutParams qprLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 4));
+        qprLp.topMargin = dp(a, 5);
+        qCol.addView(qProg, qprLp);
+
+        quickZapBar.addView(qCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout.LayoutParams qzLp = new FrameLayout.LayoutParams(
+                dp(a, 540), ViewGroup.LayoutParams.WRAP_CONTENT);
+        qzLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        qzLp.bottomMargin = dp(a, 22f + skinOverscanYDp);
+        content.addView(quickZapBar, qzLp);
+    }
+
+    public static void showQuickZapBar(final String chTitle, final String nowTitle,
+                                       final long nowBeginSec, final long nowDurSec,
+                                       final String piconPath, final int durationMs) {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (quickZapBar == null) return;
+                    if (infobar != null) {
+                        infobar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideInfobarRunnable);
+                        uiHandler.removeCallbacks(infobarTickRunnable);
+                    }
+                    qzChannel.setText(chTitle == null ? "" : chTitle);
+                    qzNowTitle.setText((nowTitle == null || nowTitle.isEmpty()) ? "Brak danych EPG" : nowTitle);
+
+                    long nowSec = System.currentTimeMillis() / 1000L;
+                    if (nowBeginSec > 0L && nowDurSec > 0L) {
+                        long elapsed = Math.max(0L, nowSec - nowBeginSec);
+                        long remSec = Math.max(0L, (nowBeginSec + nowDurSec) - nowSec);
+                        int remMin = (int) ((remSec + 59L) / 60L);
+                        float frac = Math.max(0f, Math.min(1f, (float) elapsed / (float) nowDurSec));
+                        float wFill = frac * 1000f;
+                        qzProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
+                        qzProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+                        qzRem.setText("+" + remMin + " min");
+                    } else {
+                        qzProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+                        qzProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+                        qzRem.setText("");
+                    }
+
+                    if (badgePicon && piconPath != null && !piconPath.isEmpty()) {
+                        if (!piconPath.equals(qzLoadedPiconPath) || qzPiconWrap.getVisibility() != View.VISIBLE) {
+                            File pf = new File(piconPath);
+                            Bitmap bmp = (pf.exists() && pf.isFile()) ? BitmapFactory.decodeFile(piconPath) : null;
+                            if (bmp != null) {
+                                qzLoadedPiconPath = piconPath;
+                                qzPicon.setImageBitmap(bmp);
+                                qzPiconWrap.setVisibility(View.VISIBLE);
+                            } else {
+                                qzPiconWrap.setVisibility(View.GONE);
+                            }
+                        }
+                    } else {
+                        qzLoadedPiconPath = "";
+                        qzPiconWrap.setVisibility(View.GONE);
+                    }
+
+                    quickZapBar.setVisibility(View.VISIBLE);
+                    quickZapBar.bringToFront();
+                    uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    uiHandler.postDelayed(hideQuickZapRunnable, durationMs > 0 ? (long) durationMs : 2800L);
+                } catch (Throwable t) {
+                    Log.w(TAG, "showQuickZapBar failed", t);
+                }
+            }
+        });
+    }
+
+    public static void hideQuickZapBar() {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                uiHandler.removeCallbacks(hideQuickZapRunnable);
+                if (quickZapBar != null) {
+                    quickZapBar.setVisibility(View.GONE);
+                }
+            }
+        });
+    }
+
+    private static void updateTopHudLayoutUi(Activity a, int lvl) {
+        if (a == null || topHudBar == null) return;
+        boolean isModern = "modern".equals(skinInfobarStyle);
+        int mx = dp(a, (isModern ? 36f : 28f) + skinOverscanXDp);
+        int mt = dp(a, 12f + skinOverscanYDp);
+        FrameLayout.LayoutParams hlp = (FrameLayout.LayoutParams) topHudBar.getLayoutParams();
+        if (hlp != null) {
+            int desiredW = (lvl == 2)
+                    ? ViewGroup.LayoutParams.MATCH_PARENT
+                    : ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (hlp.width != desiredW || hlp.leftMargin != mx || hlp.rightMargin != mx || hlp.topMargin != mt) {
+                hlp.width = desiredW;
+                hlp.leftMargin = mx;
+                hlp.rightMargin = mx;
+                hlp.topMargin = mt;
+                topHudBar.setLayoutParams(hlp);
+            }
+        }
+        if (topHudText != null) {
+            ViewGroup.LayoutParams tlp = topHudText.getLayoutParams();
+            int desiredTw = (lvl == 2)
+                    ? ViewGroup.LayoutParams.MATCH_PARENT
+                    : ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (tlp != null && tlp.width != desiredTw) {
+                tlp.width = desiredTw;
+                topHudText.setLayoutParams(tlp);
+            }
+        }
     }
 
     private static void refreshTopHudUi() {
         if (topHudText == null || topHudBar == null) return;
-        String diag = buildStreamDiagnostics();
+        int lvl = getEffectiveHudLevel();
+        if (lvl <= 0) {
+            topHudBar.setVisibility(View.GONE);
+            return;
+        }
+        updateTopHudLayoutUi(getActivity(), lvl);
+        String clockPrefix = "";
         if (badgeClock) {
             Calendar cal = Calendar.getInstance();
-            String t = String.format(Locale.ROOT, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
-            topHudText.setText(t + "   |   " + diag);
-        } else {
-            topHudText.setText(diag);
+            clockPrefix = String.format(Locale.ROOT, "%02d:%02d  |  ",
+                    cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+        }
+
+        if (lvl == 1) {
+            topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.0f * skinFontScale);
+            topHudText.setText(clockPrefix + buildMiniHudLine());
+            if (topHudHealthText != null) topHudHealthText.setVisibility(View.GONE);
+            if (topHudSignalText != null) topHudSignalText.setVisibility(View.GONE);
+            if (topHudGraph != null) topHudGraph.setVisibility(View.GONE);
+            return;
+        }
+
+        topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f * skinFontScale);
+        topHudText.setText(clockPrefix + buildStreamDiagnostics());
+        if (topHudHealthText != null) {
+            topHudHealthText.setText(buildStreamHealthLine());
+            topHudHealthText.setVisibility(View.VISIBLE);
+        }
+        if (topHudSignalText != null) {
+            if (badgeSignal && !vodMode && sigHasData) {
+                StringBuilder ssb = new StringBuilder("SAT: ");
+                if (!sigSnrDb.isEmpty() && sigSnrPct >= 0) {
+                    ssb.append("SNR ").append(sigSnrDb).append(" (").append(sigSnrPct).append("%)");
+                } else if (!sigSnrDb.isEmpty()) {
+                    ssb.append("SNR ").append(sigSnrDb);
+                } else if (sigSnrPct >= 0) {
+                    ssb.append("SNR ").append(sigSnrPct).append("%");
+                }
+                if (sigAgcPct >= 0) {
+                    ssb.append("  •  AGC ").append(sigAgcPct).append("%");
+                }
+                if (sigBer >= 0) {
+                    ssb.append("  •  BER ").append(sigBer);
+                }
+                if (!sigTunerInfo.isEmpty()) {
+                    ssb.append("  •  ").append(sigTunerInfo);
+                }
+                topHudSignalText.setText(ssb.toString());
+                int sigCol = (sigSnrPct >= 70) ? colLiveDot : (sigSnrPct >= 45 ? colWarning : colError);
+                topHudSignalText.setTextColor(sigCol);
+                topHudSignalText.setVisibility(View.VISIBLE);
+            } else {
+                topHudSignalText.setVisibility(View.GONE);
+            }
+        }
+        if (topHudGraph != null) {
+            topHudGraph.setVisibility(badgeGraph ? View.VISIBLE : View.GONE);
         }
     }
 
     private static void syncTopHudVisibilityUi() {
         if (topHudBar == null) return;
         uiHandler.removeCallbacks(hudTickRunnable);
-        if (active && inFullscreen && shouldShowTopHud()) {
-            refreshTopHudUi();
-            topHudBar.setVisibility(View.VISIBLE);
-            topHudBar.bringToFront();
+        if (active && inFullscreen) {
+            if (getEffectiveHudLevel() > 0) {
+                refreshTopHudUi();
+                topHudBar.setVisibility(View.VISIBLE);
+                topHudBar.bringToFront();
+            } else {
+                topHudBar.setVisibility(View.GONE);
+            }
             uiHandler.postDelayed(hudTickRunnable, 1000L);
         } else {
             topHudBar.setVisibility(View.GONE);
         }
+    }
+
+    private static float sampleBitrateForGraph() {
+        if (mediaPlayer == null || !active) return 0f;
+        IMedia m = null;
+        try {
+            m = mediaPlayer.getMedia();
+            if (m != null) {
+                Method gm = m.getClass().getMethod("getStats");
+                Object st = gm.invoke(m);
+                if (st != null) {
+                    float br = readFloatField(st, "demuxBitrate");
+                    if (br <= 0.0001f) br = readFloatField(st, "inputBitrate");
+                    float mbps = (br > 0.0001f) ? (br * 8.0f) : 0.0f;
+                    lastBitrateMbps = mbps;
+                    int lost = readIntField(st, "lostPictures");
+                    if (lost >= 0) lastVlcLostPics = lost;
+                    return mbps;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (m != null) {
+                try { m.release(); } catch (Throwable ignored) {}
+            }
+        }
+        return lastBitrateMbps;
+    }
+
+    private static String buildMiniHudLine() {
+        StringBuilder sb = new StringBuilder();
+        if (badgeResolution && lastVideoW > 0 && lastVideoH > 0) {
+            String q = qualityTag(lastVideoW, lastVideoH);
+            sb.append(lastVideoW).append("x").append(lastVideoH);
+            if (!q.isEmpty()) sb.append(" ").append(q);
+        }
+        if (badgeHdr && !lastHdrTag.isEmpty()) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(lastHdrTag);
+        }
+        if (badgeAtmos && !lastAtmosTag.isEmpty()) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(lastAtmosTag);
+        }
+        if (badgeFps && lastVideoFps > 1.0 && lastVideoFps < 240.0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(Math.round(isConvertingTo50p() ? 50.0 : lastVideoFps)).append(" fps");
+        }
+        if (badgeHz && currentDisplayHz > 10f) {
+            sb.append(" @").append(Math.round(currentDisplayHz)).append("Hz");
+        }
+        if (badgeBitrate) {
+            if (sb.length() > 0) sb.append("  •  ");
+            if (lastBitrateMbps >= 1.0f) {
+                sb.append(String.format(Locale.US, "%.1f Mbps", lastBitrateMbps));
+            } else if (lastBitrateMbps >= 0.05f) {
+                sb.append(String.format(Locale.US, "%.0f kbps", lastBitrateMbps * 1000.0f));
+            } else {
+                sb.append("0.0 Mbps");
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : (ibSourceTag + "  •  Łączenie...");
+    }
+
+    private static String buildStreamHealthLine() {
+        StringBuilder sb = new StringBuilder("ZDROWIE: ");
+        if (lastBitrateMbps >= 1.0f) {
+            sb.append(String.format(Locale.US, "%.1f Mbps", lastBitrateMbps));
+        } else if (lastBitrateMbps >= 0.05f) {
+            sb.append(String.format(Locale.US, "%.0f kbps", lastBitrateMbps * 1000.0f));
+        } else {
+            sb.append("0.0 Mbps");
+        }
+        if (badgeDrop) {
+            sb.append("  •  Drop: ").append(lastVlcLostPics);
+        }
+        if (badgeBuffer) {
+            int estBufMs = Math.round(lastCacheMs * (Math.max(0, Math.min(100, lastBufferingPct)) / 100.0f));
+            sb.append("  •  Bufor: ").append(estBufMs).append(" ms");
+        }
+        String decMode = isConvertingTo50p()
+                ? ("SW + DEINT 50p (" + deinterlaceShortTag() + ")")
+                : (streamDeintPipeline ? "SW (LibVLC)" : "HW (LibVLC)");
+        sb.append("  •  Dekoder: ").append(decMode);
+        sb.append("  •  ").append(ibSourceTag);
+        return sb.toString();
     }
 
     private static void applySkinStyleUi(Activity a) {
@@ -679,16 +1344,32 @@ public class TvVlcController {
         if (topHudBar != null) {
             topHudBar.setBackground(makeRoundedBg(
                     colHudBg, colInfobarBorder, Math.max(1, dp(a, 1.0f)), dp(a, Math.min(12f, skinRadiusDp))));
-            FrameLayout.LayoutParams hlp = (FrameLayout.LayoutParams) topHudBar.getLayoutParams();
-            if (hlp != null) {
-                hlp.topMargin = dp(a, 12f + skinOverscanYDp);
-                topHudBar.setLayoutParams(hlp);
-            }
+            updateTopHudLayoutUi(a, getEffectiveHudLevel());
             if (topHudText != null) {
                 topHudText.setTextColor(colTextPrimary);
-                topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.0f * skinFontScale);
+                topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP,
+                        (getEffectiveHudLevel() == 2 ? 10.8f : 12.0f) * skinFontScale);
+            }
+            if (topHudHealthText != null) {
+                topHudHealthText.setTextColor(colTextSecondary);
+                topHudHealthText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f * skinFontScale);
+            }
+            if (topHudGraph != null) {
+                topHudGraph.setAccentColor(colAccent);
             }
             syncTopHudVisibilityUi();
+        }
+        if (quickZapBar != null) {
+            quickZapBar.setBackground(makeRoundedBg(
+                    colInfobarBg, colInfobarBorder, Math.max(1, dp(a, 1.2f)), dp(a, Math.max(8f, skinRadiusDp))));
+            FrameLayout.LayoutParams qzLp = (FrameLayout.LayoutParams) quickZapBar.getLayoutParams();
+            if (qzLp != null) {
+                qzLp.bottomMargin = dp(a, 22f + skinOverscanYDp);
+                quickZapBar.setLayoutParams(qzLp);
+            }
+            if (qzChannel != null) qzChannel.setTextColor(colAccent);
+            if (qzNowTitle != null) qzNowTitle.setTextColor(colTextPrimary);
+            if (qzRem != null) qzRem.setTextColor(colTextSecondary);
         }
         if (trackPanel != null) {
             trackPanel.setBackground(makeRoundedBg(
@@ -711,6 +1392,12 @@ public class TvVlcController {
             JSONObject obj = new JSONObject(skinJson);
             skinInfobarStyle = obj.optString("infobar_style", "classic");
             skinTopHudWanted = obj.optBoolean("top_hud", false);
+            skinHudLevel = obj.has("hud_level")
+                    ? Math.max(0, Math.min(2, obj.optInt("hud_level", 0)))
+                    : (skinTopHudWanted ? 1 : 0);
+            int prefDef = (skinHudLevel > 0) ? skinHudLevel : 2;
+            skinHudPreferredLevel = (obj.optInt("hud_preferred_level", prefDef) == 1) ? 1 : 2;
+            hudUserLevel = -1;
             topHudUserOverride = false;
             skinRadiusDp = (float) obj.optDouble("radius_dp", 12.0);
             skinOverscanXDp = (float) obj.optDouble("overscan_x_dp", 0.0);
@@ -743,6 +1430,11 @@ public class TvVlcController {
                 badgeAudio = bd.optBoolean("audio", true);
                 badgeDrop = bd.optBoolean("drop", true);
                 badgeEngine = bd.optBoolean("engine", true);
+                badgeHdr = bd.optBoolean("hdr", true);
+                badgeAtmos = bd.optBoolean("atmos", true);
+                badgeSignal = bd.optBoolean("signal", true);
+                badgeBuffer = bd.optBoolean("buffer", true);
+                badgeGraph = bd.optBoolean("graph", true);
             }
         } catch (Throwable t) {
             Log.w(TAG, "applySkinConfig parse error", t);
@@ -759,20 +1451,7 @@ public class TvVlcController {
     }
 
     public static boolean toggleTopHud() {
-        topHudUserOverride = true;
-        topHudUserState = !shouldShowTopHud();
-        final boolean nowOn = topHudUserState;
-        final Activity activity = getActivity();
-        if (activity != null) {
-            activity.runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    syncTopHudVisibilityUi();
-                    showTopPillUi(nowOn ? "HUD telemetrii: WŁ" : "HUD telemetrii: WYŁ", 1800);
-                }
-            });
-        }
-        return nowOn;
+        return toggleHudMode(0) > 0;
     }
 
     public static boolean isTopHudVisible() {
@@ -2154,6 +2833,16 @@ public class TvVlcController {
                     if (sb.length() > 0) sb.append("  •  ");
                     sb.append(vc);
                 }
+                String rawVc = (vt.codec != null ? vt.codec : "") + " " + (vt.originalCodec != null ? vt.originalCodec : "");
+                String lowVc = rawVc.toLowerCase(Locale.ROOT);
+                if (lowVc.contains("dvhe") || lowVc.contains("dvh1")) {
+                    lastHdrTag = "Dolby Vision";
+                } else if (lastHdrTag.isEmpty() && (vh >= 2000 || vw >= 3600) && vc.contains("HEVC")) {
+                    lastHdrTag = "HDR";
+                }
+                if (badgeHdr && !lastHdrTag.isEmpty()) {
+                    sb.append("  •  ").append(lastHdrTag);
+                }
                 if (vt.bitrate > 0) {
                     sb.append(String.format(Locale.US, " (%.1f Mbps)", vt.bitrate / 1000000.0));
                 }
@@ -2181,6 +2870,14 @@ public class TvVlcController {
                 if (audioCount > 1) {
                     ab.append(" (").append(audioCount).append(" aud)");
                 }
+                String rawAc = ((activeAt.codec != null ? activeAt.codec : "") + " "
+                        + (activeAt.originalCodec != null ? activeAt.originalCodec : "") + " "
+                        + (activeAt.description != null ? activeAt.description : "")).toLowerCase(Locale.ROOT);
+                lastAtmosTag = (rawAc.contains("atmos") || rawAc.contains("joc") || rawAc.contains("ec+3")) ? "ATMOS" : "";
+                if (badgeAtmos && !lastAtmosTag.isEmpty()) {
+                    if (ab.length() > 0) ab.append(" ");
+                    ab.append(lastAtmosTag);
+                }
                 if (ab.length() > 0) {
                     if (sb.length() > 0) sb.append("   |   ");
                     sb.append("AUDIO: ").append(ab);
@@ -2205,6 +2902,7 @@ public class TvVlcController {
                             br = readFloatField(st, "inputBitrate");
                         }
                         float mbps = (br > 0.0001f) ? (br * 8.0f) : 0.0f;
+                        lastBitrateMbps = mbps;
                         if (sb.length() > 0) sb.append("   |   ");
                         if (mbps >= 1.0f) {
                             sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
@@ -2215,8 +2913,11 @@ public class TvVlcController {
                         }
                         int lost = readIntField(st, "lostPictures");
                         if (lost >= 0) {
-                            if (sb.length() > 0) sb.append("  •  ");
-                            sb.append("Drop: ").append(lost);
+                            lastVlcLostPics = lost;
+                            if (badgeDrop) {
+                                if (sb.length() > 0) sb.append("  •  ");
+                                sb.append("Drop: ").append(lost);
+                            }
                         }
                     }
                 } catch (Throwable ignored) {
@@ -2439,6 +3140,10 @@ public class TvVlcController {
                 topHudBar.setVisibility(View.GONE);
                 uiHandler.removeCallbacks(hudTickRunnable);
             }
+            if (quickZapBar != null) {
+                quickZapBar.setVisibility(View.GONE);
+                uiHandler.removeCallbacks(hideQuickZapRunnable);
+            }
             if (infobar != null) {
                 infobar.setVisibility(View.GONE);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
@@ -2504,6 +3209,13 @@ public class TvVlcController {
                         lastSarNum = 0;
                         lastSarDen = 0;
                         lastVideoFps = 0.0;
+                        lastHdrTag = "";
+                        lastAtmosTag = "";
+                        lastBitrateMbps = 0f;
+                        lastBufferingPct = 0;
+                        lastVlcLostPics = 0;
+                        clearSignalInfo();
+                        if (topHudGraph != null) topHudGraph.clearSamples();
                         appliedSurfaceFrameRate = 0f;
                         playbackState = 1;
                         recreateMediaPlayerUi(reqGen);
@@ -2539,6 +3251,7 @@ public class TvVlcController {
                         }
                         boolean isE2iProxy = url.contains("/stream?ref=") || url.contains("/stream/");
                         int cacheMs = isE2iProxy ? 2000 : 1200;
+                        lastCacheMs = cacheMs;
                         media.addOption(":network-caching=" + cacheMs);
                         media.addOption(":live-caching=" + cacheMs);
                         mediaPlayer.setMedia(media);
@@ -2624,6 +3337,10 @@ public class TvVlcController {
                     applyPiconUi(piconPath);
                     refreshDynamicInfobarUi();
 
+                    if (quickZapBar != null) {
+                        quickZapBar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    }
                     infobar.setVisibility(View.VISIBLE);
                     infobar.bringToFront();
 
@@ -2711,6 +3428,10 @@ public class TvVlcController {
                     if (ibHint != null) {
                         ibHint.setText(ibHintText);
                     }
+                    if (quickZapBar != null) {
+                        quickZapBar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    }
                     refreshDynamicInfobarUi();
                     infobar.setVisibility(View.VISIBLE);
                     infobar.bringToFront();
@@ -2763,7 +3484,13 @@ public class TvVlcController {
                     }
                     if (videoView != null) videoView.setVisibility(View.GONE);
                     if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (quickZapBar != null) {
+                        quickZapBar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    }
                     if (topHudBar != null) topHudBar.setVisibility(View.GONE);
+                    if (topHudGraph != null) topHudGraph.clearSamples();
+                    clearSignalInfo();
                     if (ibDeintBadge != null) ibDeintBadge.setVisibility(View.GONE);
                     if (trackPanel != null) trackPanel.setVisibility(View.GONE);
                     if (topPill != null) topPill.setVisibility(View.GONE);
@@ -2802,6 +3529,12 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(hudTickRunnable);
                 try {
                     if (topHudBar != null) topHudBar.setVisibility(View.GONE);
+                    if (quickZapBar != null) {
+                        quickZapBar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    }
+                    if (topHudGraph != null) topHudGraph.clearSamples();
+                    clearSignalInfo();
                     if (mediaPlayer != null) {
                         mediaPlayer.stop();
                         IVLCVout vout = mediaPlayer.getVLCVout();
@@ -2846,6 +3579,7 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
                 uiHandler.removeCallbacks(hudTickRunnable);
+                uiHandler.removeCallbacks(hideQuickZapRunnable);
                 try {
                     if (mediaPlayer != null) {
                         mediaPlayer.stop();
@@ -2892,7 +3626,10 @@ TV_EXO_CONTROLLER_JAVA = r"""package org.kivy.android;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaFormat;
@@ -2976,6 +3713,132 @@ public class TvExoController {
 
     private static final String[] PL_DAYS_SHORT = {"", "ndz", "pon", "wt", "śr", "czw", "pt", "sob"};
     private static final String[] PL_MONTHS_SHORT = {"sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"};
+
+    private static class BitrateGraphView extends View {
+        private static final int CAPACITY = 120;
+        private final float[] samples = new float[CAPACITY];
+        private int count = 0;
+        private int head = 0;
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint gridPaint = new Paint();
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path linePath = new Path();
+        private final Path fillPath = new Path();
+        private final float density;
+
+        BitrateGraphView(Activity a) {
+            super(a);
+            density = Math.max(1f, a.getResources().getDisplayMetrics().density);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeWidth(Math.max(2f, dp(a, 1.5f)));
+            fillPaint.setStyle(Paint.Style.FILL);
+            gridPaint.setStyle(Paint.Style.STROKE);
+            gridPaint.setStrokeWidth(1f);
+            gridPaint.setColor(Color.argb(65, 180, 200, 220));
+            textPaint.setColor(Color.argb(225, 214, 226, 242));
+            textPaint.setTextSize(TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP, 10.0f, a.getResources().getDisplayMetrics()));
+            setAccentColor(colAccent);
+        }
+
+        void setAccentColor(int color) {
+            linePaint.setColor(color);
+            fillPaint.setColor(Color.argb(68, Color.red(color), Color.green(color), Color.blue(color)));
+            invalidate();
+        }
+
+        void pushSample(float mbps) {
+            float v = (mbps < 0f || Float.isNaN(mbps) || Float.isInfinite(mbps)) ? 0f : mbps;
+            samples[head] = v;
+            head = (head + 1) % CAPACITY;
+            if (count < CAPACITY) count++;
+            if (getVisibility() == View.VISIBLE) {
+                invalidate();
+            }
+        }
+
+        void clearSamples() {
+            count = 0;
+            head = 0;
+            if (getVisibility() == View.VISIBLE) {
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 4 || h <= 4) return;
+
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float padL = 4f * density;
+            float padR = 4f * density;
+            float padB = 4f * density;
+            float textBaseline = -fm.top + (1.5f * density);
+            float padT = textBaseline + fm.bottom + (4f * density);
+            float gw = Math.max(1f, w - padL - padR);
+            float gh = Math.max(8f * density, h - padT - padB);
+
+            canvas.drawLine(padL, padT, w - padR, padT, gridPaint);
+            canvas.drawLine(padL, padT + gh * 0.5f, w - padR, padT + gh * 0.5f, gridPaint);
+            canvas.drawLine(padL, h - padB, w - padR, h - padB, gridPaint);
+
+            if (count <= 0) {
+                canvas.drawText("Stabilność bitrate (120s): zbieranie danych...", padL + 2f * density, textBaseline, textPaint);
+                return;
+            }
+
+            float maxVal = 0.5f;
+            float sum = 0f;
+            int start = (head - count + CAPACITY) % CAPACITY;
+            for (int i = 0; i < count; i++) {
+                float v = samples[(start + i) % CAPACITY];
+                if (v > maxVal) maxVal = v;
+                sum += v;
+            }
+            float avgVal = sum / (float) count;
+            float scaleMax = Math.max(1.5f, maxVal * 1.15f);
+
+            linePath.reset();
+            fillPath.reset();
+            float stepX = (CAPACITY > 1) ? (gw / (float) (CAPACITY - 1)) : gw;
+            float offsetX = padL + (CAPACITY - count) * stepX;
+            float baseY = h - padB;
+
+            for (int i = 0; i < count; i++) {
+                float v = samples[(start + i) % CAPACITY];
+                float x = offsetX + i * stepX;
+                float y = baseY - (Math.min(v, scaleMax) / scaleMax) * gh;
+                if (i == 0) {
+                    linePath.moveTo(x, y);
+                    fillPath.moveTo(x, baseY);
+                    fillPath.lineTo(x, y);
+                } else {
+                    linePath.lineTo(x, y);
+                    fillPath.lineTo(x, y);
+                }
+            }
+            float lastX = offsetX + (count - 1) * stepX;
+            if (count == 1) {
+                float firstY = baseY - (Math.min(samples[start], scaleMax) / scaleMax) * gh;
+                float stubX = Math.max(padL, lastX - Math.max(3f, 2.5f * density));
+                linePath.lineTo(stubX, firstY);
+                fillPath.lineTo(stubX, firstY);
+                fillPath.lineTo(stubX, baseY);
+            }
+            fillPath.lineTo(lastX, baseY);
+            fillPath.close();
+
+            canvas.drawPath(fillPath, fillPaint);
+            canvas.drawPath(linePath, linePaint);
+
+            String label = String.format(Locale.US, "Bitrate 120s  •  śr %.1f  /  max %.1f Mbps", avgVal, maxVal);
+            canvas.drawText(label, padL + 2f * density, textBaseline, textPaint);
+        }
+    }
 
     private static class TrackItem {
         final int groupIndex;
@@ -3073,6 +3936,40 @@ public class TvExoController {
     private static volatile boolean badgeAudio = true;
     private static volatile boolean badgeDrop = true;
     private static volatile boolean badgeEngine = true;
+    // Nakładka telemetrii v2.7 (0=Wył, 1=Mini, 2=Pełna diagnostyka + SNR + Wykres 60s) + Mini-Infobar Zappingu
+    private static TextView topHudHealthText;
+    private static TextView topHudSignalText;
+    private static BitrateGraphView topHudGraph;
+    private static volatile int skinHudLevel = 0;
+    private static volatile int skinHudPreferredLevel = 2; // 1=Mini HUD, 2=Pełny HUD
+    private static volatile int hudUserLevel = -1; // -1 = wg ustawienia startowego, 0=Wył, 1=Mini, 2=Pełna
+    private static volatile boolean badgeHdr = true;
+    private static volatile boolean badgeAtmos = true;
+    private static volatile boolean badgeSignal = true;
+    private static volatile boolean badgeBuffer = true;
+    private static volatile boolean badgeGraph = true;
+
+    private static volatile int sigSnrPct = -1;
+    private static volatile String sigSnrDb = "";
+    private static volatile int sigAgcPct = -1;
+    private static volatile int sigBer = -1;
+    private static volatile String sigTunerInfo = "";
+    private static volatile boolean sigHasData = false;
+
+    private static volatile String lastHdrTag = "";
+    private static volatile String lastAtmosTag = "";
+    private static volatile float lastBitrateMbps = 0f;
+
+    private static LinearLayout quickZapBar;
+    private static FrameLayout qzPiconWrap;
+    private static ImageView qzPicon;
+    private static TextView qzChannel;
+    private static TextView qzRem;
+    private static TextView qzNowTitle;
+    private static View qzProgFill;
+    private static View qzProgEmpty;
+    private static String qzLoadedPiconPath = "";
+
 
     private static volatile boolean vodMode = false;
     private static volatile boolean pausedState = false;
@@ -3176,11 +4073,25 @@ public class TvExoController {
             }
         }
     };
+    private static final Runnable hideQuickZapRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (quickZapBar != null) {
+                quickZapBar.setVisibility(View.GONE);
+            }
+        }
+    };
     private static final Runnable hudTickRunnable = new Runnable() {
         @Override
         public void run() {
-            if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && active && inFullscreen) {
-                refreshTopHudUi();
+            if (active && inFullscreen) {
+                float mbps = sampleBitrateForGraph();
+                if (topHudGraph != null) {
+                    topHudGraph.pushSample(mbps);
+                }
+                if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE) {
+                    refreshTopHudUi();
+                }
                 uiHandler.postDelayed(this, 1000L);
             }
         }
@@ -3539,21 +4450,97 @@ public class TvExoController {
         return String.format(Locale.ROOT, "%02d:%02d", m, r);
     }
 
+    private static int getEffectiveHudLevel() {
+        if (hudUserLevel >= 0 && hudUserLevel <= 2) {
+            return hudUserLevel;
+        }
+        return skinHudLevel;
+    }
+
     private static boolean shouldShowTopHud() {
-        return topHudUserOverride ? topHudUserState : skinTopHudWanted;
+        return getEffectiveHudLevel() > 0;
+    }
+
+    public static int getHudLevel() {
+        return getEffectiveHudLevel();
+    }
+
+    public static void setHudLevel(final int level) {
+        final int clamped = Math.max(0, Math.min(2, level));
+        hudUserLevel = clamped;
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    syncTopHudVisibilityUi();
+                }
+            });
+        }
+    }
+
+    public static int toggleHudMode(final int targetLevel) {
+        final int target = (targetLevel == 1 || targetLevel == 2) ? targetLevel : skinHudPreferredLevel;
+        final int cur = getEffectiveHudLevel();
+        final int next = (cur == target) ? 0 : target;
+        hudUserLevel = next;
+        final String label = (next == 0) ? "HUD: WYŁĄCZONY"
+                : (next == 1 ? "Mini HUD: WŁĄCZONY" : "Pełny HUD: WŁĄCZONY");
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    syncTopHudVisibilityUi();
+                    showTopPillUi(label, 1800);
+                }
+            });
+        }
+        return next;
+    }
+
+    public static int cycleHudMode() {
+        return toggleHudMode(0);
+    }
+
+    public static void updateSignalInfo(final int snrPct, final String snrDb,
+                                        final int agcPct, final int ber, final String tunerInfo) {
+        sigSnrPct = snrPct;
+        sigSnrDb = (snrDb != null) ? snrDb.trim() : "";
+        sigAgcPct = agcPct;
+        sigBer = ber;
+        sigTunerInfo = (tunerInfo != null) ? tunerInfo.trim() : "";
+        sigHasData = (snrPct >= 0 || !sigSnrDb.isEmpty() || agcPct >= 0);
+        final Activity activity = getActivity();
+        if (activity != null && topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && getEffectiveHudLevel() == 2) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    refreshTopHudUi();
+                }
+            });
+        }
+    }
+
+    public static void clearSignalInfo() {
+        sigSnrPct = -1;
+        sigSnrDb = "";
+        sigAgcPct = -1;
+        sigBer = -1;
+        sigTunerInfo = "";
+        sigHasData = false;
     }
 
     private static void buildTopHudUi(Activity a, FrameLayout content) {
         topHudBar = new LinearLayout(a);
-        topHudBar.setOrientation(LinearLayout.HORIZONTAL);
-        topHudBar.setGravity(Gravity.CENTER_VERTICAL);
+        topHudBar.setOrientation(LinearLayout.VERTICAL);
         topHudBar.setBackground(makeRoundedBg(
                 colHudBg,
                 colInfobarBorder,
                 Math.max(1, dp(a, 1.0f)),
                 dp(a, Math.min(12f, skinRadiusDp))
         ));
-        topHudBar.setPadding(dp(a, 14), dp(a, 5), dp(a, 14), dp(a, 5));
+        topHudBar.setPadding(dp(a, 16), dp(a, 6), dp(a, 16), dp(a, 6));
         topHudBar.setVisibility(View.GONE);
 
         topHudText = makeTv(a, 12.0f, colTextPrimary, true);
@@ -3561,36 +4548,381 @@ public class TvExoController {
         topHudBar.addView(topHudText, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        topHudHealthText = makeTv(a, 11.2f, colTextSecondary, true);
+        topHudHealthText.setVisibility(View.GONE);
+        LinearLayout.LayoutParams hlLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlLp.topMargin = dp(a, 2);
+        topHudBar.addView(topHudHealthText, hlLp);
+
+        topHudSignalText = makeTv(a, 11.2f, colLiveDot, true);
+        topHudSignalText.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sgLp.topMargin = dp(a, 2);
+        topHudBar.addView(topHudSignalText, sgLp);
+
+        topHudGraph = new BitrateGraphView(a);
+        topHudGraph.setVisibility(View.GONE);
+        LinearLayout.LayoutParams grLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 66));
+        grLp.topMargin = dp(a, 4);
+        topHudBar.addView(topHudGraph, grLp);
+
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        boolean isModern = "modern".equals(skinInfobarStyle);
+        int hudSideMargin = dp(a, (isModern ? 36f : 28f) + skinOverscanXDp);
+        lp.leftMargin = hudSideMargin;
+        lp.rightMargin = hudSideMargin;
         lp.topMargin = dp(a, 12f + skinOverscanYDp);
         content.addView(topHudBar, lp);
+
+        buildQuickZapUi(a, content);
+    }
+
+    private static void buildQuickZapUi(Activity a, FrameLayout content) {
+        quickZapBar = new LinearLayout(a);
+        quickZapBar.setOrientation(LinearLayout.HORIZONTAL);
+        quickZapBar.setGravity(Gravity.CENTER_VERTICAL);
+        quickZapBar.setBackground(makeRoundedBg(
+                colInfobarBg,
+                colInfobarBorder,
+                Math.max(1, dp(a, 1.2f)),
+                dp(a, Math.max(8f, skinRadiusDp))
+        ));
+        quickZapBar.setPadding(dp(a, 14), dp(a, 9), dp(a, 16), dp(a, 9));
+        quickZapBar.setVisibility(View.GONE);
+
+        qzPiconWrap = new FrameLayout(a);
+        qzPiconWrap.setBackground(makeRoundedBg(
+                Color.argb(180, 14, 20, 32), Color.argb(110, 90, 115, 140), 1, dp(a, 6)));
+        qzPiconWrap.setPadding(dp(a, 4), dp(a, 3), dp(a, 4), dp(a, 3));
+        qzPicon = new ImageView(a);
+        qzPicon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qzPiconWrap.addView(qzPicon, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams qplp = new LinearLayout.LayoutParams(dp(a, 74), dp(a, 44));
+        qplp.rightMargin = dp(a, 12);
+        quickZapBar.addView(qzPiconWrap, qplp);
+
+        LinearLayout qCol = new LinearLayout(a);
+        qCol.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout qTop = new LinearLayout(a);
+        qTop.setOrientation(LinearLayout.HORIZONTAL);
+        qTop.setGravity(Gravity.CENTER_VERTICAL);
+        qzChannel = makeTv(a, 16.5f, colAccent, true);
+        qTop.addView(qzChannel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        qzRem = makeTv(a, 12.0f, colTextSecondary, true);
+        qzRem.setGravity(Gravity.END);
+        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qrLp.leftMargin = dp(a, 10);
+        qTop.addView(qzRem, qrLp);
+        qCol.addView(qTop, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        qzNowTitle = makeTv(a, 13.5f, colTextPrimary, false);
+        LinearLayout.LayoutParams qnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qnLp.topMargin = dp(a, 2);
+        qCol.addView(qzNowTitle, qnLp);
+
+        LinearLayout qProg = new LinearLayout(a);
+        qProg.setOrientation(LinearLayout.HORIZONTAL);
+        qProg.setWeightSum(1000f);
+        qProg.setBackground(makeRoundedBg(Color.argb(170, 28, 36, 48), 0, 0, dp(a, 2)));
+        qzProgFill = new View(a);
+        GradientDrawable qGrad = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.rgb(42, 148, 255), Color.rgb(48, 224, 210), Color.rgb(104, 232, 118)}
+        );
+        qGrad.setCornerRadius(dp(a, 2));
+        qzProgFill.setBackground(qGrad);
+        qzProgEmpty = new View(a);
+        qzProgEmpty.setBackgroundColor(Color.TRANSPARENT);
+        qProg.addView(qzProgFill, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+        qProg.addView(qzProgEmpty, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+        LinearLayout.LayoutParams qprLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 4));
+        qprLp.topMargin = dp(a, 5);
+        qCol.addView(qProg, qprLp);
+
+        quickZapBar.addView(qCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout.LayoutParams qzLp = new FrameLayout.LayoutParams(
+                dp(a, 540), ViewGroup.LayoutParams.WRAP_CONTENT);
+        qzLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        qzLp.bottomMargin = dp(a, 22f + skinOverscanYDp);
+        content.addView(quickZapBar, qzLp);
+    }
+
+    public static void showQuickZapBar(final String chTitle, final String nowTitle,
+                                       final long nowBeginSec, final long nowDurSec,
+                                       final String piconPath, final int durationMs) {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (quickZapBar == null) return;
+                    if (infobar != null) {
+                        infobar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideInfobarRunnable);
+                        uiHandler.removeCallbacks(infobarTickRunnable);
+                    }
+                    qzChannel.setText(chTitle == null ? "" : chTitle);
+                    qzNowTitle.setText((nowTitle == null || nowTitle.isEmpty()) ? "Brak danych EPG" : nowTitle);
+
+                    long nowSec = System.currentTimeMillis() / 1000L;
+                    if (nowBeginSec > 0L && nowDurSec > 0L) {
+                        long elapsed = Math.max(0L, nowSec - nowBeginSec);
+                        long remSec = Math.max(0L, (nowBeginSec + nowDurSec) - nowSec);
+                        int remMin = (int) ((remSec + 59L) / 60L);
+                        float frac = Math.max(0f, Math.min(1f, (float) elapsed / (float) nowDurSec));
+                        float wFill = frac * 1000f;
+                        qzProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
+                        qzProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+                        qzRem.setText("+" + remMin + " min");
+                    } else {
+                        qzProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+                        qzProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+                        qzRem.setText("");
+                    }
+
+                    if (badgePicon && piconPath != null && !piconPath.isEmpty()) {
+                        if (!piconPath.equals(qzLoadedPiconPath) || qzPiconWrap.getVisibility() != View.VISIBLE) {
+                            File pf = new File(piconPath);
+                            Bitmap bmp = (pf.exists() && pf.isFile()) ? BitmapFactory.decodeFile(piconPath) : null;
+                            if (bmp != null) {
+                                qzLoadedPiconPath = piconPath;
+                                qzPicon.setImageBitmap(bmp);
+                                qzPiconWrap.setVisibility(View.VISIBLE);
+                            } else {
+                                qzPiconWrap.setVisibility(View.GONE);
+                            }
+                        }
+                    } else {
+                        qzLoadedPiconPath = "";
+                        qzPiconWrap.setVisibility(View.GONE);
+                    }
+
+                    quickZapBar.setVisibility(View.VISIBLE);
+                    quickZapBar.bringToFront();
+                    uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    uiHandler.postDelayed(hideQuickZapRunnable, durationMs > 0 ? (long) durationMs : 2800L);
+                } catch (Throwable t) {
+                    Log.w(TAG, "showQuickZapBar failed", t);
+                }
+            }
+        });
+    }
+
+    public static void hideQuickZapBar() {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                uiHandler.removeCallbacks(hideQuickZapRunnable);
+                if (quickZapBar != null) {
+                    quickZapBar.setVisibility(View.GONE);
+                }
+            }
+        });
+    }
+
+    private static void updateTopHudLayoutUi(Activity a, int lvl) {
+        if (a == null || topHudBar == null) return;
+        boolean isModern = "modern".equals(skinInfobarStyle);
+        int mx = dp(a, (isModern ? 36f : 28f) + skinOverscanXDp);
+        int mt = dp(a, 12f + skinOverscanYDp);
+        FrameLayout.LayoutParams hlp = (FrameLayout.LayoutParams) topHudBar.getLayoutParams();
+        if (hlp != null) {
+            int desiredW = (lvl == 2)
+                    ? ViewGroup.LayoutParams.MATCH_PARENT
+                    : ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (hlp.width != desiredW || hlp.leftMargin != mx || hlp.rightMargin != mx || hlp.topMargin != mt) {
+                hlp.width = desiredW;
+                hlp.leftMargin = mx;
+                hlp.rightMargin = mx;
+                hlp.topMargin = mt;
+                topHudBar.setLayoutParams(hlp);
+            }
+        }
+        if (topHudText != null) {
+            ViewGroup.LayoutParams tlp = topHudText.getLayoutParams();
+            int desiredTw = (lvl == 2)
+                    ? ViewGroup.LayoutParams.MATCH_PARENT
+                    : ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (tlp != null && tlp.width != desiredTw) {
+                tlp.width = desiredTw;
+                topHudText.setLayoutParams(tlp);
+            }
+        }
     }
 
     private static void refreshTopHudUi() {
         if (topHudText == null || topHudBar == null) return;
-        String diag = buildStreamDiagnostics();
+        int lvl = getEffectiveHudLevel();
+        if (lvl <= 0) {
+            topHudBar.setVisibility(View.GONE);
+            return;
+        }
+        updateTopHudLayoutUi(getActivity(), lvl);
+        String clockPrefix = "";
         if (badgeClock) {
             Calendar cal = Calendar.getInstance();
-            String t = String.format(Locale.ROOT, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
-            topHudText.setText(t + "   |   " + diag);
-        } else {
-            topHudText.setText(diag);
+            clockPrefix = String.format(Locale.ROOT, "%02d:%02d  |  ",
+                    cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+        }
+
+        if (lvl == 1) {
+            topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.0f * skinFontScale);
+            topHudText.setText(clockPrefix + buildMiniHudLine());
+            if (topHudHealthText != null) topHudHealthText.setVisibility(View.GONE);
+            if (topHudSignalText != null) topHudSignalText.setVisibility(View.GONE);
+            if (topHudGraph != null) topHudGraph.setVisibility(View.GONE);
+            return;
+        }
+
+        topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f * skinFontScale);
+        topHudText.setText(clockPrefix + buildStreamDiagnostics());
+        if (topHudHealthText != null) {
+            topHudHealthText.setText(buildStreamHealthLine());
+            topHudHealthText.setVisibility(View.VISIBLE);
+        }
+        if (topHudSignalText != null) {
+            if (badgeSignal && !vodMode && sigHasData) {
+                StringBuilder ssb = new StringBuilder("SAT: ");
+                if (!sigSnrDb.isEmpty() && sigSnrPct >= 0) {
+                    ssb.append("SNR ").append(sigSnrDb).append(" (").append(sigSnrPct).append("%)");
+                } else if (!sigSnrDb.isEmpty()) {
+                    ssb.append("SNR ").append(sigSnrDb);
+                } else if (sigSnrPct >= 0) {
+                    ssb.append("SNR ").append(sigSnrPct).append("%");
+                }
+                if (sigAgcPct >= 0) {
+                    ssb.append("  •  AGC ").append(sigAgcPct).append("%");
+                }
+                if (sigBer >= 0) {
+                    ssb.append("  •  BER ").append(sigBer);
+                }
+                if (!sigTunerInfo.isEmpty()) {
+                    ssb.append("  •  ").append(sigTunerInfo);
+                }
+                topHudSignalText.setText(ssb.toString());
+                int sigCol = (sigSnrPct >= 70) ? colLiveDot : (sigSnrPct >= 45 ? colWarning : colError);
+                topHudSignalText.setTextColor(sigCol);
+                topHudSignalText.setVisibility(View.VISIBLE);
+            } else {
+                topHudSignalText.setVisibility(View.GONE);
+            }
+        }
+        if (topHudGraph != null) {
+            topHudGraph.setVisibility(badgeGraph ? View.VISIBLE : View.GONE);
         }
     }
 
     private static void syncTopHudVisibilityUi() {
         if (topHudBar == null) return;
         uiHandler.removeCallbacks(hudTickRunnable);
-        if (active && inFullscreen && shouldShowTopHud()) {
-            refreshTopHudUi();
-            topHudBar.setVisibility(View.VISIBLE);
-            topHudBar.bringToFront();
+        if (active && inFullscreen) {
+            if (getEffectiveHudLevel() > 0) {
+                refreshTopHudUi();
+                topHudBar.setVisibility(View.VISIBLE);
+                topHudBar.bringToFront();
+            } else {
+                topHudBar.setVisibility(View.GONE);
+            }
             uiHandler.postDelayed(hudTickRunnable, 1000L);
         } else {
             topHudBar.setVisibility(View.GONE);
         }
+    }
+
+    private static float sampleBitrateForGraph() {
+        if (exoPlayer == null || !active) return 0f;
+        float mbps = sampleMeasuredBitrateMbps();
+        lastBitrateMbps = mbps;
+        return mbps;
+    }
+
+    private static long getBufferedDurationMs() {
+        if (exoPlayer == null || !active) return 0L;
+        try {
+            return Math.max(0L, exoPlayer.getTotalBufferedDuration());
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static String buildMiniHudLine() {
+        StringBuilder sb = new StringBuilder();
+        if (badgeResolution && lastVideoW > 0 && lastVideoH > 0) {
+            String q = qualityTag(lastVideoW, lastVideoH);
+            sb.append(lastVideoW).append("x").append(lastVideoH);
+            if (!q.isEmpty()) sb.append(" ").append(q);
+        }
+        if (badgeHdr && !lastHdrTag.isEmpty()) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(lastHdrTag);
+        }
+        if (badgeAtmos && !lastAtmosTag.isEmpty()) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(lastAtmosTag);
+        }
+        double fps = getDetectedVideoFps();
+        if (badgeFps && fps > 1.0 && fps < 240.0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(Math.round(fps)).append(" fps");
+        }
+        if (badgeHz && currentDisplayHz > 10f) {
+            sb.append(" @").append(Math.round(currentDisplayHz)).append("Hz");
+        }
+        float mbps = sampleMeasuredBitrateMbps();
+        lastBitrateMbps = mbps;
+        if (badgeBitrate) {
+            if (sb.length() > 0) sb.append("  •  ");
+            if (mbps >= 1.0f) {
+                sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
+            } else if (mbps >= 0.05f) {
+                sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
+            } else {
+                sb.append("0.0 Mbps");
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : (ibSourceTag + "  •  Łączenie (Media3)...");
+    }
+
+    private static String buildStreamHealthLine() {
+        float mbps = sampleMeasuredBitrateMbps();
+        lastBitrateMbps = mbps;
+        StringBuilder sb = new StringBuilder("ZDROWIE: ");
+        if (mbps >= 1.0f) {
+            sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
+        } else if (mbps >= 0.05f) {
+            sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
+        } else {
+            sb.append("0.0 Mbps");
+        }
+        if (badgeDrop) {
+            sb.append("  •  Drop: ").append(getCurrentDroppedVideoFrames());
+        }
+        if (badgeBuffer) {
+            sb.append("  •  Bufor: ").append(getBufferedDurationMs()).append(" ms");
+        }
+        String lowDec = activeVideoDecoder != null ? activeVideoDecoder.toLowerCase(Locale.ROOT) : "";
+        boolean isSw = lowDec.contains("google") || lowDec.contains("swcodec") || lowDec.contains("c2.android") || lowDec.contains("ffmpeg");
+        String decShort = shortDecoderTag(activeVideoDecoder);
+        sb.append("  •  Dekoder: ").append(isSw ? "SW" : "HW").append(" (")
+                .append(streamTunneled ? "EXO TUNNELED" : "EXO");
+        if (!decShort.isEmpty()) sb.append("/").append(decShort);
+        sb.append(")  •  ").append(ibSourceTag);
+        return sb.toString();
     }
 
     private static void applySkinStyleUi(Activity a) {
@@ -3666,16 +4998,32 @@ public class TvExoController {
         if (topHudBar != null) {
             topHudBar.setBackground(makeRoundedBg(
                     colHudBg, colInfobarBorder, Math.max(1, dp(a, 1.0f)), dp(a, Math.min(12f, skinRadiusDp))));
-            FrameLayout.LayoutParams hlp = (FrameLayout.LayoutParams) topHudBar.getLayoutParams();
-            if (hlp != null) {
-                hlp.topMargin = dp(a, 12f + skinOverscanYDp);
-                topHudBar.setLayoutParams(hlp);
-            }
+            updateTopHudLayoutUi(a, getEffectiveHudLevel());
             if (topHudText != null) {
                 topHudText.setTextColor(colTextPrimary);
-                topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.0f * skinFontScale);
+                topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP,
+                        (getEffectiveHudLevel() == 2 ? 10.8f : 12.0f) * skinFontScale);
+            }
+            if (topHudHealthText != null) {
+                topHudHealthText.setTextColor(colTextSecondary);
+                topHudHealthText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f * skinFontScale);
+            }
+            if (topHudGraph != null) {
+                topHudGraph.setAccentColor(colAccent);
             }
             syncTopHudVisibilityUi();
+        }
+        if (quickZapBar != null) {
+            quickZapBar.setBackground(makeRoundedBg(
+                    colInfobarBg, colInfobarBorder, Math.max(1, dp(a, 1.2f)), dp(a, Math.max(8f, skinRadiusDp))));
+            FrameLayout.LayoutParams qzLp = (FrameLayout.LayoutParams) quickZapBar.getLayoutParams();
+            if (qzLp != null) {
+                qzLp.bottomMargin = dp(a, 22f + skinOverscanYDp);
+                quickZapBar.setLayoutParams(qzLp);
+            }
+            if (qzChannel != null) qzChannel.setTextColor(colAccent);
+            if (qzNowTitle != null) qzNowTitle.setTextColor(colTextPrimary);
+            if (qzRem != null) qzRem.setTextColor(colTextSecondary);
         }
         if (trackPanel != null) {
             trackPanel.setBackground(makeRoundedBg(
@@ -3698,6 +5046,12 @@ public class TvExoController {
             JSONObject obj = new JSONObject(skinJson);
             skinInfobarStyle = obj.optString("infobar_style", "classic");
             skinTopHudWanted = obj.optBoolean("top_hud", false);
+            skinHudLevel = obj.has("hud_level")
+                    ? Math.max(0, Math.min(2, obj.optInt("hud_level", 0)))
+                    : (skinTopHudWanted ? 1 : 0);
+            int prefDef = (skinHudLevel > 0) ? skinHudLevel : 2;
+            skinHudPreferredLevel = (obj.optInt("hud_preferred_level", prefDef) == 1) ? 1 : 2;
+            hudUserLevel = -1;
             topHudUserOverride = false;
             skinRadiusDp = (float) obj.optDouble("radius_dp", 12.0);
             skinOverscanXDp = (float) obj.optDouble("overscan_x_dp", 0.0);
@@ -3730,6 +5084,11 @@ public class TvExoController {
                 badgeAudio = bd.optBoolean("audio", true);
                 badgeDrop = bd.optBoolean("drop", true);
                 badgeEngine = bd.optBoolean("engine", true);
+                badgeHdr = bd.optBoolean("hdr", true);
+                badgeAtmos = bd.optBoolean("atmos", true);
+                badgeSignal = bd.optBoolean("signal", true);
+                badgeBuffer = bd.optBoolean("buffer", true);
+                badgeGraph = bd.optBoolean("graph", true);
             }
         } catch (Throwable t) {
             Log.w(TAG, "applySkinConfig parse error", t);
@@ -3746,20 +5105,7 @@ public class TvExoController {
     }
 
     public static boolean toggleTopHud() {
-        topHudUserOverride = true;
-        topHudUserState = !shouldShowTopHud();
-        final boolean nowOn = topHudUserState;
-        final Activity activity = getActivity();
-        if (activity != null) {
-            activity.runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    syncTopHudVisibilityUi();
-                    showTopPillUi(nowOn ? "HUD telemetrii: WŁ" : "HUD telemetrii: WYŁ", 1800);
-                }
-            });
-        }
-        return nowOn;
+        return toggleHudMode(0) > 0;
     }
 
     public static boolean isTopHudVisible() {
@@ -5428,6 +6774,21 @@ public class TvExoController {
                     sb.append(String.format(Locale.US, " (%.1f Mbps)", vBitrate / 1000000.0));
                 }
             }
+            Format hdrFmt = (vf != null && vf.colorInfo != null) ? vf : trackVf;
+            String detHdr = "";
+            String vCodecs = (hdrFmt != null && hdrFmt.codecs != null) ? hdrFmt.codecs.toLowerCase(Locale.ROOT) : "";
+            if (vCodecs.startsWith("dvhe") || vCodecs.startsWith("dvh1")) {
+                detHdr = "Dolby Vision";
+            } else if (hdrFmt != null && hdrFmt.colorInfo != null) {
+                int tr = hdrFmt.colorInfo.colorTransfer;
+                if (tr == C.COLOR_TRANSFER_ST2084) detHdr = "HDR10";
+                else if (tr == C.COLOR_TRANSFER_HLG) detHdr = "HLG";
+            }
+            lastHdrTag = detHdr;
+            if (badgeHdr && !detHdr.isEmpty()) {
+                if (sb.length() > 0) sb.append("  •  ");
+                sb.append(detHdr);
+            }
 
             Format effAf = audioDisabled ? null : (af != null ? af : trackAf);
             if (effAf != null) {
@@ -5461,6 +6822,15 @@ public class TvExoController {
                 }
                 if (audioCount > 1) {
                     ab.append(" (").append(audioCount).append(" aud)");
+                }
+                String aMime = (effAf.sampleMimeType != null) ? effAf.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                String aCodecs = (effAf.codecs != null) ? effAf.codecs.toLowerCase(Locale.ROOT) : "";
+                String aLabel = (effAf.label != null) ? effAf.label.toLowerCase(Locale.ROOT) : "";
+                boolean isAtmos = aMime.contains("eac3-joc") || aCodecs.contains("ec+3") || aCodecs.contains("joc") || aLabel.contains("atmos");
+                lastAtmosTag = isAtmos ? "ATMOS" : "";
+                if (badgeAtmos && isAtmos) {
+                    if (ab.length() > 0) ab.append(" ");
+                    ab.append("ATMOS");
                 }
                 if (ab.length() > 0) {
                     if (sb.length() > 0) sb.append("   |   ");
@@ -5702,6 +7072,10 @@ public class TvExoController {
                 topHudBar.setVisibility(View.GONE);
                 uiHandler.removeCallbacks(hudTickRunnable);
             }
+            if (quickZapBar != null) {
+                quickZapBar.setVisibility(View.GONE);
+                uiHandler.removeCallbacks(hideQuickZapRunnable);
+            }
             if (infobar != null) {
                 infobar.setVisibility(View.GONE);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
@@ -5768,6 +7142,11 @@ public class TvExoController {
                         lastVideoFormat = null;
                         activeVideoDecoder = "";
                         activeAudioDecoder = "";
+                        lastHdrTag = "";
+                        lastAtmosTag = "";
+                        lastBitrateMbps = 0f;
+                        clearSignalInfo();
+                        if (topHudGraph != null) topHudGraph.clearSamples();
                         appliedSurfaceFrameRate = 0f;
                         initRetryCount = 0;
                         hasBeenReady = false;
@@ -5894,6 +7273,10 @@ public class TvExoController {
                     applyPiconUi(piconPath);
                     refreshDynamicInfobarUi();
 
+                    if (quickZapBar != null) {
+                        quickZapBar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    }
                     infobar.setVisibility(View.VISIBLE);
                     infobar.bringToFront();
 
@@ -5981,6 +7364,10 @@ public class TvExoController {
                     if (ibHint != null) {
                         ibHint.setText(ibHintText);
                     }
+                    if (quickZapBar != null) {
+                        quickZapBar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    }
                     refreshDynamicInfobarUi();
                     infobar.setVisibility(View.VISIBLE);
                     infobar.bringToFront();
@@ -6029,7 +7416,13 @@ public class TvExoController {
                     if (videoView != null) videoView.setVisibility(View.GONE);
                     if (videoContainer != null) videoContainer.setVisibility(View.GONE);
                     if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (quickZapBar != null) {
+                        quickZapBar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    }
                     if (topHudBar != null) topHudBar.setVisibility(View.GONE);
+                    if (topHudGraph != null) topHudGraph.clearSamples();
+                    clearSignalInfo();
                     if (ibEngineBadge != null) ibEngineBadge.setVisibility(View.GONE);
                     if (trackPanel != null) trackPanel.setVisibility(View.GONE);
                     if (topPill != null) topPill.setVisibility(View.GONE);
@@ -6073,7 +7466,13 @@ public class TvExoController {
                     if (videoView != null) videoView.setVisibility(View.GONE);
                     if (videoContainer != null) videoContainer.setVisibility(View.GONE);
                     if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (quickZapBar != null) {
+                        quickZapBar.setVisibility(View.GONE);
+                        uiHandler.removeCallbacks(hideQuickZapRunnable);
+                    }
                     if (topHudBar != null) topHudBar.setVisibility(View.GONE);
+                    if (topHudGraph != null) topHudGraph.clearSamples();
+                    clearSignalInfo();
                     if (ibEngineBadge != null) ibEngineBadge.setVisibility(View.GONE);
                     if (trackPanel != null) trackPanel.setVisibility(View.GONE);
                     if (topPill != null) topPill.setVisibility(View.GONE);
@@ -6109,6 +7508,7 @@ public class TvExoController {
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
                 uiHandler.removeCallbacks(hudTickRunnable);
+                uiHandler.removeCallbacks(hideQuickZapRunnable);
                 try {
                     releaseExoPlayerUi();
                 } catch (Throwable ignored) {
@@ -6218,11 +7618,29 @@ def _patch_python_activity(dist_dir):
         print(f"[HOOK] UWAGA: nie znaleziono {pa}")
         return
     text = pa.read_text(encoding="utf-8")
-    if "TV_KEY_FIELDS_V17_BEGIN" in text and "TV_DISPATCH_V17_BEGIN" in text:
-        print("[HOOK] PythonActivity.java już ma obsługę pilota Android TV v1.7")
+    if "TV_KEY_FIELDS_V27_BEGIN" in text and "TV_DISPATCH_V27_BEGIN" in text:
+        print("[HOOK] PythonActivity.java już ma obsługę pilota Android TV v2.7 (Long-OK)")
         return
 
-    # Jeśli istniejący dist ma starą wersję patcha (v1.4-v1.6), usuń stary blok i wstaw v1.7
+    # Usuń poprzednią wersję patcha (v1.7-v2.5) jeśli istnieje w reużywanym dist
+    if "TV_KEY_FIELDS_V17_BEGIN" in text:
+        text = re.sub(
+            r"\s*// TV_KEY_FIELDS_V17_BEGIN.*?// TV_KEY_FIELDS_V17_END\s*",
+            "\n",
+            text,
+            count=1,
+            flags=re.DOTALL,
+        )
+    if "TV_DISPATCH_V17_BEGIN" in text:
+        text = re.sub(
+            r"\s*// TV_DISPATCH_V17_BEGIN.*?// TV_DISPATCH_V17_END\s*",
+            "\n",
+            text,
+            count=1,
+            flags=re.DOTALL,
+        )
+
+    # Jeśli istniejący dist ma bardzo starą wersję patcha (v1.4-v1.6)
     if "pollTvKey()" in text:
         text = re.sub(
             r"\s*private static final java\.util\.concurrent\.ConcurrentLinkedQueue<Integer> tvKeyQueue =.*?default:\s*return false;\s*\}\s*\}\s*",
@@ -6266,12 +7684,11 @@ def _patch_python_activity(dist_dir):
             count=1,
         )
 
-    if "TV_KEY_FIELDS_V17_BEGIN" not in text or "TV_DISPATCH_V17_BEGIN" not in text:
-        # Inna wersja p4a mogła zmienić PythonActivity.java — lepiej przerwać build niż wydać APK bez pilota
-        raise RuntimeError(f"[HOOK] Nie udało się wstawić obsługi pilota Android TV do {pa}")
+    if "TV_KEY_FIELDS_V27_BEGIN" not in text or "TV_DISPATCH_V27_BEGIN" not in text:
+        raise RuntimeError(f"[HOOK] Nie udało się wstawić obsługi pilota Android TV v2.7 do {pa}")
 
     pa.write_text(text, encoding="utf-8")
-    print(f"[HOOK] Dodano przechwytywanie pilota Android TV do: {pa}")
+    print(f"[HOOK] Dodano przechwytywanie pilota Android TV v2.7 (Long-OK) do: {pa}")
 
 
 def _write_tv_vlc_controller(dist_dir):
@@ -6279,7 +7696,7 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.5 (Skórki + HUD + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.7 (Skórki + HUD + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
 
 
 def _write_tv_exo_controller(dist_dir):
@@ -6287,7 +7704,7 @@ def _write_tv_exo_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvExoController.java"
     target.write_text(TV_EXO_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.5 (HW + Tunneled + Skórki + HUD + AFR 50Hz + VOD/Nagrania): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.7 (HW + Tunneled + Skórki + HUD + AFR 50Hz + VOD/Nagrania): {target}")
 
 
 def _slim_gradle(dist_dir):
