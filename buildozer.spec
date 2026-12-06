@@ -3,10 +3,10 @@ title = Enigma2 TV
 package.name = enigma2tv
 package.domain = pl.dom.enigma
 source.dir = .
-source.include_exts = py,png,jpg,kv,atlas
-source.exclude_dirs = venv, tests, bin, .buildozer, .git, backup_v1.0, backup_v1.1, backup_v1.2, backup_v1.3, backup_v1.4, backup_v1.51, backup_v1.52, backup_v1.6, backup_v1.7, backup_v1.71, backup_v1.8, backup_v1.81, backup_v1.9, backup_v1.91, backup_v1.95, backup_v2.0, backup_v2.1, backup_v2.2, screenshots, .github
-version = 2.2
-android.numeric_version = 1024220
+source.include_exts = py,png,jpg,kv,atlas,json
+source.exclude_dirs = venv, tests, bin, .buildozer, .git, backup_v1.0, backup_v1.1, backup_v1.2, backup_v1.3, backup_v1.4, backup_v1.51, backup_v1.52, backup_v1.6, backup_v1.7, backup_v1.71, backup_v1.8, backup_v1.81, backup_v1.9, backup_v1.91, backup_v1.95, backup_v2.0, backup_v2.1, backup_v2.2, backup_v2.3, backup_v2.4, backup_v2.5, screenshots, .github
+version = 2.5
+android.numeric_version = 1024250
 
 requirements = python3,kivy,pyjnius,openssl,certifi
 icon.filename = %(source.dir)s/icon.png
@@ -16,7 +16,7 @@ android.presplash_color = #040506
 orientation = landscape
 fullscreen = 1
 
-android.permissions = INTERNET,ACCESS_NETWORK_STATE,WAKE_LOCK,REQUEST_INSTALL_PACKAGES
+android.permissions = INTERNET,ACCESS_NETWORK_STATE,WAKE_LOCK,REQUEST_INSTALL_PACKAGES,READ_EXTERNAL_STORAGE
 android.api = 34
 android.minapi = 24
 android.archs = armeabi-v7a, arm64-v8a

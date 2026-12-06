@@ -35,12 +35,26 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 from kivy.utils import escape_markup, platform
 
+from theme_manager import (
+    AFR_MODES,
+    HUD_MODES,
+    SKIN_PRESETS,
+    ThemeManager,
+    afr_mode_label,
+    hud_mode_label,
+    normalize_afr_mode,
+    normalize_hud_mode,
+    normalize_skin_id,
+    skin_label,
+)
+from recordings_screen import RecordingsScreen, ResumeStore, TimerAddModal
+
 if platform not in ("android", "ios"):
     Window.size = (1280, 720)
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "2.2"
+APP_VERSION = "2.5"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -99,6 +113,7 @@ CUSTOM_REMOTE_ACTIONS = [
     ("player_epg", "player", "TV: Przewodnik EPG", "EPG"),
     ("player_menu", "player", "TV: Konfiguracja dekodera (Menu)", "Menu"),
     ("player_bouquets", "player", "TV: Bukiety i Ustawienia", "Bukiety"),
+    ("player_hud", "player", "TV: Przełącz pasek telemetrii HUD", "HUD"),
     ("list_channels", "list", "Lista: Lista kanałów (aktywny)", "Lista kanałów"),
     ("list_bouquets", "list", "Lista: Bukiety i Ustawienia", "Bukiety/Ustawienia"),
     ("list_settings", "list", "Lista: Konfiguracja dekodera (Menu)", "Menu"),
@@ -110,6 +125,8 @@ CUSTOM_REMOTE_ACTIONS = [
     ("list_page_down", "list", "Lista: Strona w dół", "Strona +"),
     ("list_bouquet_next", "list", "Lista: Następny bukiet", "Bukiet +"),
     ("list_bouquet_prev", "list", "Lista: Poprzedni bukiet", "Bukiet -"),
+    ("list_recordings", "list", "Lista: Nagrania (HDD/NAS) i Timery", "Nagrania"),
+    ("list_skin_next", "list", "Lista: Szybka zmiana skórki", "Skórka"),
 ]
 
 CUSTOM_ACTION_META = {
@@ -127,6 +144,7 @@ DEFAULT_CUSTOM_KEYMAP_ANDROID = {
     "player_epg": "RIGHT",
     "player_menu": "MENU",
     "player_bouquets": "",
+    "player_hud": "INFO",
     "list_channels": "",
     "list_bouquets": "RED",
     "list_settings": "BLUE",
@@ -138,6 +156,8 @@ DEFAULT_CUSTOM_KEYMAP_ANDROID = {
     "list_page_down": "CH_DOWN",
     "list_bouquet_next": "",
     "list_bouquet_prev": "",
+    "list_recordings": "",
+    "list_skin_next": "",
 }
 
 DEFAULT_CUSTOM_KEYMAP_ENIGMA2 = {
@@ -150,6 +170,7 @@ DEFAULT_CUSTOM_KEYMAP_ENIGMA2 = {
     "player_epg": "GUIDE",
     "player_menu": "MENU",
     "player_bouquets": "GREEN",
+    "player_hud": "INFO",
     "list_channels": "RED",
     "list_bouquets": "GREEN",
     "list_settings": "YELLOW",
@@ -161,6 +182,8 @@ DEFAULT_CUSTOM_KEYMAP_ENIGMA2 = {
     "list_page_down": "RIGHT",
     "list_bouquet_next": "CH_UP",
     "list_bouquet_prev": "CH_DOWN",
+    "list_recordings": "",
+    "list_skin_next": "",
 }
 
 ANDROID_KC_TO_KEY_ID = {
@@ -978,6 +1001,47 @@ class DesktopVLCBackend:
     def set_auto_refresh_rate(self, enabled):
         pass
 
+    def set_afr_mode(self, mode):
+        pass
+
+    def apply_skin_config(self, skin_json):
+        pass
+
+    def toggle_top_hud(self):
+        return False
+
+    def set_vod_mode(self, enabled):
+        pass
+
+    def toggle_pause(self):
+        return False
+
+    def seek_to_ms(self, pos_ms):
+        pass
+
+    def seek_by_ms(self, delta_ms):
+        pass
+
+    def get_position_ms(self):
+        return 0
+
+    def get_duration_ms(self):
+        return 0
+
+    def play_recording_fullscreen(self, url, title, duration_sec=0, start_pos_ms=0, infobar_data=None):
+        vlc = self._find_vlc()
+        if not vlc:
+            return False, f"Nie znaleziono VLC. URL: {url}"
+        self._kill_previous()
+        cmd = [vlc, "--fullscreen", "--no-video-title-show"]
+        if start_pos_ms and int(start_pos_ms) >= 1000:
+            cmd.append(f"--start-time={int(start_pos_ms) // 1000}")
+        cmd.append(url)
+        self._proc = subprocess.Popen(cmd)
+        self.current_sref = ""
+        self.is_playing = True
+        return True, f"Nagranie VLC: {title}"
+
     def play_pig(self, url, sref, name, widget=None):
         vlc = self._find_vlc()
         if not vlc:
@@ -1075,7 +1139,9 @@ class AndroidLibVLCBackend:
         self._video_engine = "vlc"
         self._infobar_hint = ""
         self._deinterlace_mode = "off"
+        self._afr_mode = "auto"
         self._auto_refresh_rate = True
+        self._skin_json = ""
 
     def _apply_ctrl_settings(self, ctrl):
         if not ctrl:
@@ -1090,9 +1156,17 @@ class AndroidLibVLCBackend:
         except Exception:
             pass
         try:
-            ctrl.setAutoRefreshRate(bool(self._auto_refresh_rate))
+            ctrl.setAfrMode(self._afr_mode)
         except Exception:
-            pass
+            try:
+                ctrl.setAutoRefreshRate(self._afr_mode != "off")
+            except Exception:
+                pass
+        if self._skin_json:
+            try:
+                ctrl.applySkinConfig(self._skin_json)
+            except Exception:
+                pass
         if self._video_engine in ("exo_hw", "exo_tunneled"):
             try:
                 ctrl.setTunnelingMode(self._video_engine == "exo_tunneled")
@@ -1231,13 +1305,81 @@ class AndroidLibVLCBackend:
             except Exception:
                 pass
 
-    def set_auto_refresh_rate(self, enabled):
-        self._auto_refresh_rate = bool(enabled)
+    def set_afr_mode(self, mode):
+        self._afr_mode = normalize_afr_mode(mode)
+        self._auto_refresh_rate = (self._afr_mode != "off")
         if self.is_embedded and self._ctrl:
             try:
-                self._ctrl.setAutoRefreshRate(self._auto_refresh_rate)
+                self._ctrl.setAfrMode(self._afr_mode)
+            except Exception:
+                try:
+                    self._ctrl.setAutoRefreshRate(self._auto_refresh_rate)
+                except Exception:
+                    pass
+
+    def set_auto_refresh_rate(self, enabled):
+        self.set_afr_mode("auto" if enabled else "off")
+
+    def apply_skin_config(self, skin_json):
+        self._skin_json = str(skin_json or "")
+        if self.is_embedded and self._ctrl and self._skin_json:
+            try:
+                self._ctrl.applySkinConfig(self._skin_json)
             except Exception:
                 pass
+
+    def toggle_top_hud(self):
+        if self.is_embedded and self._ctrl:
+            try:
+                return bool(self._ctrl.toggleTopHud())
+            except Exception:
+                return False
+        return False
+
+    def set_vod_mode(self, enabled):
+        if self.is_embedded and self._ctrl:
+            try:
+                self._ctrl.setVodMode(bool(enabled))
+            except Exception:
+                pass
+
+    def toggle_pause(self):
+        if self.is_embedded and self._ctrl:
+            try:
+                return bool(self._ctrl.togglePause())
+            except Exception:
+                return False
+        return False
+
+    def seek_to_ms(self, pos_ms):
+        if self.is_embedded and self._ctrl:
+            try:
+                self._ctrl.seekToMs(int(max(0, pos_ms)))
+            except Exception:
+                pass
+
+    def seek_by_ms(self, delta_ms):
+        if self.is_embedded and self._ctrl:
+            try:
+                self._ctrl.seekByMs(int(delta_ms))
+            except Exception:
+                pass
+
+    def get_position_ms(self):
+        if self.is_embedded and self._ctrl:
+            try:
+                return int(self._ctrl.getPositionMs())
+            except Exception:
+                return 0
+        return 0
+
+    def get_duration_ms(self):
+        if self.is_embedded and self._ctrl:
+            try:
+                return int(self._ctrl.getDurationMs())
+            except Exception:
+                return 0
+        return 0
 
     def sync_pig_widget(self, widget):
         if not self.is_embedded or not self.is_playing or not self._ctrl or not widget:
@@ -1252,6 +1394,7 @@ class AndroidLibVLCBackend:
         if not self._ensure_init():
             self._open_intent(url)
             return True, f"Otwarto w zewnętrznym odtwarzaczu: {name}"
+        self.set_vod_mode(False)
         fx, fy, fw, fh = self._widget_norm_bounds(widget)
         self.current_sref = sref
         self.is_playing = True
@@ -1267,6 +1410,7 @@ class AndroidLibVLCBackend:
         if not self._ensure_init():
             self._open_intent(url)
             return False, f"Otwarto w zewnętrznym odtwarzaczu: {name}"
+        self.set_vod_mode(False)
         self.current_sref = sref
         self.is_playing = True
         allow_deint = (self._deinterlace_mode != "off") and (not is_uhd_4k_channel(name, sref))
@@ -1277,6 +1421,25 @@ class AndroidLibVLCBackend:
         if infobar_data:
             self.show_infobar_rich(infobar_data, 6.0)
         return True, f"Fullscreen: {name} (łączenie...)"
+
+    def play_recording_fullscreen(self, url, title, duration_sec=0, start_pos_ms=0, infobar_data=None):
+        if not self._ensure_init():
+            self._open_intent(url)
+            return False, f"Otwarto w zewnętrznym odtwarzaczu: {title}"
+        self.current_sref = ""
+        self.is_playing = True
+        self.set_vod_mode(True)
+        allow_deint = (self._deinterlace_mode != "off") and (not is_uhd_4k_channel(title, ""))
+        try:
+            self._ctrl.playWithOptions(url, 0.0, 0.0, 1.0, 1.0, True, bool(allow_deint))
+            if start_pos_ms and int(start_pos_ms) >= 1000:
+                self._ctrl.seekToMs(int(start_pos_ms))
+        except Exception as e:
+            self.set_vod_mode(False)
+            return False, f"Błąd startu nagrania: {e}"
+        if infobar_data:
+            self.show_infobar_rich(infobar_data, 6.0)
+        return True, f"Nagranie: {title}"
 
     def show_infobar_rich(self, data, duration=6.0):
         if not self.is_embedded or not self._ctrl or not data:
@@ -1454,6 +1617,19 @@ class EnigmaFrame(BoxLayout):
             self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=lw)
         self.bind(pos=self._redraw, size=self._redraw)
 
+    def apply_theme_style(self, bg=None, border=None, radius=None, lw=None, grad_tex=None):
+        if bg is not None:
+            self._bg_col.rgba = (1, 1, 1, 1) if grad_tex is not None else bg
+        self._bg_rect.texture = grad_tex
+        if border is not None:
+            self._bd_col.rgba = border
+        if radius is not None:
+            self._r = dp(radius)
+            self._bg_rect.radius = [self._r]
+        if lw is not None:
+            self._bd_line.width = lw
+        self._redraw()
+
     def _redraw(self, *args):
         self._bg_rect.pos, self._bg_rect.size = self.pos, self.size
         self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, self._r)
@@ -1617,14 +1793,16 @@ class EncryptedStreamModal(ModalView):
 
 class E2iAudioVariantModal(ModalView):
     """Wybór strumienia o najwyższej rozdzielczości na liście kanałów (nie zasłania PIG)."""
-    def __init__(self, channel_name, variants, current_idx, on_select, **kwargs):
+    def __init__(self, channel_name, variants, current_idx, on_select, open_on_left=False, **kwargs):
         row_h = dp(42)
         list_h = min(dp(340), max(dp(90), len(variants) * (row_h + dp(5))))
         total_h = min(Window.height * 0.88, dp(155) + list_h)
+        pos_h = {"x": 0.015, "center_y": 0.5} if open_on_left else {"right": 0.98, "center_y": 0.5}
+        w_hint = 0.54 if open_on_left else 0.58
         super().__init__(
-            size_hint=(0.58, None),
+            size_hint=(w_hint, None),
             height=total_h,
-            pos_hint={"right": 0.98, "center_y": 0.5},
+            pos_hint=pos_h,
             background_color=(0, 0, 0, 0.55),
             **kwargs,
         )
@@ -2195,7 +2373,7 @@ class PillButton(ButtonBehavior, BoxLayout):
         super().__init__(**kwargs)
         self._underline = underline
         self._default_accent = accent
-        self.padding = (dp(10), dp(4))
+        self.padding = (dp(3), dp(4)) if underline else (dp(10), dp(4))
         with self.canvas.before:
             self._bg_col = Color(0.07, 0.08, 0.11, 0.95 if not underline else 0.0)
             self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(7)])
@@ -2646,8 +2824,16 @@ class ChannelRowWidget(ButtonBehavior, BoxLayout):
         else:
             self.progress.set_progress(0.0, visible=False)
 
-        ch_hex, epg_hex = ("#5CC8FF", "#73B9D9") if selected else ("#F2F5FA", "#A6B0BD")
-        live_dot = "[color=#4CE08A]● [/color]" if (is_live and not is_enc) else ""
+        tm = getattr(self, "_theme", None)
+        if tm is not None:
+            ch_hex = tm.hex_color("accent") if selected else tm.hex_color("text_primary")
+            epg_hex = tm.hex_color("accent_secondary") if selected else tm.hex_color("text_secondary")
+            dot_hex = tm.hex_color("live_dot")
+            self.num_lbl.color = tm.color("accent") if selected else tm.color("text_primary")
+        else:
+            ch_hex, epg_hex = ("#5CC8FF", "#73B9D9") if selected else ("#F2F5FA", "#A6B0BD")
+            dot_hex = "#4CE08A"
+        live_dot = f"[color={dot_hex}]● [/color]" if (is_live and not is_enc) else ""
         sn, se = escape_markup(name), escape_markup(epg_title)
         self.text_lbl.text = f"{live_dot}[color={ch_hex}]{sn}[/color]" + (f"  [color={epg_hex}]{se}[/color]" if se else "")
         self._set_selected(selected)
@@ -2655,14 +2841,156 @@ class ChannelRowWidget(ButtonBehavior, BoxLayout):
         self.picon_img.texture, self.picon_img.opacity = None, 0
         picon_manager.get_picon(sref, name, self._on_picon_ready)
 
+    def apply_theme(self, tm):
+        self._theme = tm
+        if not tm:
+            return
+        self._sel_rect.radius = [dp(tm.metric("radius_item", 5.0))]
+        self.num_lbl.font_size = sp(tm.font_size(14.0 if tm.layout_mode() == "compact_telemetry" else 14.5))
+        self.text_lbl.font_size = sp(tm.font_size(14.0 if tm.layout_mode() == "compact_telemetry" else 15.0))
+        if tm.layout_mode() == "compact_telemetry":
+            self.padding = (dp(6), dp(1))
+            self.spacing = dp(6)
+        elif tm.layout_mode() == "modern_ott":
+            self.padding = (dp(12), dp(3))
+            self.spacing = dp(10)
+        else:
+            self.padding = (dp(8), dp(2))
+            self.spacing = dp(8)
+
     def _on_picon_ready(self, sref, tex):
         if sref == self.current_sref and not self.is_marker:
             self.picon_img.texture = tex
             self.picon_img.opacity = 1 if tex else 0
 
     def _set_selected(self, sel):
-        self._sel_col.rgba = C_SEL_BG if sel else (0, 0, 0, 0)
-        self._line_col.rgba = (0.35, 0.72, 0.95, 0.55) if sel else (0, 0, 0, 0)
+        tm = getattr(self, "_theme", None)
+        if tm is not None:
+            self._sel_col.rgba = tm.color("bg_sel") if sel else (0, 0, 0, 0)
+            ac = tm.color("accent")
+            self._line_col.rgba = (ac[0], ac[1], ac[2], 0.62) if sel else (0, 0, 0, 0)
+        else:
+            self._sel_col.rgba = C_SEL_BG if sel else (0, 0, 0, 0)
+            self._line_col.rgba = (0.35, 0.72, 0.95, 0.55) if sel else (0, 0, 0, 0)
+
+
+class PiconTileWidget(ButtonBehavior, BoxLayout):
+    """Ultralekki kafelek kanału dla skórki Picon Wall (stała pula — 60 FPS na Android TV)."""
+    def __init__(self, slot_idx, on_slot_click, **kwargs):
+        super().__init__(orientation="vertical", padding=(dp(8), dp(6)), spacing=dp(4), **kwargs)
+        self.slot_idx = slot_idx
+        self.on_slot_click = on_slot_click
+        self.current_sref = ""
+        self.is_marker = False
+        self._theme = None
+        self._r = dp(10)
+
+        with self.canvas.before:
+            self._bg_col = Color(0.050, 0.055, 0.086, 0.94)
+            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
+            self._bd_col = Color(0.250, 0.300, 0.440, 0.45)
+            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=1.1)
+        self.bind(pos=self._redraw, size=self._redraw)
+
+        self.picon_img = Image(allow_stretch=True, keep_ratio=True, opacity=0, size_hint_y=0.68)
+        self.add_widget(self.picon_img)
+
+        self.progress = GradientProgressBar(framed=False, size_hint_y=None, height=dp(4))
+        self.add_widget(self.progress)
+
+        self.title_lbl = make_label("", 12.5, C_WHITE, halign="center", bold=True, markup=True,
+                                    size_hint_y=None, height=dp(20))
+        self.add_widget(self.title_lbl)
+
+    def _redraw(self, *args):
+        self._bg_rect.pos = self.pos
+        self._bg_rect.size = self.size
+        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, self._r)
+
+    def apply_theme(self, tm):
+        self._theme = tm
+        if not tm:
+            return
+        self._r = dp(tm.metric("radius_item", 10.0))
+        self._bg_rect.radius = [self._r]
+        self.title_lbl.font_size = sp(tm.font_size(12.0))
+        self._redraw()
+
+    def on_release(self):
+        if not self.is_marker and self.current_sref:
+            self.on_slot_click(self.slot_idx)
+
+    def bind_empty(self):
+        self.current_sref = ""
+        self.is_marker = False
+        self.picon_img.texture = None
+        self.picon_img.opacity = 0
+        self.progress.set_progress(0.0, visible=False)
+        self.title_lbl.text = ""
+        self._bg_col.rgba = (0, 0, 0, 0)
+        self._bd_col.rgba = (0, 0, 0, 0)
+
+    def bind_marker(self, title):
+        self.current_sref = ""
+        self.is_marker = True
+        self.picon_img.texture = None
+        self.picon_img.opacity = 0
+        self.progress.set_progress(0.0, visible=False)
+        t = escape_markup(clean_epg_text(title, single_line=True))
+        ac_hex = self._theme.hex_color("accent") if self._theme else "#66C7F5"
+        self.title_lbl.text = f"[color={ac_hex}][b]» {t}[/b][/color]"
+        self._bg_col.rgba = self._theme.color("bg_panel", 0.55) if self._theme else (0.03, 0.035, 0.05, 0.55)
+        self._bd_col.rgba = self._theme.color("border_sub") if self._theme else (0.25, 0.30, 0.44, 0.45)
+        self._bd_line.width = 1.0
+
+    def bind_channel(self, item, selected, epg_event, picon_manager, is_live=False, is_blocked=None, key_mode=None):
+        self.is_marker = False
+        sref = item.get("sref", "")
+        name = clean_epg_text(item.get("name", ""), single_line=True)
+        num = item.get("num", 0)
+        self.current_sref = sref
+        is_enc = (key_mode == "red")
+
+        if epg_event and epg_event.get("title"):
+            self.progress.set_progress(epg_event.get("_progress", 0.0), visible=True)
+        else:
+            self.progress.set_progress(0.0, visible=False)
+
+        tm = self._theme
+        if tm is not None:
+            ch_hex = tm.hex_color("accent") if selected else tm.hex_color("text_primary")
+            dot_hex = tm.hex_color("live_dot")
+            if selected:
+                self._bg_col.rgba = tm.color("bg_sel")
+                self._bd_col.rgba = tm.color("accent")
+                self._bd_line.width = 2.0
+            else:
+                self._bg_col.rgba = tm.color("bg_card")
+                self._bd_col.rgba = tm.color("border_sub")
+                self._bd_line.width = 1.0
+        else:
+            ch_hex, dot_hex = ("#5CC8FF" if selected else "#F2F5FA"), "#4CE08A"
+            self._bg_col.rgba = C_SEL_BG if selected else (0.05, 0.055, 0.086, 0.94)
+            self._bd_col.rgba = C_CYAN if selected else (0.25, 0.30, 0.44, 0.45)
+            self._bd_line.width = 2.0 if selected else 1.0
+
+        prefix = ""
+        if is_live and not is_enc:
+            prefix = f"[color={dot_hex}]● [/color]"
+        elif key_mode == "green":
+            prefix = "[color=#3DE07A]◆ [/color]"
+        elif key_mode == "red":
+            prefix = "[color=#F0383D]✖ [/color]"
+        self.title_lbl.text = f"{prefix}[color={ch_hex}]{num}. {escape_markup(name)}[/color]"
+
+        self.picon_img.texture = None
+        self.picon_img.opacity = 0
+        picon_manager.get_picon(sref, name, self._on_picon_ready)
+
+    def _on_picon_ready(self, sref, tex):
+        if sref == self.current_sref and not self.is_marker:
+            self.picon_img.texture = tex
+            self.picon_img.opacity = 1 if tex else 0
 
 
 class EPGTableRow(ButtonBehavior, BoxLayout):
@@ -2700,12 +3028,16 @@ class EPGTableRow(ButtonBehavior, BoxLayout):
 
 
 class BouquetModal(ModalView):
-    """Menu bukietów i kolorowych opcji — otwiera się nad prawą kolumną, nie zasłania aktywnego PIG."""
+    """Menu bukietów i kolorowych opcji — otwiera się po stronie listy, nie zasłania aktywnego PIG."""
     def __init__(self, bouquets, current_idx, current_pig_mode, on_select, on_pig,
-                 on_toggle_pig_mode, on_epg, on_refresh, on_settings, on_exit, **kwargs):
+                 on_toggle_pig_mode, on_epg, on_refresh, on_settings, on_exit,
+                 on_recordings=None, on_timers=None, on_cycle_skin=None,
+                 current_skin_name="", open_on_left=False, **kwargs):
+        pos_h = {"x": 0.015, "center_y": 0.5} if open_on_left else {"right": 0.98, "center_y": 0.5}
+        w_hint = 0.54 if open_on_left else 0.58
         super().__init__(
-            size_hint=(0.58, 0.88),
-            pos_hint={"right": 0.98, "center_y": 0.5},
+            size_hint=(w_hint, 0.88),
+            pos_hint=pos_h,
             background_color=(0, 0, 0, 0.55),
             **kwargs,
         )
@@ -2713,27 +3045,42 @@ class BouquetModal(ModalView):
         self.bouquets = bouquets
         self.actions = [
             (
-                "▸  Podgląd PIP (bieżący kanał)", on_pig,
+                ">  Nagrania (HDD / NAS)", on_recordings or (lambda: None),
+                (0.06, 0.16, 0.22, 0.94), (0.26, 0.64, 0.86, 0.72),
+                (0.38, 0.82, 1.00, 1), (0.74, 0.94, 1.00, 1), (0.12, 0.34, 0.50, 0.98),
+            ),
+            (
+                ">  Zaplanowane Timery", on_timers or (lambda: None),
+                (0.10, 0.16, 0.10, 0.94), (0.36, 0.68, 0.36, 0.72),
+                (0.46, 0.88, 0.48, 1), (0.78, 0.98, 0.78, 1), (0.16, 0.36, 0.18, 0.98),
+            ),
+            (
+                f">  Skórka: {current_skin_name or 'Classic E2 FHD'}  (zmień)", on_cycle_skin or (lambda: None),
+                (0.16, 0.09, 0.22, 0.94), (0.64, 0.38, 0.86, 0.72),
+                (0.82, 0.56, 1.00, 1), (0.92, 0.82, 1.00, 1), (0.30, 0.16, 0.46, 0.98),
+            ),
+            (
+                ">  Podgląd PIP (bieżący kanał)", on_pig,
                 (0.17, 0.14, 0.04, 0.94), (0.65, 0.52, 0.14, 0.70),
                 (0.95, 0.78, 0.22, 1), (0.98, 0.89, 0.55, 1), (0.34, 0.26, 0.07, 0.98),
             ),
             (
-                f"▸  Tryb PIP: {pig_mode_label(current_pig_mode)}", on_toggle_pig_mode,
+                f">  Tryb PIP: {pig_mode_label(current_pig_mode)}", on_toggle_pig_mode,
                 (0.05, 0.17, 0.12, 0.94), (0.20, 0.62, 0.44, 0.70),
                 (0.28, 0.85, 0.58, 1), (0.64, 0.96, 0.78, 1), (0.09, 0.34, 0.24, 0.98),
             ),
             (
-                "▸  Pełny EPG (bieżący kanał)", on_epg,
+                ">  Pełny EPG (bieżący kanał)", on_epg,
                 (0.05, 0.13, 0.20, 0.94), (0.24, 0.58, 0.78, 0.70),
                 (0.35, 0.78, 0.98, 1), (0.70, 0.91, 1.00, 1), (0.10, 0.30, 0.46, 0.98),
             ),
             (
-                "▸  Odśwież listę bukietów", on_refresh,
+                ">  Odśwież listę bukietów", on_refresh,
                 (0.12, 0.09, 0.21, 0.94), (0.48, 0.38, 0.78, 0.70),
                 (0.68, 0.56, 0.98, 1), (0.85, 0.79, 1.00, 1), (0.24, 0.18, 0.44, 0.98),
             ),
             (
-                "▸  Ustawienia IP, logowania, proxy i PIP", on_settings,
+                ">  Ustawienia IP, skórek, AFR i PIP", on_settings,
                 (0.19, 0.11, 0.05, 0.94), (0.72, 0.44, 0.18, 0.70),
                 (0.96, 0.60, 0.24, 1), (1.00, 0.82, 0.60, 1), (0.38, 0.21, 0.08, 0.98),
             ),
@@ -2769,7 +3116,7 @@ class BouquetModal(ModalView):
             self.rows.append(row)
             self.row_styles.append(None)
 
-        sep_lbl = make_label("──  OPCJE I USTAWIENIA APLIKACJI  ──", 12, C_CYAN, halign="center",
+        sep_lbl = make_label("--  OPCJE I USTAWIENIA APLIKACJI  --", 12, C_CYAN, halign="center",
                              bold=True, size_hint_y=None, height=dp(24))
         box.add_widget(sep_lbl)
 
@@ -2899,12 +3246,17 @@ class SettingsScreen(Screen):
     IDX_VIDEO_ENGINE = 14
     IDX_PIG_MODE = 15
     IDX_DEINTERLACE = 16
-    IDX_AUTO_REFRESH = 17
+    IDX_AFR_MODE = 17
     IDX_REMOTE_MODE = 18
+    # Wygląd, skórki i HUD (v2.5)
+    IDX_SKIN = 19
+    IDX_TOP_HUD = 20
+    IDX_USER_SKIN = 21
+    IDX_EXPORT_SKIN = 22
     # Przyciski dolne
-    IDX_BTN_SAVE = 19
-    IDX_BTN_CANCEL = 20
-    IDX_BTN_EXIT = 21
+    IDX_BTN_SAVE = 23
+    IDX_BTN_CANCEL = 24
+    IDX_BTN_EXIT = 25
 
     EDITABLE_FIELDS = (
         IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
@@ -2918,7 +3270,7 @@ class SettingsScreen(Screen):
     )
     IP_FIELDS = (IDX_IP, IDX_BACKUP_IP)
     PORT_FIELDS = (IDX_WEB_PORT, IDX_STREAM_PORT, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT, IDX_E2I_PORT)
-    CHECKBOX_FIELDS = (IDX_STREAM_AUTH, IDX_BACKUP_STREAM_AUTH, IDX_AUTO_REFRESH)
+    CHECKBOX_FIELDS = (IDX_STREAM_AUTH, IDX_BACKUP_STREAM_AUTH, IDX_USER_SKIN)
 
     FIELD_NAMES = {
         IDX_IP: "Adres IP dekodera podstawowego",
@@ -2947,6 +3299,9 @@ class SettingsScreen(Screen):
         self.video_engine_key = "vlc"
         self.pig_mode_key = "follow"
         self.deinterlace_mode_key = "off"
+        self.afr_mode_key = "auto"
+        self.skin_id_key = "classic_e2"
+        self.hud_mode_key = "auto"
         self.remote_mode_key = "android"
         self.custom_keymap_draft = dict(DEFAULT_CUSTOM_KEYMAP_ANDROID)
         self.active_modal = None
@@ -3073,13 +3428,29 @@ class SettingsScreen(Screen):
             "Konwertuj 25i na 50p (deinterlace — tylko LibVLC)", deinterlace_mode_label("off"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
-        self.auto_refresh_field = TVCheckboxField(
-            "Dopasuj odświeżanie ekranu (Auto 50/60 Hz)", checked=True,
-            on_text="WŁ (Auto)", off_text="WYŁ",
-            size_hint_y=None, height=chk_h,
+        self.afr_field = TVSettingField(
+            "Auto Frame Rate (AFR 50/60 Hz)", afr_mode_label("auto"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
         )
         self.remote_field = TVSettingField(
             "Tryb sterowania pilotem", remote_mode_label("android"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.skin_field = TVSettingField(
+            "Skórka wizualna (4 style)", skin_label("classic_e2"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.hud_field = TVSettingField(
+            "Górny pasek telemetrii (HUD)", hud_mode_label("auto"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.user_skin_field = TVCheckboxField(
+            "Własny motyw skin_user.json", checked=True,
+            on_text="WŁ (auto)", off_text="WYŁ",
+            size_hint_y=None, height=chk_h,
+        )
+        self.export_skin_field = TVSettingField(
+            "Plik skin_user.json (eksport / przeładuj)", "Naciśnij OK — zapisz szablon", "[OK] zapisz  [◄] przeładuj",
             size_hint_y=None, height=field_h,
         )
 
@@ -3101,14 +3472,19 @@ class SettingsScreen(Screen):
             self.video_engine_field,
             self.pig_field,
             self.deinterlace_field,
-            self.auto_refresh_field,
+            self.afr_field,
             self.remote_field,
+            self.skin_field,
+            self.hud_field,
+            self.user_skin_field,
+            self.export_skin_field,
         ]
 
         section_headers = {
             self.IDX_IP: ("──  DEKODER PODSTAWOWY  ──", C_CYAN),
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE I STEROWANIE  ──", C_MINT),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI I HUD (v2.5)  ──", (0.76, 0.62, 1.0, 1)),
         }
         for idx, fld in enumerate(self.fields):
             if idx in section_headers:
@@ -3258,12 +3634,20 @@ class SettingsScreen(Screen):
         self.deinterlace_mode_key = normalize_deinterlace_mode(cfg.get("deinterlace_mode", "off"))
         self.deinterlace_field.text = deinterlace_mode_label(self.deinterlace_mode_key)
 
-        self.auto_refresh_field.checked = bool(cfg.get("auto_refresh_rate", True))
+        self.afr_mode_key = app.get_afr_mode()
+        self.afr_field.text = afr_mode_label(self.afr_mode_key)
 
         rm = cfg.get("remote_mode", "android")
         self.remote_mode_key = rm if any(k == rm for k, _ in REMOTE_MODES) else "android"
         self.custom_keymap_draft = normalize_custom_keymap(cfg.get("custom_keymap"))
         self._update_remote_field_ui()
+
+        self.skin_id_key = app.get_skin_id()
+        self.skin_field.text = skin_label(self.skin_id_key)
+        self.hud_mode_key = app.get_hud_mode()
+        self.hud_field.text = hud_mode_label(self.hud_mode_key)
+        self.user_skin_field.checked = app.get_use_user_skin()
+        self._refresh_user_skin_status_label()
 
         self.status_lbl.text = ""
         self.zone = "fields"
@@ -3377,6 +3761,66 @@ class SettingsScreen(Screen):
         self.deinterlace_mode_key = keys[(idx + step) % len(keys)]
         self.deinterlace_field.text = deinterlace_mode_label(self.deinterlace_mode_key)
 
+    def _cycle_afr_mode(self, step):
+        keys = [k for k, _ in AFR_MODES]
+        idx = keys.index(self.afr_mode_key) if self.afr_mode_key in keys else 1
+        self.afr_mode_key = keys[(idx + step) % len(keys)]
+        self.afr_field.text = afr_mode_label(self.afr_mode_key)
+
+    def _cycle_skin_id(self, step):
+        keys = [k for k, _ in SKIN_PRESETS]
+        idx = keys.index(self.skin_id_key) if self.skin_id_key in keys else 0
+        self.skin_id_key = keys[(idx + step) % len(keys)]
+        self.skin_field.text = skin_label(self.skin_id_key)
+
+    def _cycle_hud_mode(self, step):
+        keys = [k for k, _ in HUD_MODES]
+        idx = keys.index(self.hud_mode_key) if self.hud_mode_key in keys else 0
+        self.hud_mode_key = keys[(idx + step) % len(keys)]
+        self.hud_field.text = hud_mode_label(self.hud_mode_key)
+
+    def _refresh_user_skin_status_label(self):
+        app = App.get_running_app()
+        tm = getattr(app, "theme_manager", None)
+        if tm and tm.user_skin_loaded:
+            self.export_skin_field.text = f"Aktywny: {os.path.basename(tm.user_skin_path)}  (OK = nadpisz szablon)"
+        elif tm and tm.user_skin_error:
+            self.export_skin_field.text = tm.user_skin_error
+        else:
+            self.export_skin_field.text = "Brak pliku — naciśnij OK, aby zapisać szablon"
+
+    def _export_user_skin_template(self):
+        app = App.get_running_app()
+        tm = getattr(app, "theme_manager", None)
+        if not tm:
+            return
+        try:
+            tm.apply(skin_id=self.skin_id_key, use_user_skin=False, hud_mode=self.hud_mode_key)
+            dest = tm.export_user_skin_template()
+            self.status_lbl.color = C_MINT
+            self.status_lbl.text = f"Zapisano szablon: {dest}"
+            self.export_skin_field.text = f"Zapisano: {dest}"
+        except Exception as e:
+            self.status_lbl.color = C_ERROR
+            self.status_lbl.text = f"Błąd zapisu skin_user.json: {e}"
+
+    def _reload_user_skin_now(self):
+        app = App.get_running_app()
+        tm = getattr(app, "theme_manager", None)
+        if not tm:
+            return
+        tm.apply(skin_id=self.skin_id_key, use_user_skin=self.user_skin_field.checked, hud_mode=self.hud_mode_key)
+        self._refresh_user_skin_status_label()
+        if tm.user_skin_error:
+            self.status_lbl.color = C_ERROR
+            self.status_lbl.text = tm.user_skin_error
+        elif tm.user_skin_loaded:
+            self.status_lbl.color = C_MINT
+            self.status_lbl.text = f"Załadowano: {tm.status_summary()}"
+        else:
+            self.status_lbl.color = C_CYAN
+            self.status_lbl.text = f"Brak pliku skin_user.json — aktywna skórka: {skin_label(self.skin_id_key)}"
+
     def _cycle_remote_mode(self, step, open_custom_if_selected=False):
         keys = [k for k, _ in REMOTE_MODES]
         idx = keys.index(self.remote_mode_key) if self.remote_mode_key in keys else 0
@@ -3462,6 +3906,18 @@ class SettingsScreen(Screen):
         elif idx == self.IDX_DEINTERLACE:
             self._cycle_deinterlace_mode(1)
             self.zone = "fields"
+        elif idx == self.IDX_AFR_MODE:
+            self._cycle_afr_mode(1)
+            self.zone = "fields"
+        elif idx == self.IDX_SKIN:
+            self._cycle_skin_id(1)
+            self.zone = "fields"
+        elif idx == self.IDX_TOP_HUD:
+            self._cycle_hud_mode(1)
+            self.zone = "fields"
+        elif idx == self.IDX_EXPORT_SKIN:
+            self.zone = "fields"
+            self._export_user_skin_template()
         elif idx == self.IDX_REMOTE_MODE:
             self.zone = "fields"
             if self.remote_mode_key == "custom":
@@ -3529,6 +3985,14 @@ class SettingsScreen(Screen):
                     self._cycle_pig_mode(1)
                 elif self.field_idx == self.IDX_DEINTERLACE:
                     self._cycle_deinterlace_mode(1)
+                elif self.field_idx == self.IDX_AFR_MODE:
+                    self._cycle_afr_mode(1)
+                elif self.field_idx == self.IDX_SKIN:
+                    self._cycle_skin_id(1)
+                elif self.field_idx == self.IDX_TOP_HUD:
+                    self._cycle_hud_mode(1)
+                elif self.field_idx == self.IDX_EXPORT_SKIN:
+                    self._export_user_skin_template()
                 elif self.field_idx == self.IDX_REMOTE_MODE:
                     self._cycle_remote_mode(1, open_custom_if_selected=False)
                 elif self.field_idx == self.IDX_BTN_SAVE:
@@ -3548,6 +4012,14 @@ class SettingsScreen(Screen):
                     self._cycle_pig_mode(-1)
                 elif self.field_idx == self.IDX_DEINTERLACE:
                     self._cycle_deinterlace_mode(-1)
+                elif self.field_idx == self.IDX_AFR_MODE:
+                    self._cycle_afr_mode(-1)
+                elif self.field_idx == self.IDX_SKIN:
+                    self._cycle_skin_id(-1)
+                elif self.field_idx == self.IDX_TOP_HUD:
+                    self._cycle_hud_mode(-1)
+                elif self.field_idx == self.IDX_EXPORT_SKIN:
+                    self._reload_user_skin_now()
                 elif self.field_idx == self.IDX_REMOTE_MODE:
                     self._cycle_remote_mode(-1, open_custom_if_selected=False)
                 elif self.field_idx == self.IDX_BTN_EXIT:
@@ -3570,6 +4042,18 @@ class SettingsScreen(Screen):
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_DEINTERLACE:
                     self._cycle_deinterlace_mode(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_AFR_MODE:
+                    self._cycle_afr_mode(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_SKIN:
+                    self._cycle_skin_id(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_TOP_HUD:
+                    self._cycle_hud_mode(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_EXPORT_SKIN:
+                    self._export_user_skin_template()
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_REMOTE_MODE:
                     if self.remote_mode_key == "custom":
@@ -3697,35 +4181,64 @@ class SettingsScreen(Screen):
             video_engine=self.video_engine_key,
             pig_mode=self.pig_mode_key,
             deinterlace_mode=self.deinterlace_mode_key,
-            auto_refresh_rate=self.auto_refresh_field.checked,
+            afr_mode=self.afr_mode_key,
+            skin_id=self.skin_id_key,
+            hud_mode=self.hud_mode_key,
+            use_user_skin=self.user_skin_field.checked,
             remote_mode=self.remote_mode_key,
             custom_keymap=self.custom_keymap_draft,
             e2i_proxy_port=e2i_port,
         )
+        app.apply_skin_settings()
         app.apply_remote_settings()
         app.root.current = "main"
         app.main_screen.load_bouquets()
 
 
 class FullscreenPlayerScreen(Screen):
-    """Ekran pełnoekranowy dla Android TV (obsługuje tryby pilota Android / Enigma2 / Własne)."""
+    """Ekran pełnoekranowy dla Android TV (Live TV + Nagrania VOD + HUD telemetrii)."""
     def __init__(self, video_backend, **kwargs):
         super().__init__(**kwargs)
         self.video_backend = video_backend
+        self.vod_mode = False
+        self.vod_item = None
+        self.vod_url = ""
+
+    def set_vod_session(self, movie_item=None, url=""):
+        self.vod_mode = bool(movie_item)
+        self.vod_item = movie_item
+        self.vod_url = url or ""
+
+    def _exit_vod(self, app):
+        app.save_active_vod_position()
+        self.vod_mode = False
+        self.vod_item = None
+        self.vod_url = ""
+        self.video_backend.set_vod_mode(False)
+        self.video_backend.hide()
+        app.root.current = "recordings"
+        app.recordings_screen._render_list()
+        app.recordings_screen._render_details()
 
     def _exit_to_main(self, app):
+        if self.vod_mode:
+            self._exit_vod(app)
+            return
         app._awaiting_e2i_audio_pick = False
         app.main_screen._e2i_var_req += 1
         app.root.current = "main"
 
     def _open_audio(self, app):
-        if app.main_screen.try_open_e2i_audio_selector(return_to_player=True):
+        if not self.vod_mode and app.main_screen.try_open_e2i_audio_selector(return_to_player=True):
             return
         self.video_backend.open_track_menu(0)
 
     def _exec_player_action(self, app, action):
         if action == "player_infobar":
             self.video_backend.toggle_infobar()
+            return True
+        if action == "player_hud":
+            self.video_backend.toggle_top_hud()
             return True
         if action == "player_list":
             self._exit_to_main(app)
@@ -3755,6 +4268,39 @@ class FullscreenPlayerScreen(Screen):
             Clock.schedule_once(lambda dt: app.main_screen.open_bouquet_modal(), 0.08)
             return True
         return False
+
+    def _handle_vod_dpad(self, app, key, kid):
+        if key == 27 or kid in ("BACK", "STOP"):
+            self._exit_vod(app)
+            return True
+        if key in (13, 271, 23):
+            self.video_backend.toggle_infobar()
+            return True
+        if key == 32 or kid in ("PLAY_PAUSE", "PLAY", "PAUSE"):
+            self.video_backend.toggle_pause()
+            return True
+        if key == 276 or kid == "REWIND":
+            self.video_backend.seek_by_ms(-30000)
+            return True
+        if key == 275 or kid == "FAST_FWD":
+            self.video_backend.seek_by_ms(30000)
+            return True
+        if key in (273, 280):
+            self.video_backend.seek_by_ms(300000)
+            return True
+        if key in (274, 281):
+            self.video_backend.seek_by_ms(-300000)
+            return True
+        if key in (ord("a"), ord("m")) or kid in ("AUDIO", "MENU"):
+            self.video_backend.open_track_menu(0)
+            return True
+        if key == ord("s") or kid == "SUBTITLES":
+            self.video_backend.open_track_menu(1)
+            return True
+        if key in (ord("h"), ord("i")) or kid == "INFO":
+            self.video_backend.toggle_top_hud()
+            return True
+        return True
 
     def handle_dpad(self, key, key_id=None):
         app = App.get_running_app()
@@ -3786,12 +4332,22 @@ class FullscreenPlayerScreen(Screen):
             self.video_backend.show_toast("Głośność", f"{v}%", 2.0)
             return True
 
-        rmode = app.get_remote_mode()
         kid = key_id or kivy_key_to_key_id(key)
+        if self.vod_mode:
+            return self._handle_vod_dpad(app, key, kid)
+
+        if key == 32 or kid in ("PLAY_PAUSE", "PLAY", "PAUSE"):
+            self.video_backend.toggle_pause()
+            return True
+
+        rmode = app.get_remote_mode()
 
         if rmode == "custom":
             act = app.resolve_custom_action("player", kid)
             if act and self._exec_player_action(app, act):
+                return True
+            if key == ord("h"):
+                self.video_backend.toggle_top_hud()
                 return True
             # Bezpieczny powrót do listy na WSTECZ, jeśli nie został inaczej przypisany
             if key == 27 or kid == "BACK":
@@ -3801,6 +4357,10 @@ class FullscreenPlayerScreen(Screen):
                 self._exec_player_action(app, "player_menu")
                 return True
             return False
+
+        if key == ord("h") or (rmode == "android" and kid == "INFO"):
+            self.video_backend.toggle_top_hud()
+            return True
 
         if rmode == "enigma2":
             if key in (27, 273, 274, ord("r")):
@@ -3821,8 +4381,11 @@ class FullscreenPlayerScreen(Screen):
             if key == ord("s"):
                 self.video_backend.open_track_menu(1)
                 return True
-            if key in (ord("e"), ord("i")):
+            if key == ord("e"):
                 app.open_epg_from("player")
+                return True
+            if key == ord("i") or kid == "INFO":
+                self.video_backend.toggle_top_hud()
                 return True
             if key == ord("m"):
                 app._awaiting_e2i_audio_pick = False
@@ -3839,7 +4402,7 @@ class FullscreenPlayerScreen(Screen):
                 return True
             return False
 
-        # Domyślny tryb "android" (identyczny z v1.6)
+        # Domyślny tryb "android" (identyczny z v1.6 + INFO/h przełącza HUD)
         if key == 27:
             self._exit_to_main(app)
             return True
@@ -3882,12 +4445,16 @@ class EPGScreen(Screen):
         self._lbtn_idx = 0
         self._left_timer = None
         self._epg_active_is_backup = False
+        self.active_modal = None
+        self._clock_ev = None
 
         root = BoxLayout(orientation="horizontal", padding=dp(14), spacing=dp(12))
+        self._root_box = root
 
         left_col = BoxLayout(orientation="vertical", size_hint_x=0.37, spacing=dp(6))
         left_box = EnigmaFrame(bg=C_PANEL, border=C_BORDER, radius=10, orientation="vertical",
                                padding=(dp(12), dp(8)), spacing=dp(5))
+        self._left_box = left_box
 
         self.left_ev_title = make_label("EPG", 18, C_CYAN, halign="center", size_hint_y=None, height=dp(26))
         self.left_ch_name = make_label("", 16.5, C_WHITE, halign="center", bold=True, size_hint_y=None, height=dp(24))
@@ -3953,6 +4520,7 @@ class EPGScreen(Screen):
 
         main_card = EnigmaFrame(bg=C_PANEL, border=C_BORDER, radius=10, orientation="vertical",
                                 padding=(dp(14), dp(10)), spacing=dp(6))
+        self._main_card = main_card
         hdr = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(10))
         self.hdr_channel = make_label("", 18, C_MINT, bold=True, size_hint_x=0.46)
         self.hdr_time = make_label("", 16, C_CYAN, halign="center", size_hint_x=0.38, shorten=False)
@@ -4021,8 +4589,25 @@ class EPGScreen(Screen):
 
         root.add_widget(right_col)
         self.add_widget(root)
-        Clock.schedule_interval(self._update_clock, 1.0)
         self._update_clock(0)
+
+    def apply_theme(self, tm):
+        if not tm:
+            return
+        ox, oy = tm.overscan()
+        pad = tm.layout("panel_padding", 14.0)
+        self._root_box.padding = (dp(pad + ox), dp(pad + oy))
+        rad = tm.metric("radius_panel", 10.0)
+        lw = tm.metric("border_width", 1.0)
+        grad = tm.panel_gradient_texture()
+        self._left_box.apply_theme_style(bg=tm.color("bg_panel"), border=tm.color("border"), radius=rad, lw=lw, grad_tex=grad)
+        self._main_card.apply_theme_style(bg=tm.color("bg_panel"), border=tm.color("border"), radius=rad, lw=lw, grad_tex=grad)
+        self.left_ev_title.color = tm.color("accent")
+        self.hdr_channel.color = tm.color("accent_secondary")
+        self.hdr_time.color = tm.color("accent")
+        self.hdr_dur.color = tm.color("accent")
+        self.clock_lbl.color = tm.color("accent")
+        self.date_lbl.color = tm.color("accent")
 
     def _show_loading_state(self, message="Pobieram EPG z dekodera"):
         self.body_container.clear_widgets()
@@ -4050,6 +4635,9 @@ class EPGScreen(Screen):
 
     def on_enter(self):
         self._exit_lbtn_focus()
+        self._update_clock(0)
+        if self._clock_ev is None:
+            self._clock_ev = Clock.schedule_interval(self._update_clock, 1.0)
         self._sync_pig()
         Clock.schedule_once(lambda dt: self._sync_pig(), 0.08)
         Clock.schedule_once(lambda dt: self._sync_pig(), 0.25)
@@ -4061,6 +4649,9 @@ class EPGScreen(Screen):
     def on_leave(self):
         self._stop_loading_state()
         self._exit_lbtn_focus()
+        if self._clock_ev is not None:
+            self._clock_ev.cancel()
+            self._clock_ev = None
         if self._sim_ev is not None:
             self._sim_ev.cancel()
             self._sim_ev = None
@@ -4518,43 +5109,39 @@ class EPGScreen(Screen):
 
     def add_timer_for_selected(self):
         ev, sref = None, self.channel_item.get("sref", "") if self.channel_item else ""
+        ch_name = self.channel_item.get("name", "") if self.channel_item else ""
         if self.mode in ("single", "info") and self.sel_idx < len(self.single_events):
             ev = self.single_events[self.sel_idx]
         elif self.mode == "multi" and self.sel_idx < len(self.multi_rows):
             rec = self.multi_rows[self.sel_idx]
             sref, ev = rec["ch"]["sref"], rec["now"]
+            ch_name = rec["ch"].get("name", ch_name)
 
         sref = normalize_dvb_sref(sref)
-        event_id = ev.get("id") if ev else None
-        if not sref or not event_id:
-            self.toast_lbl.text = "Brak ID audycji do dodania timera."
+        if not sref or not ev or not (ev.get("begin_timestamp") or ev.get("id")):
+            self.toast_lbl.text = "Brak danych audycji do zaplanowania timera."
             return
-        cfg = dict(App.get_running_app().config_data)
+        app = App.get_running_app()
+        cfg = dict(app.config_data)
         profiles = self._get_epg_profiles(cfg)
-        if profiles and profiles[0]["is_backup"]:
-            self.toast_lbl.text = f"Wysyłam timer do dekodera zapasowego ({profiles[0]['ip']})..."
-        else:
-            self.toast_lbl.text = "Wysyłam timer do dekodera..."
-
-        def worker():
-            msg = "Błąd dodawania timera"
-            for prof in profiles:
-                url = f"http://{prof['ip']}:{prof['web_port']}/api/timeraddbyeventid?sRef={urllib.parse.quote(sref, safe='')}&eventid={event_id}"
-                try:
-                    req = make_webif_request(url, profile=prof)
-                    with urllib.request.urlopen(req, timeout=5) as r:
-                        res = json.loads(r.read().decode("utf-8"))
-                        raw_msg = clean_epg_text(res.get("message") or "", single_line=True)
-                        base_msg = raw_msg or ("Timer dodany pomyślnie!" if res.get("result") else "Nie udało się dodać timera")
-                        msg = f"[Zapasowy {prof['ip']}] {base_msg}" if prof["is_backup"] else base_msg
-                    break
-                except urllib.error.HTTPError as e:
-                    msg = f"Błąd 401 ({prof['ip']}): wymagane logowanie OpenWebif" if e.code == 401 else f"Błąd HTTP {e.code} ({prof['ip']})"
-                except Exception as e:
-                    msg = f"Błąd timera ({prof['ip']}): {e}"
-            Clock.schedule_once(lambda dt: setattr(self.toast_lbl, "text", msg))
-
-        threading.Thread(target=worker, daemon=True).start()
+        if self.active_modal:
+            try:
+                self.active_modal.dismiss()
+            except Exception:
+                pass
+        modal = TimerAddModal(
+            channel_name=ch_name,
+            sref=sref,
+            event=ev,
+            profiles=profiles,
+            make_req_fn=make_webif_request,
+            clean_text_fn=clean_epg_text,
+            on_done=lambda ok, msg: setattr(self.toast_lbl, "text", msg),
+            theme=getattr(app, "theme_manager", None),
+        )
+        modal.bind(on_dismiss=lambda *a: setattr(self, "active_modal", None))
+        self.active_modal = modal
+        modal.open()
 
     def _activate_selected(self):
         if self.mode == "single":
@@ -4570,6 +5157,10 @@ class EPGScreen(Screen):
         self.set_mode(prv.get(self.mode, "single"))
 
     def handle_dpad(self, key):
+        if self.active_modal:
+            if hasattr(self.active_modal, "handle_key"):
+                return self.active_modal.handle_key(key)
+            return True
         if self._lbtn_focus:
             if key == 276:
                 self._lbtn_idx = (self._lbtn_idx - 1) % len(self._lbtn_widgets)
@@ -4691,12 +5282,21 @@ class EnigmaChannelSelectionScreen(Screen):
         self._lbtn_focus = False
         self._lbtn_idx = 0
         self._left_timer = None
+        self._clock_ev = None
+        self._vlc_poll_ev = None
+        self._active_layout_mode = "classic_e2"
+        self._grid_cols = 1
+        self._list_pool = []
+        self._tile_pool = []
 
         root = BoxLayout(orientation="horizontal", padding=dp(14), spacing=dp(12))
+        self.root_box = root
 
         left_col = BoxLayout(orientation="vertical", size_hint_x=0.37, spacing=dp(6))
+        self.left_col = left_col
         left_box = EnigmaFrame(bg=C_PANEL, border=C_BORDER, radius=10, orientation="vertical",
                                padding=(dp(12), dp(8)), spacing=dp(5))
+        self.left_box = left_box
 
         self.bouquet_lbl = make_label("Enigma2 TV", 18, C_CYAN, halign="center", size_hint_y=None, height=dp(24))
         self.sel_ch_lbl = make_label("Łączenie z dekoderem...", 16.5, C_WHITE, halign="center", bold=True, size_hint_y=None, height=dp(24))
@@ -4727,6 +5327,7 @@ class EnigmaChannelSelectionScreen(Screen):
         left_box.add_widget(time_row)
 
         up_box = BoxLayout(orientation="vertical", size_hint_y=0.34, spacing=dp(1))
+        self.up_box = up_box
         self.upcoming_lbls = [make_label("", 13, markup=True) for _ in range(4)]
         for lbl in self.upcoming_lbls:
             up_box.add_widget(lbl)
@@ -4753,26 +5354,31 @@ class EnigmaChannelSelectionScreen(Screen):
         root.add_widget(left_col)
 
         right_col = BoxLayout(orientation="vertical", size_hint_x=0.63, spacing=dp(5))
+        self.right_col = right_col
         top_bar = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(60), spacing=dp(8))
+        self.top_bar = top_bar
 
         badge1 = EnigmaFrame(bg=(0.03, 0.035, 0.05, 1), border=C_BORDER, radius=9,
                              padding=(dp(6), dp(4)), size_hint_x=None, width=dp(128))
+        self.badge1 = badge1
         self.badge_lbl = make_label("TV HD\nStreaming", 12.5, C_WHITE, halign="center", bold=True, shorten=False)
         badge1.add_widget(self.badge_lbl)
         top_bar.add_widget(badge1)
 
         badge2 = PillButton(text="Bukiety\n& Menu", accent=(0, 0, 0, 0), font_size=12.5, size_hint_x=None, width=dp(100))
+        self.badge2 = badge2
         badge2.bind(on_release=lambda *a: self.open_bouquet_modal())
         top_bar.add_widget(badge2)
 
         picon_box = EnigmaFrame(bg=(0.02, 0.025, 0.035, 1), border=C_BORDER, radius=9,
                                 padding=dp(5), size_hint_x=None, width=dp(110))
+        self.picon_box = picon_box
         self.header_picon = Image(allow_stretch=True, keep_ratio=True, opacity=0)
         picon_box.add_widget(self.header_picon)
         top_bar.add_widget(picon_box)
-        top_bar.add_widget(Widget())
 
-        clk_box = BoxLayout(orientation="vertical", size_hint_x=None, width=dp(190))
+        clk_box = BoxLayout(orientation="vertical", size_hint_x=1)
+        self.clk_box = clk_box
         self.clock_lbl = make_label("00:00:00", 18, C_CYAN, halign="right", valign="bottom", shorten=False)
         self.day_lbl = make_label("", 13, C_CYAN, halign="right", shorten=False)
         self.date_lbl = make_label("", 13.5, C_CYAN, halign="right", valign="top", shorten=False)
@@ -4787,11 +5393,14 @@ class EnigmaChannelSelectionScreen(Screen):
 
         self.list_wrap = EnigmaFrame(bg=(0.018, 0.022, 0.032, 1), border=C_BORDER_SUB, radius=8,
                                      orientation="horizontal", padding=(dp(4), dp(4)), spacing=dp(4))
+        self.rows_holder = BoxLayout(orientation="vertical")
         rows_box = BoxLayout(orientation="vertical", spacing=dp(1))
-        self.row_widgets = [ChannelRowWidget(i, self._on_slot_clicked) for i in range(self.VISIBLE_ROWS)]
+        self._list_pool = [ChannelRowWidget(i, self._on_slot_clicked) for i in range(self.VISIBLE_ROWS)]
+        self.row_widgets = list(self._list_pool)
         for rw in self.row_widgets:
             rows_box.add_widget(rw)
-        self.list_wrap.add_widget(rows_box)
+        self.rows_holder.add_widget(rows_box)
+        self.list_wrap.add_widget(self.rows_holder)
 
         self.scrollbar = Widget(size_hint_x=None, width=dp(5))
         with self.scrollbar.canvas:
@@ -4805,6 +5414,7 @@ class EnigmaChannelSelectionScreen(Screen):
         right_col.add_widget(self.list_wrap)
 
         bbar = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(12), padding=(dp(8), 0))
+        self.bbar = bbar
         self._bbar_btns = []
         self._bbar_actions = [
             self.open_bouquet_modal,
@@ -4827,10 +5437,165 @@ class EnigmaChannelSelectionScreen(Screen):
         root.add_widget(right_col)
         self.add_widget(root)
 
-        Clock.schedule_interval(self._update_clock, 1.0)
-        Clock.schedule_interval(self._poll_vlc_status, 0.7)
         Clock.schedule_interval(self._refresh_epg_tick, self.EPG_REFRESH_SEC)
         self._update_clock(0)
+
+    def _start_ui_timers(self):
+        self._update_clock(0)
+        if self._clock_ev is None:
+            self._clock_ev = Clock.schedule_interval(self._update_clock, 1.0)
+        if self._vlc_poll_ev is None:
+            self._vlc_poll_ev = Clock.schedule_interval(self._poll_vlc_status, 0.7)
+
+    def _stop_ui_timers(self):
+        if self._clock_ev is not None:
+            self._clock_ev.cancel()
+            self._clock_ev = None
+        if self._vlc_poll_ev is not None:
+            self._vlc_poll_ev.cancel()
+            self._vlc_poll_ev = None
+
+    def apply_theme(self, tm):
+        """Warstwa 1 (tokeny w locie na canvas) + Warstwa 2 (lazy-loading 4 układów skórek)."""
+        if not tm:
+            return
+        ox, oy = tm.overscan()
+        pad = tm.layout("panel_padding", 14.0)
+        self.root_box.padding = (dp(pad + ox), dp(pad + oy))
+
+        rad = tm.metric("radius_panel", 10.0)
+        lw = tm.metric("border_width", 1.0)
+        grad = tm.panel_gradient_texture()
+        self.left_box.apply_theme_style(bg=tm.color("bg_panel"), border=tm.color("border"), radius=rad, lw=lw, grad_tex=grad)
+        self.list_wrap.apply_theme_style(bg=tm.color("bg_list"), border=tm.color("border_sub"), radius=max(4.0, rad - 2.0), lw=lw)
+        self.badge1.apply_theme_style(bg=tm.color("bg_card"), border=tm.color("border"), radius=max(4.0, rad - 1.0), lw=lw)
+        self.picon_box.apply_theme_style(bg=tm.color("bg_card"), border=tm.color("border"), radius=max(4.0, rad - 1.0), lw=lw)
+        self.pig_frame.apply_theme_style(bg=(0.01, 0.015, 0.025, 1), border=tm.color("border"), radius=max(4.0, rad - 4.0), lw=lw)
+
+        self.bouquet_lbl.color = tm.color("accent")
+        self.sel_ch_lbl.color = tm.color("text_primary")
+        self.epg_title_lbl.color = tm.color("accent")
+        self.epg_desc_lbl.color = tm.color("text_secondary")
+        self.clock_lbl.color = tm.color("accent")
+        self.day_lbl.color = tm.color("accent")
+        self.date_lbl.color = tm.color("accent")
+        if not self._lbtn_focus:
+            self.subinfo_lbl.color = tm.color("text_muted")
+
+        mode = tm.layout_mode()
+        is_modern = (mode == "modern_ott")
+        show_hdr_picon = bool(tm.layout("show_header_picon", True))
+
+        # Dopasowanie górnego paska i proporcji PIP/EPG dla Modern OTT (zero nachodzenia zegara, większy PIP)
+        if is_modern:
+            self.top_bar.spacing = dp(6)
+            self.badge1.width = dp(104)
+            self.badge2.width = dp(82)
+            self.picon_box.width = dp(84) if show_hdr_picon else 0
+            self.picon_box.opacity = 1.0 if show_hdr_picon else 0.0
+            self.clock_lbl.font_size = sp(16.5)
+            self.day_lbl.font_size = sp(12.0)
+            self.date_lbl.font_size = sp(12.5)
+            self.pig_frame.size_hint_y = 0.54
+            self.epg_desc_lbl.size_hint_y = 0.22
+            self.up_box.size_hint_y = 0.24
+            self.up_box.spacing = dp(0)
+            self.left_box.spacing = dp(3)
+            self.bbar.spacing = dp(4)
+            self.bbar.padding = (dp(2), 0)
+        else:
+            self.top_bar.spacing = dp(8)
+            self.badge1.width = dp(128)
+            self.badge2.width = dp(100)
+            self.picon_box.width = dp(110) if show_hdr_picon else 0
+            self.picon_box.opacity = 1.0 if show_hdr_picon else 0.0
+            self.clock_lbl.font_size = sp(18.0)
+            self.day_lbl.font_size = sp(13.0)
+            self.date_lbl.font_size = sp(13.5)
+            self.pig_frame.size_hint_y = 0.40
+            self.epg_desc_lbl.size_hint_y = 0.26
+            self.up_box.size_hint_y = 0.34
+            self.up_box.spacing = dp(1)
+            self.left_box.spacing = dp(5)
+            self.bbar.spacing = dp(12)
+            self.bbar.padding = (dp(8), 0)
+
+        # Układ kolumn (Modern OTT: lista po lewej 57%, PIG po prawej 43%)
+        list_side = tm.layout("list_side", "right")
+        left_ratio = float(tm.layout("left_ratio", 0.37))
+        if list_side == "left":
+            self.right_col.size_hint_x = left_ratio
+            self.left_col.size_hint_x = max(0.25, 1.0 - left_ratio)
+            desired_order = [self.right_col, self.left_col]
+        else:
+            self.left_col.size_hint_x = left_ratio
+            self.right_col.size_hint_x = max(0.35, 1.0 - left_ratio)
+            desired_order = [self.left_col, self.right_col]
+
+        # W Kivy children jest w kolejności odwrotnej do add_widget
+        if list(reversed(self.root_box.children)) != desired_order:
+            self.root_box.clear_widgets()
+            for col in desired_order:
+                self.root_box.add_widget(col)
+
+        # Warstwa 2: dobór aktywnej puli widgetów (lista vs Picon Wall 4x3 / 4x4)
+        is_android = (platform == "android")
+        if mode == "picon_wall":
+            cols = int(tm.layout("grid_cols", 4))
+            rows = int(tm.layout("grid_rows_android" if is_android else "grid_rows_desktop", 3))
+            needed = cols * rows
+        else:
+            cols = 1
+            needed = int(tm.layout("visible_rows_android" if is_android else "visible_rows_desktop", 12 if is_android else 16))
+
+        layout_changed = (
+            (mode != self._active_layout_mode)
+            or (needed != self.VISIBLE_ROWS)
+            or (cols != self._grid_cols)
+            or (not self.rows_holder.children)
+        )
+        self._active_layout_mode = mode
+        self._grid_cols = cols
+        self.VISIBLE_ROWS = needed
+
+        if layout_changed:
+            # WAŻNE: najpierw odepnij dzieci z poprzedniego kontenera, inaczej ponowne add_widget rzuci WidgetException!
+            for old_container in list(self.rows_holder.children):
+                old_container.clear_widgets()
+            self.rows_holder.clear_widgets()
+            spacing_dp = dp(tm.layout("row_spacing", 1.0))
+            if mode == "picon_wall":
+                while len(self._tile_pool) < needed:
+                    self._tile_pool.append(PiconTileWidget(len(self._tile_pool), self._on_slot_clicked))
+                grid = GridLayout(cols=cols, spacing=spacing_dp, padding=(dp(4), dp(4)))
+                self.row_widgets = self._tile_pool[:needed]
+                for idx, tw in enumerate(self.row_widgets):
+                    if tw.parent is not None:
+                        tw.parent.remove_widget(tw)
+                    tw.slot_idx = idx
+                    grid.add_widget(tw)
+                self.rows_holder.add_widget(grid)
+            else:
+                while len(self._list_pool) < needed:
+                    self._list_pool.append(ChannelRowWidget(len(self._list_pool), self._on_slot_clicked))
+                box = BoxLayout(orientation="vertical", spacing=spacing_dp)
+                self.row_widgets = self._list_pool[:needed]
+                for idx, rw in enumerate(self.row_widgets):
+                    if rw.parent is not None:
+                        rw.parent.remove_widget(rw)
+                    rw.slot_idx = idx
+                    box.add_widget(rw)
+                self.rows_holder.add_widget(box)
+
+        for w in self.row_widgets:
+            if hasattr(w, "apply_theme"):
+                w.apply_theme(tm)
+
+        self._update_bbar_layout()
+        self._ensure_visible()
+        self._render_viewport()
+        Clock.schedule_once(self._sync_pig, 0.08)
+        Clock.schedule_once(self._sync_pig, 0.25)
 
     def _get_pig_mode(self):
         app = App.get_running_app()
@@ -4922,6 +5687,12 @@ class EnigmaChannelSelectionScreen(Screen):
         if action == "list_bouquet_prev":
             self._cycle_bouquet(-1)
             return True
+        if action == "list_recordings":
+            App.get_running_app().open_recordings("movies")
+            return True
+        if action == "list_skin_next":
+            App.get_running_app().cycle_skin_quick()
+            return True
         return False
 
     def _list_hint_tail(self):
@@ -4965,14 +5736,27 @@ class EnigmaChannelSelectionScreen(Screen):
             if i < len(self._bbar_btns):
                 self._bbar_btns[i].lbl.text = txt
                 self._bbar_actions[i] = fn
+        self._update_bbar_layout()
+
+    def _update_bbar_layout(self):
+        if not hasattr(self, "_bbar_btns") or not self._bbar_btns:
+            return
+        is_modern = (self._active_layout_mode == "modern_ott")
+        fs = sp(11.8 if is_modern else 13.0)
+        for btn in self._bbar_btns:
+            txt_len = max(5, len(btn.lbl.text or ""))
+            btn.size_hint_x = float(txt_len + 3) if is_modern else 1.0
+            btn.lbl.font_size = fs
 
     def on_enter(self):
         self._exit_lbtn_focus()
         self.refresh_remote_ui()
+        self._start_ui_timers()
         Clock.schedule_once(self._on_enter_resume_pig, 0.06)
 
     def on_leave(self):
         self._exit_lbtn_focus()
+        self._stop_ui_timers()
         if self._left_timer:
             self._left_timer.cancel()
             self._left_timer = None
@@ -5030,6 +5814,8 @@ class EnigmaChannelSelectionScreen(Screen):
         if self.active_modal:
             return
         self._exit_lbtn_focus()
+        app = App.get_running_app()
+        tm = getattr(app, "theme_manager", None)
         m = BouquetModal(
             bouquets=self.bouquets,
             current_idx=self.bouquet_idx,
@@ -5037,10 +5823,15 @@ class EnigmaChannelSelectionScreen(Screen):
             on_select=self.select_bouquet,
             on_pig=self.preview_selected_in_pig,
             on_toggle_pig_mode=self.toggle_pig_mode_quick,
-            on_epg=lambda: App.get_running_app().open_epg_from("main"),
+            on_epg=lambda: app.open_epg_from("main"),
             on_refresh=self.load_bouquets,
             on_settings=self.open_settings,
-            on_exit=lambda: App.get_running_app().exit_application(),
+            on_exit=lambda: app.exit_application(),
+            on_recordings=lambda: app.open_recordings("movies"),
+            on_timers=lambda: app.open_recordings("timers"),
+            on_cycle_skin=lambda: app.cycle_skin_quick(),
+            current_skin_name=tm.status_summary() if tm else skin_label("classic_e2"),
+            open_on_left=(tm.layout("list_side", "right") == "left") if tm else False,
         )
         m.bind(on_dismiss=lambda *a: setattr(self, "active_modal", None))
         self.active_modal = m
@@ -6043,11 +6834,14 @@ class EnigmaChannelSelectionScreen(Screen):
         def _on_picked(chosen):
             self.apply_e2i_audio_variant_idx(int(chosen.get("idx", 0)), return_to_player=return_to_player)
 
+        app = App.get_running_app()
+        tm = getattr(app, "theme_manager", None) if app else None
         modal = E2iAudioVariantModal(
             channel_name=ch_name,
             variants=variants,
             current_idx=cur_idx,
             on_select=_on_picked,
+            open_on_left=(tm.layout("list_side", "right") == "left") if tm else False,
         )
         modal.bind(on_dismiss=lambda *a: setattr(self, "active_modal", None))
         self.active_modal = modal
@@ -6168,6 +6962,9 @@ class EnigmaChannelSelectionScreen(Screen):
         self.playing_item = item
         app.update_config_fields(last_sref=sref, last_bouquet_idx=self.bouquet_idx)
 
+        if hasattr(app, "player_screen") and app.player_screen:
+            app.player_screen.set_vod_session(None, "")
+        self.video_backend.set_infobar_hint(app._build_infobar_hint_text())
         ib_data = self._build_infobar_data(item, use_backup=use_backup)
         embedded_fs, msg = self.video_backend.play_fullscreen(
             self._stream_url_for(sref, ip_override=target_ip, use_backup=use_backup), sref, name, infobar_data=ib_data
@@ -6410,21 +7207,24 @@ class EnigmaChannelSelectionScreen(Screen):
             else:
                 return True
 
+        is_grid = (self._active_layout_mode == "picon_wall" and self._grid_cols > 1)
+        gcols = self._grid_cols if is_grid else 1
+
         if rmode == "enigma2":
             if self._left_timer is not None:
                 self._left_timer.cancel()
                 self._left_timer = None
             if key == 273:
-                self.move_selection(-1)
+                self.move_selection(-gcols)
                 return True
             if key == 274:
-                self.move_selection(1)
+                self.move_selection(gcols)
                 return True
             if key == 276:
-                self.move_selection(-self.VISIBLE_ROWS)
+                self.move_selection(-1 if is_grid else -self.VISIBLE_ROWS)
                 return True
             if key == 275:
-                self.move_selection(self.VISIBLE_ROWS)
+                self.move_selection(1 if is_grid else self.VISIBLE_ROWS)
                 return True
             if key == 280:
                 self._cycle_bouquet(1)
@@ -6470,16 +7270,16 @@ class EnigmaChannelSelectionScreen(Screen):
             if act and self._exec_list_action(act):
                 return True
             if key == 273:
-                self.move_selection(-1)
+                self.move_selection(-gcols)
                 return True
             if key == 274:
-                self.move_selection(1)
+                self.move_selection(gcols)
                 return True
             if key == 276:
-                self.move_selection(-self.VISIBLE_ROWS)
+                self.move_selection(-1 if is_grid else -self.VISIBLE_ROWS)
                 return True
             if key == 275:
-                self.move_selection(self.VISIBLE_ROWS)
+                self.move_selection(1 if is_grid else self.VISIBLE_ROWS)
                 return True
             if key == 280:
                 self.move_selection(-self.VISIBLE_ROWS)
@@ -6499,8 +7299,14 @@ class EnigmaChannelSelectionScreen(Screen):
                 return True
             return False
 
-        # Domyślny tryb "android" (identyczny z v1.6)
+        # Domyślny tryb "android" (w Picon Wall pełna nawigacja 2D, z krawędzi lewej Menu/Pasek)
         if key == 276:
+            if is_grid and ((self.selected_idx - self.top_idx) % gcols) > 0:
+                if self._left_timer is not None:
+                    self._left_timer.cancel()
+                    self._left_timer = None
+                self.move_selection(-1)
+                return True
             if self._left_timer is not None:
                 self._left_timer.cancel()
                 self._left_timer = None
@@ -6514,12 +7320,15 @@ class EnigmaChannelSelectionScreen(Screen):
             self._left_timer = None
 
         if key == 273:
-            self.move_selection(-1)
+            self.move_selection(-gcols)
             return True
         if key == 274:
-            self.move_selection(1)
+            self.move_selection(gcols)
             return True
-        if key in (275, 281):
+        if key == 275:
+            self.move_selection(1 if is_grid else self.VISIBLE_ROWS)
+            return True
+        if key == 281:
             self.move_selection(self.VISIBLE_ROWS)
             return True
         if key == 280:
@@ -6561,17 +7370,38 @@ class EnigmaTVApp(App):
         Window.clearcolor = C_BLACK
         self.config_path = os.path.join(self.user_data_dir, "enigma_config.json")
         self.config_data = self.load_enigma_config()
+        self.theme_manager = ThemeManager(self.user_data_dir)
+        self.resume_store = ResumeStore(self.user_data_dir)
         self.picon_manager = PiconManager(os.path.join(self.user_data_dir, "picons_cache"))
         self.video_backend = AndroidLibVLCBackend() if platform == "android" else DesktopVLCBackend()
 
-        # NoTransition eliminuje czarny ekran FBO przy przejściu Fullscreen TextureView <-> EPG
+        # NoTransition eliminuje czarny ekran FBO przy przejściu Fullscreen SurfaceView <-> EPG/Nagrania
         sm = ScreenManager(transition=NoTransition())
         self.settings_screen = SettingsScreen(self.video_backend, name="settings")
         self.main_screen = EnigmaChannelSelectionScreen(self.video_backend, self.picon_manager, name="main")
         self.player_screen = FullscreenPlayerScreen(self.video_backend, name="player")
         self.epg_screen = EPGScreen(self.video_backend, self.picon_manager, name="epg")
+        self.recordings_screen = RecordingsScreen(
+            video_backend=self.video_backend,
+            theme_manager=self.theme_manager,
+            resume_store=self.resume_store,
+            get_profiles_fn=lambda: get_ordered_webif_profiles(
+                self.config_data,
+                prefer_backup=bool(self.main_screen._webif_active_is_backup),
+            ),
+            get_decoder_pair_fn=lambda: (
+                get_decoder_profile(self.config_data, use_backup=False),
+                get_decoder_profile(self.config_data, use_backup=True),
+            ),
+            make_req_fn=make_webif_request,
+            clean_text_fn=clean_epg_text,
+            name="recordings",
+        )
 
-        for sc in (self.settings_screen, self.main_screen, self.player_screen, self.epg_screen):
+        self.theme_manager.subscribe(self.main_screen.apply_theme)
+        self.theme_manager.subscribe(self.epg_screen.apply_theme)
+
+        for sc in (self.settings_screen, self.main_screen, self.player_screen, self.epg_screen, self.recordings_screen):
             sm.add_widget(sc)
 
         if self.config_data.get("ip"):
@@ -6599,6 +7429,7 @@ class EnigmaTVApp(App):
                     os.remove(stale)
                 except Exception:
                     pass
+        self.apply_skin_settings()
         self.apply_remote_settings()
         return sm
 
@@ -6612,8 +7443,90 @@ class EnigmaTVApp(App):
     def get_deinterlace_mode(self):
         return normalize_deinterlace_mode((self.config_data or {}).get("deinterlace_mode", "off"))
 
+    def get_afr_mode(self):
+        cfg = self.config_data or {}
+        if "afr_mode" in cfg:
+            return normalize_afr_mode(cfg.get("afr_mode"))
+        return "auto" if bool(cfg.get("auto_refresh_rate", True)) else "off"
+
     def get_auto_refresh_rate(self):
-        return bool((self.config_data or {}).get("auto_refresh_rate", True))
+        return self.get_afr_mode() != "off"
+
+    def get_skin_id(self):
+        return normalize_skin_id((self.config_data or {}).get("skin_id", "classic_e2"))
+
+    def get_hud_mode(self):
+        return normalize_hud_mode((self.config_data or {}).get("hud_mode", "auto"))
+
+    def get_use_user_skin(self):
+        return bool((self.config_data or {}).get("use_user_skin", True))
+
+    def apply_skin_settings(self):
+        if not hasattr(self, "theme_manager") or not self.theme_manager:
+            return
+        self.theme_manager.apply(
+            skin_id=self.get_skin_id(),
+            use_user_skin=self.get_use_user_skin(),
+            hud_mode=self.get_hud_mode(),
+        )
+        if hasattr(self, "video_backend") and self.video_backend:
+            self.video_backend.apply_skin_config(self.theme_manager.build_native_skin_json())
+
+    def cycle_skin_quick(self):
+        keys = [k for k, _ in SKIN_PRESETS]
+        cur = self.get_skin_id()
+        nxt = keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else keys[0]
+        self.update_config_fields(skin_id=nxt, use_user_skin=False)
+        self.apply_skin_settings()
+        if hasattr(self, "main_screen") and self.main_screen:
+            self.main_screen._toast_until = time.monotonic() + 3.0
+            self.main_screen.subinfo_lbl.color = self.theme_manager.color("accent")
+            self.main_screen.subinfo_lbl.text = f"Skórka: {self.theme_manager.status_summary()}"
+            Clock.schedule_once(self.main_screen._restore_subinfo_color, 3.05)
+
+    def open_recordings(self, tab="movies"):
+        if hasattr(self, "recordings_screen") and self.recordings_screen:
+            self.recordings_screen.open_tab(tab)
+            self.root.current = "recordings"
+
+    def save_active_vod_position(self):
+        if not hasattr(self, "player_screen") or not self.player_screen.vod_mode:
+            return
+        mv = self.player_screen.vod_item
+        if not mv or not mv.get("filename"):
+            return
+        pos_ms = self.video_backend.get_position_ms()
+        dur_ms = self.video_backend.get_duration_ms() or (int(mv.get("dur_sec") or 0) * 1000)
+        if pos_ms > 0 and hasattr(self, "resume_store") and self.resume_store:
+            self.resume_store.update(mv["filename"], pos_ms, dur_ms)
+
+    def play_recording_fullscreen(self, movie_item, url, start_pos_ms=0):
+        title = clean_epg_text(movie_item.get("title") or "Nagranie", single_line=True)
+        ch = clean_epg_text(movie_item.get("channel") or "HDD/NAS", single_line=True)
+        dur_sec = int(movie_item.get("dur_sec") or 0)
+        ib_data = {
+            "ch_title": f"REC  •  {title}",
+            "now_time": "00:00",
+            "now_title": f"{ch}  •  {movie_item.get('filesize_readable', '')}".strip(" •"),
+            "now_begin": 0,
+            "now_dur": dur_sec,
+            "next_time": "",
+            "next_title": "",
+            "next_dur_text": "",
+            "picon_path": "",
+            "source_tag": "HDD/NAS",
+        }
+        self.video_backend.set_infobar_hint("[◄ ►] ±30s   •   [▲ ▼] ±5min   •   [PLAY/PAUSE] Pauza   •   [OK] Pasek   •   [WSTECZ] Nagrania")
+        self.player_screen.set_vod_session(movie_item, url)
+        ok, msg = self.video_backend.play_recording_fullscreen(
+            url, title, duration_sec=dur_sec, start_pos_ms=start_pos_ms, infobar_data=ib_data
+        )
+        if ok and self.video_backend.is_embedded:
+            self.root.current = "player"
+        else:
+            self.player_screen.set_vod_session(None, "")
+            if hasattr(self, "recordings_screen"):
+                self.recordings_screen.status_lbl.text = msg
 
     def get_custom_keymap(self):
         return normalize_custom_keymap((self.config_data or {}).get("custom_keymap"))
@@ -6671,7 +7584,9 @@ class EnigmaTVApp(App):
             self.video_backend.set_video_engine(self.get_video_engine())
             self.video_backend.set_infobar_hint(self._build_infobar_hint_text())
             self.video_backend.set_deinterlace_mode(self.get_deinterlace_mode())
-            self.video_backend.set_auto_refresh_rate(self.get_auto_refresh_rate())
+            self.video_backend.set_afr_mode(self.get_afr_mode())
+            if hasattr(self, "theme_manager") and self.theme_manager:
+                self.video_backend.apply_skin_config(self.theme_manager.build_native_skin_json())
 
     def open_epg_from(self, source_screen):
         ch = self.main_screen.playing_item if (source_screen == "player" and self.main_screen.playing_item) else self.main_screen.get_selected_channel()
@@ -6889,6 +7804,7 @@ class EnigmaTVApp(App):
         self._resume_playback = False
         try:
             self.set_android_key_capture(False)
+            self.save_active_vod_position()
             if self.video_backend.is_playing:
                 if is_e2iplayer_sref(getattr(self.video_backend, "current_sref", "")):
                     active_ip = getattr(self.main_screen, "_active_stream_ip", "") or self.config_data.get("ip", "")
@@ -6908,7 +7824,12 @@ class EnigmaTVApp(App):
     def _resume_after_pause(self, dt):
         ms = self.main_screen
         cur = self.root.current if self.root else ""
-        if cur == "player" and ms.playing_item:
+        if cur == "player" and self.player_screen.vod_mode and self.player_screen.vod_item:
+            mv = self.player_screen.vod_item
+            rec = self.resume_store.get(mv.get("filename")) if self.resume_store else None
+            pos_ms = int(rec.get("pos_ms", 0)) if rec else 0
+            self.play_recording_fullscreen(mv, self.player_screen.vod_url, start_pos_ms=pos_ms)
+        elif cur == "player" and ms.playing_item:
             ms.play_channel_fullscreen(ms.playing_item)
         elif cur == "main":
             ms._on_enter_resume_pig(0)
@@ -6918,6 +7839,7 @@ class EnigmaTVApp(App):
 
     def on_stop(self):
         self.set_android_key_capture(False)
+        self.save_active_vod_position()
         if is_e2iplayer_sref(getattr(self.video_backend, "current_sref", "")):
             active_ip = getattr(self.main_screen, "_active_stream_ip", "") or self.config_data.get("ip", "")
             notify_e2i_proxy_stop(self.config_data, ip_override=active_ip)
@@ -6967,7 +7889,12 @@ class EnigmaTVApp(App):
         elif kc == 172:
             nkey = ord("e")
         elif kc == 165:
-            nkey = ord("1") if self.root.current == "epg" else ord("e")
+            if self.root.current == "epg":
+                nkey = ord("1")
+            elif self.root.current == "player":
+                nkey = ord("i")
+            else:
+                nkey = ord("e")
         elif kc == 183:
             nkey = ord("1") if self.root.current == "epg" else ord("r")
         elif kc == 184:
@@ -6980,6 +7907,14 @@ class EnigmaTVApp(App):
             nkey = ord("a")
         elif kc == 175:
             nkey = ord("s")
+        elif kc in (85, 126, 127):
+            nkey = 32
+        elif kc == 86:
+            nkey = 27
+        elif kc == 89:
+            nkey = 276
+        elif kc == 90:
+            nkey = 275
         elif kc == 67:
             nkey = 8
         elif 7 <= kc <= 16:
@@ -7000,6 +7935,7 @@ class EnigmaTVApp(App):
     def exit_application(self):
         try:
             self.set_android_key_capture(False)
+            self.save_active_vod_position()
             if is_e2iplayer_sref(getattr(self.video_backend, "current_sref", "")):
                 active_ip = getattr(self.main_screen, "_active_stream_ip", "") or self.config_data.get("ip", "")
                 notify_e2i_proxy_stop(self.config_data, ip_override=active_ip)
@@ -7046,6 +7982,8 @@ class EnigmaTVApp(App):
             return self.player_screen.handle_dpad(nkey, key_id=key_id)
         if cur == "epg":
             return self.epg_screen.handle_dpad(nkey)
+        if cur == "recordings":
+            return self.recordings_screen.handle_dpad(nkey)
         return False
 
     def on_keyboard(self, window, key, scancode, codepoint, modifier):
@@ -7079,7 +8017,8 @@ class EnigmaTVApp(App):
         self._write_config_file()
 
     def save_config(self, ip, web_port, stream_port, picon_dir, video_engine=None, pig_mode=None,
-                    deinterlace_mode=None, auto_refresh_rate=None,
+                    deinterlace_mode=None, auto_refresh_rate=None, afr_mode=None,
+                    skin_id=None, hud_mode=None, use_user_skin=None,
                     username="", password="", stream_auth=False, e2i_proxy_port=DEFAULT_E2I_PROXY_PORT,
                     backup_ip="", backup_web_port="80", backup_stream_port="8001",
                     backup_username="", backup_password="", backup_stream_auth=False,
@@ -7112,10 +8051,28 @@ class EnigmaTVApp(App):
             self.config_data["deinterlace_mode"] = normalize_deinterlace_mode(deinterlace_mode)
         elif "deinterlace_mode" not in self.config_data:
             self.config_data["deinterlace_mode"] = "off"
-        if auto_refresh_rate is not None:
+        if afr_mode is not None:
+            norm_afr = normalize_afr_mode(afr_mode)
+            self.config_data["afr_mode"] = norm_afr
+            self.config_data["auto_refresh_rate"] = (norm_afr != "off")
+        elif auto_refresh_rate is not None:
+            self.config_data["afr_mode"] = "auto" if bool(auto_refresh_rate) else "off"
             self.config_data["auto_refresh_rate"] = bool(auto_refresh_rate)
-        elif "auto_refresh_rate" not in self.config_data:
-            self.config_data["auto_refresh_rate"] = True
+        elif "afr_mode" not in self.config_data:
+            self.config_data["afr_mode"] = "auto" if bool(self.config_data.get("auto_refresh_rate", True)) else "off"
+            self.config_data["auto_refresh_rate"] = (self.config_data["afr_mode"] != "off")
+        if skin_id is not None:
+            self.config_data["skin_id"] = normalize_skin_id(skin_id)
+        elif "skin_id" not in self.config_data:
+            self.config_data["skin_id"] = "classic_e2"
+        if hud_mode is not None:
+            self.config_data["hud_mode"] = normalize_hud_mode(hud_mode)
+        elif "hud_mode" not in self.config_data:
+            self.config_data["hud_mode"] = "auto"
+        if use_user_skin is not None:
+            self.config_data["use_user_skin"] = bool(use_user_skin)
+        elif "use_user_skin" not in self.config_data:
+            self.config_data["use_user_skin"] = True
         if remote_mode is not None:
             self.config_data["remote_mode"] = remote_mode
         elif "remote_mode" not in self.config_data:

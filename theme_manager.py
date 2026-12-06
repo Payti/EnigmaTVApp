@@ -1,0 +1,804 @@
+# -*- coding: utf-8 -*-
+"""
+Enigma2 TV v2.5 — Dwuwarstwowy system skórek (ThemeManager) + walidacja skin_user.json.
+
+Warstwa 1 (Theme Tokens):
+    Palety kolorów RGBA, zaokrąglenia, przezroczystość, skala czcionek, overscan,
+    widoczność odznak oraz lekka tekstura gradientu 1x32 px (zero shaderów/blura).
+    Przełączenie motywu aktualizuje istniejące instrukcje canvas bez przebudowy widoków.
+
+Warstwa 2 (Layout Presets):
+    4 zoptymalizowane układy dla Android TV (60 FPS, stałe pule widgetów):
+      - classic_e2        (Classic E2 FHD — układ dekodera Enigma2)
+      - modern_ott        (Modern OTT — wysuwany panel po lewej, karty z zaokrągleniami)
+      - compact_telemetry (Compact / Telemetry — gęsta lista + górny HUD techniczny)
+      - picon_wall        (Picon Wall — siatka kafelkowa pikon 4x3 / 4x4)
+"""
+
+import copy
+import json
+import os
+import re
+
+SKIN_PRESETS = [
+    ("classic_e2", "Classic E2 FHD"),
+    ("modern_ott", "Modern OTT"),
+    ("compact_telemetry", "Compact / Telemetry"),
+    ("picon_wall", "Picon Wall (siatka)"),
+]
+
+AFR_MODES = [
+    ("off", "Wyłączony"),
+    ("auto", "Auto (50/60/24 Hz)"),
+    ("force_50hz", "Wymuś 50 Hz (SAT/Sport)"),
+]
+
+HUD_MODES = [
+    ("auto", "Auto (wg skórki)"),
+    ("always", "Zawsze widoczny"),
+    ("off", "Wyłączony"),
+]
+
+DEFAULT_BADGES = {
+    "picon": True,
+    "clock": True,
+    "resolution": True,
+    "fps": True,
+    "hz": True,
+    "codec": True,
+    "bitrate": True,
+    "audio": True,
+    "drop": True,
+    "engine": True,
+}
+
+_HEX_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+_GRADIENT_TEX_CACHE = {}
+
+
+def normalize_skin_id(val):
+    s = str(val or "").strip().lower()
+    for k, _ in SKIN_PRESETS:
+        if k == s:
+            return k
+    return "classic_e2"
+
+
+def skin_label(skin_id):
+    sid = normalize_skin_id(skin_id)
+    for k, lbl in SKIN_PRESETS:
+        if k == sid:
+            return lbl
+    return SKIN_PRESETS[0][1]
+
+
+def normalize_afr_mode(val):
+    if isinstance(val, bool):
+        return "auto" if val else "off"
+    s = str(val or "").strip().lower()
+    if s in ("true", "1", "on", "yes"):
+        return "auto"
+    if s in ("false", "0", "no"):
+        return "off"
+    for k, _ in AFR_MODES:
+        if k == s:
+            return k
+    return "auto"
+
+
+def afr_mode_label(mode_key):
+    mk = normalize_afr_mode(mode_key)
+    for k, lbl in AFR_MODES:
+        if k == mk:
+            return lbl
+    return AFR_MODES[1][1]
+
+
+def normalize_hud_mode(val):
+    s = str(val or "").strip().lower()
+    for k, _ in HUD_MODES:
+        if k == s:
+            return k
+    return "auto"
+
+
+def hud_mode_label(mode_key):
+    mk = normalize_hud_mode(mode_key)
+    for k, lbl in HUD_MODES:
+        if k == mk:
+            return lbl
+    return HUD_MODES[0][1]
+
+
+def _clamp(val, lo, hi, fallback):
+    try:
+        v = float(val)
+        if v != v:  # NaN
+            return fallback
+        return max(lo, min(hi, v))
+    except Exception:
+        return fallback
+
+
+def parse_color(val, fallback):
+    """Parsuje kolor z formatu '#RRGGBB', '#RRGGBBAA', '#RGB' lub listy [r, g, b(, a)]."""
+    if isinstance(val, (list, tuple)) and len(val) in (3, 4):
+        try:
+            nums = [float(x) for x in val]
+            if any(x > 1.0 for x in nums[:3]):
+                r, g, b = nums[0] / 255.0, nums[1] / 255.0, nums[2] / 255.0
+                a = (nums[3] / 255.0) if (len(nums) == 4 and nums[3] > 1.0) else (nums[3] if len(nums) == 4 else 1.0)
+            else:
+                r, g, b = nums[0], nums[1], nums[2]
+                a = nums[3] if len(nums) == 4 else 1.0
+            return (
+                max(0.0, min(1.0, r)),
+                max(0.0, min(1.0, g)),
+                max(0.0, min(1.0, b)),
+                max(0.0, min(1.0, a)),
+            )
+        except Exception:
+            return tuple(fallback) if fallback is not None else None
+
+    if isinstance(val, str):
+        s = val.strip()
+        if _HEX_RE.match(s):
+            h = s.lstrip("#")
+            if len(h) == 3:
+                h = "".join(c * 2 for c in h) + "ff"
+            elif len(h) == 6:
+                h = h + "ff"
+            try:
+                r = int(h[0:2], 16) / 255.0
+                g = int(h[2:4], 16) / 255.0
+                b = int(h[4:6], 16) / 255.0
+                a = int(h[6:8], 16) / 255.0
+                return (r, g, b, a)
+            except Exception:
+                return tuple(fallback) if fallback is not None else None
+    return tuple(fallback) if fallback is not None else None
+
+
+def rgba_to_hex(rgba, include_alpha=False):
+    r = max(0, min(255, int(round(rgba[0] * 255.0))))
+    g = max(0, min(255, int(round(rgba[1] * 255.0))))
+    b = max(0, min(255, int(round(rgba[2] * 255.0))))
+    if include_alpha:
+        a = max(0, min(255, int(round((rgba[3] if len(rgba) > 3 else 1.0) * 255.0))))
+        return f"#{r:02X}{g:02X}{b:02X}{a:02X}"
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def rgba_to_android_argb(rgba, alpha_override=None):
+    """Konwertuje krotkę RGBA (0..1) do podpisanego 32-bitowego Android Color ARGB int."""
+    r = max(0, min(255, int(round(rgba[0] * 255.0))))
+    g = max(0, min(255, int(round(rgba[1] * 255.0))))
+    b = max(0, min(255, int(round(rgba[2] * 255.0))))
+    a_val = alpha_override if alpha_override is not None else (rgba[3] if len(rgba) > 3 else 1.0)
+    a = max(0, min(255, int(round(max(0.0, min(1.0, a_val)) * 255.0))))
+    unsigned = (a << 24) | (r << 16) | (g << 8) | b
+    return unsigned - 0x100000000 if unsigned >= 0x80000000 else unsigned
+
+
+def get_panel_gradient_texture(top_rgba, bottom_rgba, steps=32):
+    """Zwraca lekką, cache'owaną teksturę pionowego gradientu 1x32 px (0 narzutu shaderów)."""
+    key = (
+        tuple(int(round(c * 255)) for c in top_rgba[:4]),
+        tuple(int(round(c * 255)) for c in bottom_rgba[:4]),
+        int(steps),
+    )
+    cached = _GRADIENT_TEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        from kivy.graphics.texture import Texture
+    except Exception:
+        return None
+    buf = bytearray()
+    # Kivy Texture ma y=0 na dole, więc iterujemy od bottom_rgba do top_rgba
+    n = max(2, int(steps))
+    for i in range(n):
+        t = i / float(n - 1)
+        r = int(round((bottom_rgba[0] + (top_rgba[0] - bottom_rgba[0]) * t) * 255))
+        g = int(round((bottom_rgba[1] + (top_rgba[1] - bottom_rgba[1]) * t) * 255))
+        b = int(round((bottom_rgba[2] + (top_rgba[2] - bottom_rgba[2]) * t) * 255))
+        a = int(round((bottom_rgba[3] + (top_rgba[3] - bottom_rgba[3]) * t) * 255))
+        buf.extend((
+            max(0, min(255, r)),
+            max(0, min(255, g)),
+            max(0, min(255, b)),
+            max(0, min(255, a)),
+        ))
+    tex = Texture.create(size=(1, n), colorfmt="rgba")
+    tex.blit_buffer(bytes(buf), colorfmt="rgba", bufferfmt="ubyte")
+    tex.wrap = "clamp_to_edge"
+    if len(_GRADIENT_TEX_CACHE) > 32:
+        _GRADIENT_TEX_CACHE.clear()
+    _GRADIENT_TEX_CACHE[key] = tex
+    return tex
+
+
+# =============================================================================
+# 4 WBUDOWANE STYLE SKÓREK (WARSTWA 1 + WARSTWA 2)
+# =============================================================================
+BUILTIN_SKINS = {
+    "classic_e2": {
+        "id": "classic_e2",
+        "name": "Classic E2 FHD",
+        "layout": {
+            "mode": "classic_e2",
+            "list_side": "right",
+            "left_ratio": 0.37,
+            "visible_rows_android": 12,
+            "visible_rows_desktop": 16,
+            "grid_cols": 1,
+            "grid_rows_android": 12,
+            "grid_rows_desktop": 16,
+            "infobar_style": "classic",
+            "default_top_hud": False,
+            "row_spacing": 1.0,
+            "panel_padding": 14.0,
+            "show_upcoming_count": 4,
+            "show_header_picon": True,
+        },
+        "colors": {
+            "bg_window": (0.015, 0.018, 0.025, 1.0),
+            "bg_panel": (0.025, 0.030, 0.042, 0.96),
+            "bg_list": (0.018, 0.022, 0.032, 0.96),
+            "bg_card": (0.030, 0.038, 0.055, 0.95),
+            "bg_sel": (0.120, 0.140, 0.180, 0.95),
+            "bg_focus": (0.120, 0.340, 0.540, 0.98),
+            "bg_button": (0.070, 0.080, 0.110, 0.95),
+            "border": (0.280, 0.310, 0.360, 0.75),
+            "border_sub": (0.180, 0.210, 0.260, 0.70),
+            "accent": (0.400, 0.780, 0.960, 1.0),
+            "accent_secondary": (0.340, 0.800, 0.620, 1.0),
+            "text_primary": (0.950, 0.960, 0.980, 1.0),
+            "text_secondary": (0.720, 0.760, 0.810, 1.0),
+            "text_muted": (0.480, 0.520, 0.580, 1.0),
+            "error": (0.950, 0.350, 0.350, 1.0),
+            "warning": (1.000, 0.800, 0.300, 1.0),
+            "live_dot": (0.300, 0.880, 0.540, 1.0),
+            "infobar_bg": (0.031, 0.051, 0.086, 0.91),
+            "infobar_border": (0.337, 0.769, 0.961, 0.69),
+            "hud_bg": (0.024, 0.039, 0.067, 0.84),
+        },
+        "metrics": {
+            "radius_panel": 10.0,
+            "radius_item": 5.0,
+            "border_width": 1.0,
+            "panel_alpha": 0.96,
+            "infobar_alpha": 0.91,
+            "font_scale": 1.0,
+            "overscan_x": 0.0,
+            "overscan_y": 0.0,
+            "use_panel_gradient": False,
+        },
+        "top_hud": "auto",
+        "badges": dict(DEFAULT_BADGES),
+    },
+    "modern_ott": {
+        "id": "modern_ott",
+        "name": "Modern OTT",
+        "layout": {
+            "mode": "modern_ott",
+            "list_side": "left",
+            "left_ratio": 0.57,
+            "visible_rows_android": 11,
+            "visible_rows_desktop": 14,
+            "grid_cols": 1,
+            "grid_rows_android": 11,
+            "grid_rows_desktop": 14,
+            "infobar_style": "modern",
+            "default_top_hud": False,
+            "row_spacing": 4.0,
+            "panel_padding": 16.0,
+            "show_upcoming_count": 3,
+            "show_header_picon": True,
+        },
+        "colors": {
+            "bg_window": (0.028, 0.034, 0.052, 1.0),
+            "bg_panel": (0.055, 0.068, 0.102, 0.84),
+            "bg_list": (0.044, 0.054, 0.084, 0.82),
+            "bg_card": (0.072, 0.090, 0.135, 0.86),
+            "bg_sel": (0.145, 0.215, 0.340, 0.94),
+            "bg_focus": (0.180, 0.440, 0.780, 0.98),
+            "bg_button": (0.085, 0.105, 0.155, 0.88),
+            "border": (0.680, 0.780, 0.920, 0.26),
+            "border_sub": (0.550, 0.650, 0.820, 0.18),
+            "accent": (0.360, 0.760, 1.000, 1.0),
+            "accent_secondary": (0.440, 0.900, 0.720, 1.0),
+            "text_primary": (0.975, 0.980, 0.995, 1.0),
+            "text_secondary": (0.780, 0.820, 0.880, 1.0),
+            "text_muted": (0.540, 0.600, 0.690, 1.0),
+            "error": (0.980, 0.380, 0.420, 1.0),
+            "warning": (1.000, 0.820, 0.340, 1.0),
+            "live_dot": (0.340, 0.920, 0.600, 1.0),
+            "infobar_bg": (0.048, 0.062, 0.098, 0.84),
+            "infobar_border": (0.720, 0.840, 1.000, 0.32),
+            "hud_bg": (0.045, 0.058, 0.092, 0.80),
+        },
+        "metrics": {
+            "radius_panel": 16.0,
+            "radius_item": 11.0,
+            "border_width": 1.1,
+            "panel_alpha": 0.84,
+            "infobar_alpha": 0.84,
+            "font_scale": 1.02,
+            "overscan_x": 0.0,
+            "overscan_y": 0.0,
+            "use_panel_gradient": True,
+        },
+        "top_hud": "auto",
+        "badges": dict(DEFAULT_BADGES),
+    },
+    "compact_telemetry": {
+        "id": "compact_telemetry",
+        "name": "Compact / Telemetry",
+        "layout": {
+            "mode": "compact_telemetry",
+            "list_side": "right",
+            "left_ratio": 0.31,
+            "visible_rows_android": 15,
+            "visible_rows_desktop": 20,
+            "grid_cols": 1,
+            "grid_rows_android": 15,
+            "grid_rows_desktop": 20,
+            "infobar_style": "compact",
+            "default_top_hud": True,
+            "row_spacing": 0.5,
+            "panel_padding": 10.0,
+            "show_upcoming_count": 2,
+            "show_header_picon": False,
+        },
+        "colors": {
+            "bg_window": (0.010, 0.014, 0.018, 1.0),
+            "bg_panel": (0.018, 0.025, 0.032, 0.94),
+            "bg_list": (0.014, 0.019, 0.026, 0.94),
+            "bg_card": (0.024, 0.034, 0.044, 0.94),
+            "bg_sel": (0.075, 0.165, 0.145, 0.95),
+            "bg_focus": (0.090, 0.320, 0.250, 0.98),
+            "bg_button": (0.050, 0.072, 0.088, 0.94),
+            "border": (0.200, 0.480, 0.420, 0.72),
+            "border_sub": (0.140, 0.260, 0.250, 0.60),
+            "accent": (0.220, 0.920, 0.720, 1.0),
+            "accent_secondary": (0.360, 0.800, 1.000, 1.0),
+            "text_primary": (0.940, 0.975, 0.965, 1.0),
+            "text_secondary": (0.700, 0.800, 0.780, 1.0),
+            "text_muted": (0.450, 0.550, 0.540, 1.0),
+            "error": (0.980, 0.340, 0.340, 1.0),
+            "warning": (1.000, 0.780, 0.220, 1.0),
+            "live_dot": (0.220, 0.940, 0.620, 1.0),
+            "infobar_bg": (0.016, 0.024, 0.032, 0.84),
+            "infobar_border": (0.220, 0.920, 0.720, 0.65),
+            "hud_bg": (0.012, 0.020, 0.028, 0.86),
+        },
+        "metrics": {
+            "radius_panel": 6.0,
+            "radius_item": 3.0,
+            "border_width": 1.0,
+            "panel_alpha": 0.94,
+            "infobar_alpha": 0.84,
+            "font_scale": 0.94,
+            "overscan_x": 0.0,
+            "overscan_y": 0.0,
+            "use_panel_gradient": False,
+        },
+        "top_hud": "always",
+        "badges": dict(DEFAULT_BADGES),
+    },
+    "picon_wall": {
+        "id": "picon_wall",
+        "name": "Picon Wall (siatka)",
+        "layout": {
+            "mode": "picon_wall",
+            "list_side": "right",
+            "left_ratio": 0.31,
+            "visible_rows_android": 12,
+            "visible_rows_desktop": 16,
+            "grid_cols": 4,
+            "grid_rows_android": 3,
+            "grid_rows_desktop": 4,
+            "infobar_style": "picon",
+            "default_top_hud": False,
+            "row_spacing": 8.0,
+            "panel_padding": 14.0,
+            "show_upcoming_count": 3,
+            "show_header_picon": True,
+        },
+        "colors": {
+            "bg_window": (0.018, 0.018, 0.028, 1.0),
+            "bg_panel": (0.034, 0.036, 0.056, 0.92),
+            "bg_list": (0.024, 0.026, 0.042, 0.92),
+            "bg_card": (0.050, 0.055, 0.086, 0.94),
+            "bg_sel": (0.140, 0.190, 0.320, 0.96),
+            "bg_focus": (0.200, 0.420, 0.720, 0.98),
+            "bg_button": (0.075, 0.082, 0.125, 0.94),
+            "border": (0.420, 0.500, 0.720, 0.55),
+            "border_sub": (0.250, 0.300, 0.440, 0.45),
+            "accent": (0.480, 0.760, 1.000, 1.0),
+            "accent_secondary": (0.980, 0.740, 0.280, 1.0),
+            "text_primary": (0.965, 0.970, 0.990, 1.0),
+            "text_secondary": (0.760, 0.790, 0.860, 1.0),
+            "text_muted": (0.500, 0.540, 0.640, 1.0),
+            "error": (0.960, 0.340, 0.380, 1.0),
+            "warning": (1.000, 0.780, 0.280, 1.0),
+            "live_dot": (0.300, 0.900, 0.560, 1.0),
+            "infobar_bg": (0.034, 0.038, 0.062, 0.90),
+            "infobar_border": (0.480, 0.760, 1.000, 0.62),
+            "hud_bg": (0.028, 0.032, 0.052, 0.84),
+        },
+        "metrics": {
+            "radius_panel": 14.0,
+            "radius_item": 10.0,
+            "border_width": 1.2,
+            "panel_alpha": 0.92,
+            "infobar_alpha": 0.90,
+            "font_scale": 1.0,
+            "overscan_x": 0.0,
+            "overscan_y": 0.0,
+            "use_panel_gradient": True,
+        },
+        "top_hud": "auto",
+        "badges": dict(DEFAULT_BADGES),
+    },
+}
+
+
+class ThemeManager:
+    """Centralny menedżer skórek v2.5: Warstwa 1 (tokeny), Warstwa 2 (układy), skin_user.json."""
+
+    def __init__(self, user_data_dir=""):
+        self.user_data_dir = user_data_dir or ""
+        self.skin_id = "classic_e2"
+        self.use_user_skin = True
+        self.hud_mode_override = "auto"
+        self.active_skin = copy.deepcopy(BUILTIN_SKINS["classic_e2"])
+        self.user_skin_path = ""
+        self.user_skin_loaded = False
+        self.user_skin_warnings = []
+        self.user_skin_error = ""
+        self._listeners = []
+
+    def subscribe(self, callback):
+        if callback and callback not in self._listeners:
+            self._listeners.append(callback)
+
+    def unsubscribe(self, callback):
+        if callback in self._listeners:
+            self._listeners.remove(callback)
+
+    def _notify(self):
+        for cb in list(self._listeners):
+            try:
+                cb(self)
+            except Exception as e:
+                print(f"[THEME][ERR] {cb}: {e}", flush=True)
+
+    def get_candidate_user_skin_paths(self, extra_path=""):
+        """Zwraca listę ścieżek przeszukiwanych pod kątem pliku skin_user.json."""
+        paths = []
+        if extra_path:
+            paths.append(extra_path)
+        try:
+            from kivy.utils import platform as kivy_platform
+        except Exception:
+            kivy_platform = "linux"
+
+        if kivy_platform == "android":
+            try:
+                from jnius import autoclass
+                act = autoclass("org.kivy.android.PythonActivity").mActivity
+                ext_dir = act.getExternalFilesDir(None)
+                if ext_dir is not None:
+                    paths.append(os.path.join(ext_dir.getAbsolutePath(), "skin_user.json"))
+            except Exception:
+                pass
+            paths.append("/storage/emulated/0/Android/data/pl.dom.enigma.enigma2tv/files/skin_user.json")
+            paths.append("/storage/emulated/0/Download/Enigma2TV/skin_user.json")
+            paths.append("/sdcard/Download/Enigma2TV/skin_user.json")
+            paths.append("/sdcard/skin_user.json")
+
+        if self.user_data_dir:
+            paths.append(os.path.join(self.user_data_dir, "skin_user.json"))
+        paths.append(os.path.join(os.getcwd(), "skin_user.json"))
+
+        seen = set()
+        unique = []
+        for p in paths:
+            if p and p not in seen:
+                seen.add(p)
+                unique.append(p)
+        return unique
+
+    def get_preferred_export_path(self):
+        """Ścieżka dostępna dla użytkownika (Android: Android/data/.../files/skin_user.json, PC: user_data_dir)."""
+        cands = self.get_candidate_user_skin_paths()
+        for p in cands:
+            parent = os.path.dirname(p)
+            try:
+                os.makedirs(parent, exist_ok=True)
+                if os.access(parent, os.W_OK):
+                    return p
+            except Exception:
+                continue
+        return os.path.join(self.user_data_dir or os.getcwd(), "skin_user.json")
+
+    def find_user_skin_file(self, extra_path=""):
+        for p in self.get_candidate_user_skin_paths(extra_path=extra_path):
+            try:
+                if os.path.isfile(p):
+                    return p
+            except Exception:
+                continue
+        return ""
+
+    def _apply_user_overrides(self, base_skin, raw_data):
+        """Bezpiecznie waliduje i nakłada nadpisania z skin_user.json na kopię skórki bazowej."""
+        warnings = []
+        if not isinstance(raw_data, dict):
+            return base_skin, ["Plik skin_user.json musi zawierać obiekt JSON ({...})."]
+
+        out = copy.deepcopy(base_skin)
+
+        # Opcjonalna zmiana skórki bazowej z pliku użytkownika
+        if "base_skin" in raw_data and raw_data["base_skin"]:
+            req_base = str(raw_data["base_skin"]).strip().lower()
+            if req_base in BUILTIN_SKINS:
+                out = copy.deepcopy(BUILTIN_SKINS[req_base])
+            else:
+                warnings.append(f"Nieznana skórka bazowa '{req_base}' — zachowano '{base_skin['id']}'.")
+
+        if isinstance(raw_data.get("name"), str) and raw_data["name"].strip():
+            out["name"] = raw_data["name"].strip()[:40]
+
+        # Kolory
+        raw_colors = raw_data.get("colors")
+        if isinstance(raw_colors, dict):
+            for ck, cval in raw_colors.items():
+                if ck in out["colors"]:
+                    parsed = parse_color(cval, None)
+                    if parsed is not None:
+                        out["colors"][ck] = parsed
+                    else:
+                        warnings.append(f"Nieprawidłowy kolor '{ck}': {cval!r}")
+                else:
+                    warnings.append(f"Nieznany token koloru '{ck}'")
+        elif raw_colors is not None:
+            warnings.append("Pole 'colors' musi być obiektem JSON.")
+
+        # Metryki (z obsługą pól płaskich i zagnieżdżonych pod 'metrics')
+        m_src = {}
+        if isinstance(raw_data.get("metrics"), dict):
+            m_src.update(raw_data["metrics"])
+        for flat_key in (
+            "radius_panel", "radius_item", "border_width",
+            "panel_alpha", "infobar_alpha", "font_scale",
+            "overscan_x", "overscan_y", "use_panel_gradient",
+        ):
+            if flat_key in raw_data:
+                m_src[flat_key] = raw_data[flat_key]
+
+        ranges = {
+            "radius_panel": (0.0, 28.0),
+            "radius_item": (0.0, 24.0),
+            "border_width": (0.5, 3.0),
+            "panel_alpha": (0.45, 1.0),
+            "infobar_alpha": (0.45, 1.0),
+            "font_scale": (0.80, 1.30),
+            "overscan_x": (0.0, 64.0),
+            "overscan_y": (0.0, 64.0),
+        }
+        for mk, (lo, hi) in ranges.items():
+            if mk in m_src:
+                cur = out["metrics"][mk]
+                val = _clamp(m_src[mk], lo, hi, None)
+                if val is None:
+                    warnings.append(f"Nieprawidłowa wartość '{mk}': {m_src[mk]!r}")
+                else:
+                    out["metrics"][mk] = val
+
+        if "use_panel_gradient" in m_src:
+            out["metrics"]["use_panel_gradient"] = bool(m_src["use_panel_gradient"])
+
+        # Zastosowanie panel_alpha / infobar_alpha do kolorów bazowych jeśli podane jawnie
+        if "panel_alpha" in m_src:
+            pa = out["metrics"]["panel_alpha"]
+            for ck in ("bg_panel", "bg_list", "bg_card"):
+                c = out["colors"][ck]
+                out["colors"][ck] = (c[0], c[1], c[2], pa)
+        if "infobar_alpha" in m_src:
+            ia = out["metrics"]["infobar_alpha"]
+            c = out["colors"]["infobar_bg"]
+            out["colors"]["infobar_bg"] = (c[0], c[1], c[2], ia)
+
+        # Górny pasek HUD
+        if "top_hud" in raw_data:
+            th = str(raw_data["top_hud"]).strip().lower()
+            if th in ("auto", "always", "off"):
+                out["top_hud"] = th
+            else:
+                warnings.append(f"Nieznany tryb 'top_hud': {th!r} (dozwolone: auto, always, off)")
+
+        # Odznaki telemetrii
+        raw_badges = raw_data.get("badges")
+        if isinstance(raw_badges, dict):
+            for bk, bval in raw_badges.items():
+                if bk in out["badges"]:
+                    out["badges"][bk] = bool(bval)
+                else:
+                    warnings.append(f"Nieznana odznaka '{bk}'")
+        elif raw_badges is not None:
+            warnings.append("Pole 'badges' musi być obiektem JSON.")
+
+        return out, warnings
+
+    def apply(self, skin_id=None, use_user_skin=None, hud_mode=None, extra_user_path=""):
+        """Ładuje wybraną skórkę + opcjonalny skin_user.json i powiadamia subskrybentów."""
+        if skin_id is not None:
+            self.skin_id = normalize_skin_id(skin_id)
+        if use_user_skin is not None:
+            self.use_user_skin = bool(use_user_skin)
+        if hud_mode is not None:
+            self.hud_mode_override = normalize_hud_mode(hud_mode)
+
+        base = copy.deepcopy(BUILTIN_SKINS[self.skin_id])
+        self.user_skin_path = ""
+        self.user_skin_loaded = False
+        self.user_skin_warnings = []
+        self.user_skin_error = ""
+
+        if self.use_user_skin:
+            found = self.find_user_skin_file(extra_path=extra_user_path)
+            if found:
+                self.user_skin_path = found
+                try:
+                    with open(found, "r", encoding="utf-8") as f:
+                        raw = json.load(f)
+                    base, warns = self._apply_user_overrides(base, raw)
+                    self.user_skin_loaded = True
+                    self.user_skin_warnings = warns
+                except Exception as e:
+                    self.user_skin_error = f"Błąd skin_user.json ({os.path.basename(found)}): {e}"
+                    self.user_skin_loaded = False
+
+        self.active_skin = base
+
+        try:
+            from kivy.core.window import Window
+            Window.clearcolor = self.color("bg_window")
+        except Exception:
+            pass
+
+        self._notify()
+        return self.active_skin
+
+    def export_user_skin_template(self, target_path=None):
+        """Zapisuje czytelny, gotowy do edycji plik skin_user.json z aktualnymi tokenami."""
+        dest = target_path or self.get_preferred_export_path()
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        skin = self.active_skin
+        template = {
+            "_info": "Enigma2 TV v2.5 — własny motyw skin_user.json. Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
+            "base_skin": skin["id"],
+            "name": f"{skin['name']} (User)",
+            "radius_panel": skin["metrics"]["radius_panel"],
+            "radius_item": skin["metrics"]["radius_item"],
+            "border_width": skin["metrics"]["border_width"],
+            "panel_alpha": skin["metrics"]["panel_alpha"],
+            "infobar_alpha": skin["metrics"]["infobar_alpha"],
+            "font_scale": skin["metrics"]["font_scale"],
+            "overscan_x": skin["metrics"]["overscan_x"],
+            "overscan_y": skin["metrics"]["overscan_y"],
+            "use_panel_gradient": skin["metrics"]["use_panel_gradient"],
+            "top_hud": skin.get("top_hud", "auto"),
+            "colors": {
+                k: rgba_to_hex(v, include_alpha=(len(v) > 3 and v[3] < 0.999))
+                for k, v in skin["colors"].items()
+            },
+            "badges": dict(skin["badges"]),
+        }
+        tmp = dest + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(template, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, dest)
+        return dest
+
+    # === SZYBKIE AKCESORY TOKENÓW (WARSTWA 1 I 2) ===
+    def color(self, key, alpha_override=None):
+        c = self.active_skin["colors"].get(key)
+        if c is None:
+            c = BUILTIN_SKINS["classic_e2"]["colors"].get(key, (1.0, 1.0, 1.0, 1.0))
+        if alpha_override is not None:
+            return (c[0], c[1], c[2], max(0.0, min(1.0, float(alpha_override))))
+        return c
+
+    def hex_color(self, key):
+        return rgba_to_hex(self.color(key), include_alpha=False)
+
+    def metric(self, key, default=0.0):
+        return self.active_skin["metrics"].get(key, default)
+
+    def layout(self, key, default=None):
+        return self.active_skin["layout"].get(key, default)
+
+    def layout_mode(self):
+        return self.active_skin["layout"]["mode"]
+
+    def is_grid_layout(self):
+        return self.layout_mode() == "picon_wall"
+
+    def font_size(self, base_sp):
+        return float(base_sp) * float(self.metric("font_scale", 1.0))
+
+    def overscan(self):
+        return float(self.metric("overscan_x", 0.0)), float(self.metric("overscan_y", 0.0))
+
+    def panel_gradient_texture(self):
+        if not self.metric("use_panel_gradient", False):
+            return None
+        base = self.color("bg_panel")
+        top = (
+            min(1.0, base[0] + 0.045),
+            min(1.0, base[1] + 0.055),
+            min(1.0, base[2] + 0.075),
+            base[3],
+        )
+        bot = (
+            max(0.0, base[0] - 0.015),
+            max(0.0, base[1] - 0.015),
+            max(0.0, base[2] - 0.018),
+            min(1.0, base[3] + 0.05),
+        )
+        return get_panel_gradient_texture(top, bot)
+
+    def effective_top_hud_enabled(self):
+        if self.hud_mode_override == "always":
+            return True
+        if self.hud_mode_override == "off":
+            return False
+        skin_hud = self.active_skin.get("top_hud", "auto")
+        if skin_hud == "always":
+            return True
+        if skin_hud == "off":
+            return False
+        return bool(self.layout("default_top_hud", False))
+
+    def status_summary(self):
+        name = self.active_skin.get("name", skin_label(self.skin_id))
+        if self.user_skin_error:
+            return f"{name} (błąd skin_user.json)"
+        if self.user_skin_loaded:
+            w = f", {len(self.user_skin_warnings)} ostrz." if self.user_skin_warnings else ""
+            return f"{name} + skin_user.json{w}"
+        return name
+
+    def build_native_skin_json(self):
+        """Buduje kompaktowy payload JSON przekazywany do TvVlcController / TvExoController."""
+        m = self.active_skin["metrics"]
+        lay = self.active_skin["layout"]
+        payload = {
+            "skin_id": self.active_skin["id"],
+            "infobar_style": lay.get("infobar_style", "classic"),
+            "top_hud": self.effective_top_hud_enabled(),
+            "radius_dp": float(m.get("radius_panel", 10.0)),
+            "overscan_x_dp": float(m.get("overscan_x", 0.0)),
+            "overscan_y_dp": float(m.get("overscan_y", 0.0)),
+            "font_scale": float(m.get("font_scale", 1.0)),
+            "colors": {
+                "infobar_bg": rgba_to_android_argb(self.color("infobar_bg"), alpha_override=m.get("infobar_alpha", 0.91)),
+                "infobar_border": rgba_to_android_argb(self.color("infobar_border")),
+                "hud_bg": rgba_to_android_argb(self.color("hud_bg")),
+                "accent": rgba_to_android_argb(self.color("accent")),
+                "accent_secondary": rgba_to_android_argb(self.color("accent_secondary")),
+                "text_primary": rgba_to_android_argb(self.color("text_primary")),
+                "text_secondary": rgba_to_android_argb(self.color("text_secondary")),
+                "text_muted": rgba_to_android_argb(self.color("text_muted")),
+                "live_dot": rgba_to_android_argb(self.color("live_dot")),
+                "error": rgba_to_android_argb(self.color("error")),
+                "warning": rgba_to_android_argb(self.color("warning")),
+            },
+            "badges": dict(self.active_skin.get("badges", DEFAULT_BADGES)),
+        }
+        return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)

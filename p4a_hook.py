@@ -255,6 +255,49 @@ public class TvVlcController {
     // Lekki górny toast (potwierdzenie zmiany audio/napisów/głośności)
     private static TextView topPill;
 
+    // Skórki natywne v2.5 + Górny pasek HUD telemetrii + Tryb nagrań (VOD)
+    private static View ibSep1View;
+    private static LinearLayout ibNextRowView;
+    private static LinearLayout topHudBar;
+    private static TextView topHudText;
+    private static volatile String skinInfobarStyle = "classic";
+    private static volatile boolean skinTopHudWanted = false;
+    private static volatile boolean topHudUserOverride = false;
+    private static volatile boolean topHudUserState = false;
+    private static volatile float skinRadiusDp = 12f;
+    private static volatile float skinOverscanXDp = 0f;
+    private static volatile float skinOverscanYDp = 0f;
+    private static volatile float skinFontScale = 1.0f;
+    private static volatile int colInfobarBg = Color.argb(232, 8, 13, 22);
+    private static volatile int colInfobarBorder = Color.argb(175, 86, 196, 245);
+    private static volatile int colHudBg = Color.argb(215, 6, 10, 17);
+    private static volatile int colAccent = Color.rgb(102, 206, 250);
+    private static volatile int colAccentSec = Color.rgb(88, 212, 160);
+    private static volatile int colTextPrimary = Color.rgb(245, 248, 252);
+    private static volatile int colTextSecondary = Color.rgb(184, 194, 208);
+    private static volatile int colTextMuted = Color.rgb(132, 150, 170);
+    private static volatile int colLiveDot = Color.rgb(76, 224, 138);
+    private static volatile int colError = Color.rgb(225, 72, 72);
+    private static volatile int colWarning = Color.rgb(240, 195, 65);
+    private static volatile boolean badgePicon = true;
+    private static volatile boolean badgeClock = true;
+    private static volatile boolean badgeResolution = true;
+    private static volatile boolean badgeFps = true;
+    private static volatile boolean badgeHz = true;
+    private static volatile boolean badgeCodec = true;
+    private static volatile boolean badgeBitrate = true;
+    private static volatile boolean badgeAudio = true;
+    private static volatile boolean badgeDrop = true;
+    private static volatile boolean badgeEngine = true;
+
+    private static volatile boolean vodMode = false;
+    private static volatile boolean pausedState = false;
+    private static volatile long pendingSeekMs = -1L;
+    private static volatile long lastPosMs = 0L;
+    private static volatile long lastDurMs = 0L;
+    private static volatile String afrMode = "auto"; // "off", "auto", "force_50hz"
+    private static volatile float currentDisplayHz = 0f;
+
     // Dane bieżącego infobaru i rozdzielczość z OnNewVideoLayoutListener / fresh tracks
     private static long ibNowBeginSec = 0L;
     private static long ibNowDurSec = 0L;
@@ -310,6 +353,15 @@ public class TvVlcController {
             if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                 refreshDynamicInfobarUi();
                 uiHandler.postDelayed(this, 500L);
+            }
+        }
+    };
+    private static final Runnable hudTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && active && inFullscreen) {
+                refreshTopHudUi();
+                uiHandler.postDelayed(this, 1000L);
             }
         }
     };
@@ -392,13 +444,36 @@ public class TvVlcController {
                     case MediaPlayer.Event.ESAdded:
                     case MediaPlayer.Event.ESSelected:
                         playbackState = 2;
-                        lastStatus = "VLC: LIVE";
+                        pausedState = false;
+                        lastStatus = vodMode ? "VLC: REC" : "VLC: LIVE";
                         uiHandler.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (pendingSeekMs > 0L && mediaPlayer != null) {
+                                    final long targetMs = pendingSeekMs;
+                                    pendingSeekMs = -1L;
+                                    try {
+                                        mediaPlayer.setTime(targetMs);
+                                        lastPosMs = targetMs;
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
                                 if (active && inFullscreen) {
                                     applyRefreshRateSyncUi(getActivity());
+                                    syncTopHudVisibilityUi();
                                 }
+                                if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                                    refreshDynamicInfobarUi();
+                                }
+                            }
+                        });
+                        break;
+                    case MediaPlayer.Event.Paused:
+                        pausedState = true;
+                        lastStatus = "VLC: PAUZA";
+                        uiHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
                                 if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                                     refreshDynamicInfobarUi();
                                 }
@@ -463,22 +538,394 @@ public class TvVlcController {
     }
 
     public static void setAutoRefreshRate(final boolean enabled) {
-        autoRefreshRate = enabled;
-        Log.i(TAG, "setAutoRefreshRate: " + enabled);
-        final Activity activity = getActivity();
-        if (activity == null) {
+        setAfrMode(enabled ? "auto" : "off");
+    }
+
+    private static String fmtHmsMs(long ms) {
+        long s = Math.max(0L, ms / 1000L);
+        long h = s / 3600L;
+        long m = (s % 3600L) / 60L;
+        long r = s % 60L;
+        if (h > 0L) {
+            return String.format(Locale.ROOT, "%d:%02d:%02d", h, m, r);
+        }
+        return String.format(Locale.ROOT, "%02d:%02d", m, r);
+    }
+
+    private static boolean shouldShowTopHud() {
+        return topHudUserOverride ? topHudUserState : skinTopHudWanted;
+    }
+
+    private static void buildTopHudUi(Activity a, FrameLayout content) {
+        topHudBar = new LinearLayout(a);
+        topHudBar.setOrientation(LinearLayout.HORIZONTAL);
+        topHudBar.setGravity(Gravity.CENTER_VERTICAL);
+        topHudBar.setBackground(makeRoundedBg(
+                colHudBg,
+                colInfobarBorder,
+                Math.max(1, dp(a, 1.0f)),
+                dp(a, Math.min(12f, skinRadiusDp))
+        ));
+        topHudBar.setPadding(dp(a, 14), dp(a, 5), dp(a, 14), dp(a, 5));
+        topHudBar.setVisibility(View.GONE);
+
+        topHudText = makeTv(a, 12.0f, colTextPrimary, true);
+        topHudText.setText("HUD: analiza strumienia...");
+        topHudBar.addView(topHudText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = dp(a, 12f + skinOverscanYDp);
+        content.addView(topHudBar, lp);
+    }
+
+    private static void refreshTopHudUi() {
+        if (topHudText == null || topHudBar == null) return;
+        String diag = buildStreamDiagnostics();
+        if (badgeClock) {
+            Calendar cal = Calendar.getInstance();
+            String t = String.format(Locale.ROOT, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+            topHudText.setText(t + "   |   " + diag);
+        } else {
+            topHudText.setText(diag);
+        }
+    }
+
+    private static void syncTopHudVisibilityUi() {
+        if (topHudBar == null) return;
+        uiHandler.removeCallbacks(hudTickRunnable);
+        if (active && inFullscreen && shouldShowTopHud()) {
+            refreshTopHudUi();
+            topHudBar.setVisibility(View.VISIBLE);
+            topHudBar.bringToFront();
+            uiHandler.postDelayed(hudTickRunnable, 1000L);
+        } else {
+            topHudBar.setVisibility(View.GONE);
+        }
+    }
+
+    private static void applySkinStyleUi(Activity a) {
+        if (a == null) return;
+        if (infobar != null) {
+            boolean isCompact = "compact".equals(skinInfobarStyle);
+            boolean isModern = "modern".equals(skinInfobarStyle);
+            boolean isPicon = "picon".equals(skinInfobarStyle);
+            float rad = Math.max(2f, skinRadiusDp);
+            int strokePx = Math.max(1, dp(a, isModern ? 1.0f : 1.2f));
+            infobar.setBackground(makeRoundedBg(colInfobarBg, colInfobarBorder, strokePx, dp(a, rad)));
+            int padH = dp(a, isCompact ? 14f : (isModern ? 20f : 16f));
+            int padV = dp(a, isCompact ? 7f : (isModern ? 13f : 10f));
+            infobar.setPadding(padH, padV, padH, Math.max(dp(a, 6f), padV - dp(a, 2f)));
+
+            FrameLayout.LayoutParams ibLp = (FrameLayout.LayoutParams) infobar.getLayoutParams();
+            if (ibLp != null) {
+                int mx = dp(a, (isModern ? 36f : 28f) + skinOverscanXDp);
+                int mb = dp(a, (isModern ? 24f : 18f) + skinOverscanYDp);
+                ibLp.setMargins(mx, 0, mx, mb);
+                infobar.setLayoutParams(ibLp);
+            }
+
+            if (ibChannel != null) {
+                ibChannel.setTextColor(colAccent);
+                ibChannel.setTextSize(TypedValue.COMPLEX_UNIT_SP, (isCompact ? 17.5f : 20f) * skinFontScale);
+            }
+            if (ibClock != null) {
+                ibClock.setTextColor(colTextPrimary);
+                ibClock.setVisibility(badgeClock ? View.VISIBLE : View.GONE);
+            }
+            if (ibNowTime != null) ibNowTime.setTextColor(colAccent);
+            if (ibNowTitle != null) ibNowTitle.setTextColor(colTextPrimary);
+            if (ibNowRem != null) ibNowRem.setTextColor(colAccent);
+            if (ibNextTime != null) ibNextTime.setTextColor(colTextSecondary);
+            if (ibNextTitle != null) ibNextTitle.setTextColor(colAccentSec);
+            if (ibNextDur != null) ibNextDur.setTextColor(colTextMuted);
+            if (ibStreamInfo != null) {
+                ibStreamInfo.setTextColor(colTextSecondary);
+                ibStreamInfo.setMaxLines(isCompact ? 1 : 2);
+            }
+            if (ibHint != null) {
+                ibHint.setTextColor(colTextMuted);
+                ibHint.setVisibility(isCompact ? View.GONE : View.VISIBLE);
+            }
+            if (ibSep1View != null) {
+                ibSep1View.setBackgroundColor(colInfobarBorder);
+                ibSep1View.setVisibility(isCompact ? View.GONE : View.VISIBLE);
+            }
+            if (ibNextRowView != null) {
+                ibNextRowView.setVisibility((isCompact || vodMode) ? View.GONE : View.VISIBLE);
+            }
+            if (ibPiconWrap != null) {
+                LinearLayout.LayoutParams plp = (LinearLayout.LayoutParams) ibPiconWrap.getLayoutParams();
+                if (plp != null) {
+                    if (isPicon) {
+                        plp.width = dp(a, 146f);
+                        plp.height = dp(a, 86f);
+                    } else if (isCompact) {
+                        plp.width = dp(a, 86f);
+                        plp.height = dp(a, 50f);
+                    } else {
+                        plp.width = dp(a, 126f);
+                        plp.height = dp(a, 74f);
+                    }
+                    ibPiconWrap.setLayoutParams(plp);
+                }
+                if (!badgePicon || isCompact) {
+                    ibPiconWrap.setVisibility(View.GONE);
+                }
+            }
+        }
+        if (topHudBar != null) {
+            topHudBar.setBackground(makeRoundedBg(
+                    colHudBg, colInfobarBorder, Math.max(1, dp(a, 1.0f)), dp(a, Math.min(12f, skinRadiusDp))));
+            FrameLayout.LayoutParams hlp = (FrameLayout.LayoutParams) topHudBar.getLayoutParams();
+            if (hlp != null) {
+                hlp.topMargin = dp(a, 12f + skinOverscanYDp);
+                topHudBar.setLayoutParams(hlp);
+            }
+            if (topHudText != null) {
+                topHudText.setTextColor(colTextPrimary);
+                topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.0f * skinFontScale);
+            }
+            syncTopHudVisibilityUi();
+        }
+        if (trackPanel != null) {
+            trackPanel.setBackground(makeRoundedBg(
+                    colInfobarBg, colAccent, Math.max(2, dp(a, 1.5f)), dp(a, Math.max(6f, skinRadiusDp))));
+        }
+        if (topPill != null) {
+            topPill.setBackground(makeRoundedBg(
+                    colInfobarBg, colAccentSec, Math.max(2, dp(a, 1.2f)), dp(a, Math.min(14f, Math.max(6f, skinRadiusDp)))));
+            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) topPill.getLayoutParams();
+            if (plp != null) {
+                plp.topMargin = dp(a, (shouldShowTopHud() ? 48f : 24f) + skinOverscanYDp);
+                topPill.setLayoutParams(plp);
+            }
+        }
+    }
+
+    public static void applySkinConfig(final String skinJson) {
+        if (skinJson == null || skinJson.trim().isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject(skinJson);
+            skinInfobarStyle = obj.optString("infobar_style", "classic");
+            skinTopHudWanted = obj.optBoolean("top_hud", false);
+            topHudUserOverride = false;
+            skinRadiusDp = (float) obj.optDouble("radius_dp", 12.0);
+            skinOverscanXDp = (float) obj.optDouble("overscan_x_dp", 0.0);
+            skinOverscanYDp = (float) obj.optDouble("overscan_y_dp", 0.0);
+            skinFontScale = Math.max(0.8f, Math.min(1.3f, (float) obj.optDouble("font_scale", 1.0)));
+
+            JSONObject cols = obj.optJSONObject("colors");
+            if (cols != null) {
+                colInfobarBg = cols.optInt("infobar_bg", colInfobarBg);
+                colInfobarBorder = cols.optInt("infobar_border", colInfobarBorder);
+                colHudBg = cols.optInt("hud_bg", colHudBg);
+                colAccent = cols.optInt("accent", colAccent);
+                colAccentSec = cols.optInt("accent_secondary", colAccentSec);
+                colTextPrimary = cols.optInt("text_primary", colTextPrimary);
+                colTextSecondary = cols.optInt("text_secondary", colTextSecondary);
+                colTextMuted = cols.optInt("text_muted", colTextMuted);
+                colLiveDot = cols.optInt("live_dot", colLiveDot);
+                colError = cols.optInt("error", colError);
+                colWarning = cols.optInt("warning", colWarning);
+            }
+            JSONObject bd = obj.optJSONObject("badges");
+            if (bd != null) {
+                badgePicon = bd.optBoolean("picon", true);
+                badgeClock = bd.optBoolean("clock", true);
+                badgeResolution = bd.optBoolean("resolution", true);
+                badgeFps = bd.optBoolean("fps", true);
+                badgeHz = bd.optBoolean("hz", true);
+                badgeCodec = bd.optBoolean("codec", true);
+                badgeBitrate = bd.optBoolean("bitrate", true);
+                badgeAudio = bd.optBoolean("audio", true);
+                badgeDrop = bd.optBoolean("drop", true);
+                badgeEngine = bd.optBoolean("engine", true);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "applySkinConfig parse error", t);
             return;
         }
+        final Activity activity = getActivity();
+        if (activity == null) return;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (!enabled) {
+                applySkinStyleUi(activity);
+            }
+        });
+    }
+
+    public static boolean toggleTopHud() {
+        topHudUserOverride = true;
+        topHudUserState = !shouldShowTopHud();
+        final boolean nowOn = topHudUserState;
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    syncTopHudVisibilityUi();
+                    showTopPillUi(nowOn ? "HUD telemetrii: WŁ" : "HUD telemetrii: WYŁ", 1800);
+                }
+            });
+        }
+        return nowOn;
+    }
+
+    public static boolean isTopHudVisible() {
+        return topHudBar != null && topHudBar.getVisibility() == View.VISIBLE;
+    }
+
+    public static void setVodMode(final boolean enabled) {
+        vodMode = enabled;
+        if (!enabled) {
+            pausedState = false;
+            pendingSeekMs = -1L;
+        }
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (ibNextRowView != null) {
+                        boolean isCompact = "compact".equals(skinInfobarStyle);
+                        ibNextRowView.setVisibility((isCompact || vodMode) ? View.GONE : View.VISIBLE);
+                    }
+                }
+            });
+        }
+    }
+
+    public static boolean isPaused() {
+        return pausedState;
+    }
+
+    public static void setAfrMode(final String mode) {
+        if ("off".equals(mode) || "force_50hz".equals(mode)) {
+            afrMode = mode;
+        } else {
+            afrMode = "auto";
+        }
+        autoRefreshRate = !"off".equals(afrMode);
+        Log.i(TAG, "setAfrMode: " + afrMode);
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if ("off".equals(afrMode)) {
                     restoreDisplayRefreshRateUi(activity);
                 } else if (active && inFullscreen) {
                     applyRefreshRateSyncUi(activity);
                 }
             }
         });
+    }
+
+    public static long getPositionMs() {
+        if (mediaPlayer != null && active) {
+            try {
+                long t = mediaPlayer.getTime();
+                if (t >= 0L) lastPosMs = t;
+            } catch (Throwable ignored) {
+            }
+        }
+        return lastPosMs;
+    }
+
+    public static long getDurationMs() {
+        if (mediaPlayer != null && active) {
+            try {
+                long d = mediaPlayer.getLength();
+                if (d > 0L) lastDurMs = d;
+            } catch (Throwable ignored) {
+            }
+        }
+        return lastDurMs;
+    }
+
+    public static void seekToMs(final long posMs) {
+        final long target = Math.max(0L, posMs);
+        final Activity activity = getActivity();
+        if (activity == null) {
+            pendingSeekMs = target;
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (mediaPlayer != null && active && playbackState == 2) {
+                    try {
+                        mediaPlayer.setTime(target);
+                        lastPosMs = target;
+                        refreshDynamicInfobarUi();
+                        return;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                pendingSeekMs = target;
+            }
+        });
+    }
+
+    public static void seekByMs(final long deltaMs) {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (mediaPlayer == null || !active) return;
+                try {
+                    long cur = Math.max(0L, mediaPlayer.getTime());
+                    long dur = mediaPlayer.getLength();
+                    long target = Math.max(0L, cur + deltaMs);
+                    if (dur > 0L && target > dur - 1500L) {
+                        target = Math.max(0L, dur - 1500L);
+                    }
+                    mediaPlayer.setTime(target);
+                    lastPosMs = target;
+                    long sec = Math.abs(deltaMs) / 1000L;
+                    String sign = deltaMs >= 0 ? "+" : "-";
+                    String step = (sec >= 60L && sec % 60L == 0L) ? ((sec / 60L) + " min") : (sec + " s");
+                    showTopPillUi(sign + step + "  (" + fmtHmsMs(target) + ")", 2200);
+                    refreshDynamicInfobarUi();
+                } catch (Throwable t) {
+                    Log.w(TAG, "seekByMs failed", t);
+                }
+            }
+        });
+    }
+
+    public static boolean togglePause() {
+        final boolean targetPause = !pausedState;
+        pausedState = targetPause;
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (mediaPlayer == null || !active) return;
+                    try {
+                        if (targetPause) {
+                            mediaPlayer.pause();
+                            lastStatus = "VLC: PAUZA";
+                            showTopPillUi("PAUZA  •  " + fmtHmsMs(getPositionMs()), 2600);
+                        } else {
+                            mediaPlayer.play();
+                            lastStatus = vodMode ? "VLC: REC" : "VLC: LIVE";
+                            showTopPillUi("WZNOWIONO", 1800);
+                        }
+                        refreshDynamicInfobarUi();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "togglePause failed", t);
+                    }
+                }
+            });
+        }
+        return targetPause;
     }
 
     private static void probeVideoFpsFromTracks() {
@@ -527,25 +974,31 @@ public class TvVlcController {
     }
 
     private static void applyRefreshRateSyncUi(Activity activity) {
-        if (!autoRefreshRate || activity == null) {
+        if (activity == null) {
             return;
         }
+        if ("off".equals(afrMode) || !autoRefreshRate) {
+            return;
+        }
+        boolean force50 = "force_50hz".equals(afrMode);
         if (lastVideoFps <= 0.0) {
             probeVideoFpsFromTracks();
         }
         float contentFps = isConvertingTo50p() ? 50.0f : (float) lastVideoFps;
-        if (contentFps <= 1.0f) {
+        if (!force50 && contentFps <= 1.0f) {
             return;
         }
 
-        // Dla 25 fps i 50 fps docelowym trybem HDMI jest 50.0 Hz (dokładna wielokrotność bez judderu)
-        float targetHz = 0f;
-        if ((contentFps >= 48.0f && contentFps <= 52.0f) || (contentFps >= 24.5f && contentFps <= 25.5f)) {
-            targetHz = 50.0f;
-        } else if ((contentFps >= 58.0f && contentFps <= 61.0f) || (contentFps >= 29.5f && contentFps <= 30.5f)) {
-            targetHz = 60.0f;
-        } else if (contentFps >= 23.5f && contentFps <= 24.2f) {
-            targetHz = contentFps;
+        // Dla 25 fps, 50 fps lub trybu force_50hz docelowym trybem HDMI jest 50.0 Hz (bez judderu)
+        float targetHz = force50 ? 50.0f : 0f;
+        if (!force50) {
+            if ((contentFps >= 48.0f && contentFps <= 52.0f) || (contentFps >= 24.5f && contentFps <= 25.5f)) {
+                targetHz = 50.0f;
+            } else if ((contentFps >= 58.0f && contentFps <= 61.0f) || (contentFps >= 29.5f && contentFps <= 30.5f)) {
+                targetHz = 60.0f;
+            } else if (contentFps >= 23.5f && contentFps <= 24.2f) {
+                targetHz = contentFps;
+            }
         }
 
         // [1] Przełączenie trybu wyświetlania HDMI (Display.Mode) na urządzeniach z obsługą 50 Hz (np. Mi Box 4K)
@@ -564,6 +1017,9 @@ public class TvVlcController {
                 }
                 if (disp != null) {
                     Display.Mode cur = disp.getMode();
+                    if (cur != null) {
+                        currentDisplayHz = cur.getRefreshRate();
+                    }
                     Display.Mode[] modes = disp.getSupportedModes();
                     if (cur != null && modes != null && modes.length > 1) {
                         Display.Mode best = null;
@@ -587,6 +1043,7 @@ public class TvVlcController {
                                     wlp.preferredDisplayModeId = bestId;
                                     win.setAttributes(wlp);
                                     appliedDisplayModeId = bestId;
+                                    currentDisplayHz = best.getRefreshRate();
                                     Log.i(TAG, "DisplayMode -> id=" + bestId + " "
                                             + best.getPhysicalWidth() + "x" + best.getPhysicalHeight()
                                             + " @" + best.getRefreshRate() + "Hz (src=" + contentFps + "fps)");
@@ -604,12 +1061,24 @@ public class TvVlcController {
         if (Build.VERSION.SDK_INT >= 30 && videoView != null && videoView.getHolder() != null) {
             try {
                 Surface surf = videoView.getHolder().getSurface();
-                if (surf != null && surf.isValid() && Math.abs(contentFps - appliedSurfaceFrameRate) > 0.2f) {
-                    Method sfr = Surface.class.getMethod("setFrameRate", float.class, int.class);
-                    // 1 = Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
-                    sfr.invoke(surf, contentFps, 1);
-                    appliedSurfaceFrameRate = contentFps;
-                    Log.i(TAG, "Surface.setFrameRate -> " + contentFps + " fps");
+                float sfrVal = "force_50hz".equals(afrMode) ? 50.0f : contentFps;
+                if (surf != null && surf.isValid() && sfrVal > 1.0f && Math.abs(sfrVal - appliedSurfaceFrameRate) > 0.2f) {
+                    boolean invoked3 = false;
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        try {
+                            Method sfr3 = Surface.class.getMethod("setFrameRate", float.class, int.class, int.class);
+                            // 1 = FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, 1 = CHANGE_FRAME_RATE_ALWAYS
+                            sfr3.invoke(surf, sfrVal, 1, 1);
+                            invoked3 = true;
+                        } catch (Throwable ignored3) {
+                        }
+                    }
+                    if (!invoked3) {
+                        Method sfr = Surface.class.getMethod("setFrameRate", float.class, int.class);
+                        sfr.invoke(surf, sfrVal, 1);
+                    }
+                    appliedSurfaceFrameRate = sfrVal;
+                    Log.i(TAG, "Surface.setFrameRate -> " + sfrVal + " fps (mode=" + afrMode + ", api31=" + invoked3 + ")");
                 }
             } catch (Throwable ignored) {
             }
@@ -753,6 +1222,7 @@ public class TvVlcController {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View sep1 = new View(a);
+        ibSep1View = sep1;
         sep1.setBackgroundColor(Color.argb(90, 102, 200, 245));
         LinearLayout.LayoutParams sep1Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(a, 1)));
         sep1Lp.setMargins(0, dp(a, 6), 0, dp(a, 7));
@@ -825,6 +1295,7 @@ public class TvVlcController {
         epgCol.addView(progBar, pbLp);
 
         LinearLayout nextRow = new LinearLayout(a);
+        ibNextRowView = nextRow;
         nextRow.setOrientation(LinearLayout.HORIZONTAL);
         nextRow.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -874,6 +1345,8 @@ public class TvVlcController {
         ibLp.gravity = Gravity.BOTTOM;
         ibLp.setMargins(dp(a, 28), 0, dp(a, 28), dp(a, 18));
         content.addView(infobar, ibLp);
+        buildTopHudUi(a, content);
+        applySkinStyleUi(a);
     }
 
     private static void buildTrackMenuUi(Activity a, FrameLayout content) {
@@ -1750,6 +2223,11 @@ public class TvVlcController {
                 }
             }
 
+            if (badgeHz && currentDisplayHz > 10f) {
+                if (sb.length() > 0) sb.append("  •  ");
+                sb.append("@").append(Math.round(currentDisplayHz)).append("Hz");
+            }
+            if (badgeEngine) {
             if (sb.length() > 0) sb.append("   |   ");
             if (isConvertingTo50p()) {
                 sb.append("DEINT 50p (").append(deinterlaceShortTag()).append(")  •  ").append(ibSourceTag);
@@ -1762,6 +2240,7 @@ public class TvVlcController {
                 }
             } else {
                 sb.append("HW  •  ").append(ibSourceTag);
+            }
             }
         } catch (Throwable t) {
             Log.w(TAG, "buildStreamDiagnostics error", t);
@@ -1793,37 +2272,73 @@ public class TvVlcController {
             String st = lastStatus != null ? lastStatus : "";
             if (st.contains("BŁĄD")) {
                 ibLiveBadge.setText("BŁĄD");
-                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(225, 72, 72), 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colError, 0, 0, 8));
+            } else if (pausedState) {
+                ibLiveBadge.setText("PAUZA");
+                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, 8));
             } else if (st.contains("Bufor") || st.contains("Łączenie")) {
                 ibLiveBadge.setText("BUFOR");
-                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(240, 195, 65), 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, 8));
+            } else if (vodMode) {
+                ibLiveBadge.setText("REC");
+                ibLiveBadge.setBackground(makeRoundedBg(colAccent, 0, 0, 8));
             } else {
                 ibLiveBadge.setText("LIVE");
-                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(76, 224, 138), 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colLiveDot, 0, 0, 8));
             }
         }
 
-        long nowSec = System.currentTimeMillis() / 1000L;
-        if (ibNowBeginSec > 0L && ibNowDurSec > 0L) {
-            long elapsed = Math.max(0L, nowSec - ibNowBeginSec);
-            long remSec = Math.max(0L, (ibNowBeginSec + ibNowDurSec) - nowSec);
-            int remMin = (int) ((remSec + 59L) / 60L);
-            float frac = Math.max(0f, Math.min(1f, (float) elapsed / (float) ibNowDurSec));
-            float wFill = frac * 1000f;
-            if (ibProgFill != null && ibProgEmpty != null) {
-                ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
-                ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+        if (vodMode) {
+            long posMs = getPositionMs();
+            long durMs = getDurationMs();
+            if (durMs <= 0L && ibNowDurSec > 0L) {
+                durMs = ibNowDurSec * 1000L;
             }
-            if (ibNowRem != null) {
-                ibNowRem.setText("+" + remMin + " min");
+            if (ibNowTime != null) {
+                ibNowTime.setText(fmtHmsMs(posMs));
+            }
+            if (durMs > 0L) {
+                float frac = Math.max(0f, Math.min(1f, (float) posMs / (float) durMs));
+                float wFill = frac * 1000f;
+                if (ibProgFill != null && ibProgEmpty != null) {
+                    ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
+                    ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+                }
+                if (ibNowRem != null) {
+                    ibNowRem.setText(fmtHmsMs(durMs));
+                }
+            } else {
+                if (ibProgFill != null && ibProgEmpty != null) {
+                    ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+                    ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+                }
+                if (ibNowRem != null) {
+                    ibNowRem.setText("");
+                }
             }
         } else {
-            if (ibProgFill != null && ibProgEmpty != null) {
-                ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
-                ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
-            }
-            if (ibNowRem != null) {
-                ibNowRem.setText("");
+            long nowSec = System.currentTimeMillis() / 1000L;
+            if (ibNowBeginSec > 0L && ibNowDurSec > 0L) {
+                long elapsed = Math.max(0L, nowSec - ibNowBeginSec);
+                long remSec = Math.max(0L, (ibNowBeginSec + ibNowDurSec) - nowSec);
+                int remMin = (int) ((remSec + 59L) / 60L);
+                float frac = Math.max(0f, Math.min(1f, (float) elapsed / (float) ibNowDurSec));
+                float wFill = frac * 1000f;
+                if (ibProgFill != null && ibProgEmpty != null) {
+                    ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
+                    ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+                }
+                if (ibNowRem != null) {
+                    ibNowRem.setText("+" + remMin + " min");
+                }
+            } else {
+                if (ibProgFill != null && ibProgEmpty != null) {
+                    ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+                    ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+                }
+                if (ibNowRem != null) {
+                    ibNowRem.setText("");
+                }
             }
         }
 
@@ -1847,7 +2362,7 @@ public class TvVlcController {
 
     private static void applyPiconUi(String piconPath) {
         if (ibPicon == null || ibPiconWrap == null) return;
-        if (piconPath == null || piconPath.isEmpty()) {
+        if (!badgePicon || "compact".equals(skinInfobarStyle) || piconPath == null || piconPath.isEmpty()) {
             ibLoadedPiconPath = "";
             ibPicon.setImageBitmap(null);
             ibPiconWrap.setVisibility(View.GONE);
@@ -1920,12 +2435,17 @@ public class TvVlcController {
             pendingCustomAudioId = -1;
             if (trackPanel != null) trackPanel.setVisibility(View.GONE);
             if (topPill != null) topPill.setVisibility(View.GONE);
+            if (topHudBar != null) {
+                topHudBar.setVisibility(View.GONE);
+                uiHandler.removeCallbacks(hudTickRunnable);
+            }
             if (infobar != null) {
                 infobar.setVisibility(View.GONE);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
             }
         } else {
+            syncTopHudVisibilityUi();
             if (infobar != null) infobar.bringToFront();
             if (trackPanel != null && trackMenuOpen) trackPanel.bringToFront();
             if (topPill != null) topPill.bringToFront();
@@ -2232,6 +2752,7 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
+                uiHandler.removeCallbacks(hudTickRunnable);
                 try {
                     if (mediaPlayer != null) {
                         mediaPlayer.stop();
@@ -2242,6 +2763,7 @@ public class TvVlcController {
                     }
                     if (videoView != null) videoView.setVisibility(View.GONE);
                     if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (topHudBar != null) topHudBar.setVisibility(View.GONE);
                     if (ibDeintBadge != null) ibDeintBadge.setVisibility(View.GONE);
                     if (trackPanel != null) trackPanel.setVisibility(View.GONE);
                     if (topPill != null) topPill.setVisibility(View.GONE);
@@ -2257,6 +2779,10 @@ public class TvVlcController {
                 lastVideoH = 0;
                 lastVideoFps = 0.0;
                 appliedSurfaceFrameRate = 0f;
+                pausedState = false;
+                pendingSeekMs = -1L;
+                lastPosMs = 0L;
+                lastDurMs = 0L;
             }
         });
     }
@@ -2273,7 +2799,9 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
+                uiHandler.removeCallbacks(hudTickRunnable);
                 try {
+                    if (topHudBar != null) topHudBar.setVisibility(View.GONE);
                     if (mediaPlayer != null) {
                         mediaPlayer.stop();
                         IVLCVout vout = mediaPlayer.getVLCVout();
@@ -2290,6 +2818,10 @@ public class TvVlcController {
                 } catch (Throwable t) {
                     Log.e(TAG, "stopAndRelease failed", t);
                 }
+                pausedState = false;
+                pendingSeekMs = -1L;
+                lastPosMs = 0L;
+                lastDurMs = 0L;
                 active = false;
                 inFullscreen = false;
                 streamDeintPipeline = false;
@@ -2313,6 +2845,7 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
+                uiHandler.removeCallbacks(hudTickRunnable);
                 try {
                     if (mediaPlayer != null) {
                         mediaPlayer.stop();
@@ -2506,6 +3039,49 @@ public class TvExoController {
     // Lekki górny toast
     private static TextView topPill;
 
+    // Skórki natywne v2.5 + Górny pasek HUD telemetrii + Tryb nagrań (VOD)
+    private static View ibSep1View;
+    private static LinearLayout ibNextRowView;
+    private static LinearLayout topHudBar;
+    private static TextView topHudText;
+    private static volatile String skinInfobarStyle = "classic";
+    private static volatile boolean skinTopHudWanted = false;
+    private static volatile boolean topHudUserOverride = false;
+    private static volatile boolean topHudUserState = false;
+    private static volatile float skinRadiusDp = 12f;
+    private static volatile float skinOverscanXDp = 0f;
+    private static volatile float skinOverscanYDp = 0f;
+    private static volatile float skinFontScale = 1.0f;
+    private static volatile int colInfobarBg = Color.argb(232, 8, 13, 22);
+    private static volatile int colInfobarBorder = Color.argb(175, 86, 196, 245);
+    private static volatile int colHudBg = Color.argb(215, 6, 10, 17);
+    private static volatile int colAccent = Color.rgb(102, 206, 250);
+    private static volatile int colAccentSec = Color.rgb(88, 212, 160);
+    private static volatile int colTextPrimary = Color.rgb(245, 248, 252);
+    private static volatile int colTextSecondary = Color.rgb(184, 194, 208);
+    private static volatile int colTextMuted = Color.rgb(132, 150, 170);
+    private static volatile int colLiveDot = Color.rgb(76, 224, 138);
+    private static volatile int colError = Color.rgb(225, 72, 72);
+    private static volatile int colWarning = Color.rgb(240, 195, 65);
+    private static volatile boolean badgePicon = true;
+    private static volatile boolean badgeClock = true;
+    private static volatile boolean badgeResolution = true;
+    private static volatile boolean badgeFps = true;
+    private static volatile boolean badgeHz = true;
+    private static volatile boolean badgeCodec = true;
+    private static volatile boolean badgeBitrate = true;
+    private static volatile boolean badgeAudio = true;
+    private static volatile boolean badgeDrop = true;
+    private static volatile boolean badgeEngine = true;
+
+    private static volatile boolean vodMode = false;
+    private static volatile boolean pausedState = false;
+    private static volatile long pendingSeekMs = -1L;
+    private static volatile long lastPosMs = 0L;
+    private static volatile long lastDurMs = 0L;
+    private static volatile String afrMode = "auto"; // "off", "auto", "force_50hz"
+    private static volatile float currentDisplayHz = 0f;
+
     // Dane bieżącego infobaru oraz statystyki wideo/audio/sieci
     private static long ibNowBeginSec = 0L;
     private static long ibNowDurSec = 0L;
@@ -2597,6 +3173,15 @@ public class TvExoController {
             if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                 refreshDynamicInfobarUi();
                 uiHandler.postDelayed(this, 500L);
+            }
+        }
+    };
+    private static final Runnable hudTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && active && inFullscreen) {
+                refreshTopHudUi();
+                uiHandler.postDelayed(this, 1000L);
             }
         }
     };
@@ -2940,22 +3525,394 @@ public class TvExoController {
     }
 
     public static void setAutoRefreshRate(final boolean enabled) {
-        autoRefreshRate = enabled;
-        Log.i(TAG, "setAutoRefreshRate: " + enabled);
-        final Activity activity = getActivity();
-        if (activity == null) {
+        setAfrMode(enabled ? "auto" : "off");
+    }
+
+    private static String fmtHmsMs(long ms) {
+        long s = Math.max(0L, ms / 1000L);
+        long h = s / 3600L;
+        long m = (s % 3600L) / 60L;
+        long r = s % 60L;
+        if (h > 0L) {
+            return String.format(Locale.ROOT, "%d:%02d:%02d", h, m, r);
+        }
+        return String.format(Locale.ROOT, "%02d:%02d", m, r);
+    }
+
+    private static boolean shouldShowTopHud() {
+        return topHudUserOverride ? topHudUserState : skinTopHudWanted;
+    }
+
+    private static void buildTopHudUi(Activity a, FrameLayout content) {
+        topHudBar = new LinearLayout(a);
+        topHudBar.setOrientation(LinearLayout.HORIZONTAL);
+        topHudBar.setGravity(Gravity.CENTER_VERTICAL);
+        topHudBar.setBackground(makeRoundedBg(
+                colHudBg,
+                colInfobarBorder,
+                Math.max(1, dp(a, 1.0f)),
+                dp(a, Math.min(12f, skinRadiusDp))
+        ));
+        topHudBar.setPadding(dp(a, 14), dp(a, 5), dp(a, 14), dp(a, 5));
+        topHudBar.setVisibility(View.GONE);
+
+        topHudText = makeTv(a, 12.0f, colTextPrimary, true);
+        topHudText.setText("HUD: analiza strumienia...");
+        topHudBar.addView(topHudText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = dp(a, 12f + skinOverscanYDp);
+        content.addView(topHudBar, lp);
+    }
+
+    private static void refreshTopHudUi() {
+        if (topHudText == null || topHudBar == null) return;
+        String diag = buildStreamDiagnostics();
+        if (badgeClock) {
+            Calendar cal = Calendar.getInstance();
+            String t = String.format(Locale.ROOT, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+            topHudText.setText(t + "   |   " + diag);
+        } else {
+            topHudText.setText(diag);
+        }
+    }
+
+    private static void syncTopHudVisibilityUi() {
+        if (topHudBar == null) return;
+        uiHandler.removeCallbacks(hudTickRunnable);
+        if (active && inFullscreen && shouldShowTopHud()) {
+            refreshTopHudUi();
+            topHudBar.setVisibility(View.VISIBLE);
+            topHudBar.bringToFront();
+            uiHandler.postDelayed(hudTickRunnable, 1000L);
+        } else {
+            topHudBar.setVisibility(View.GONE);
+        }
+    }
+
+    private static void applySkinStyleUi(Activity a) {
+        if (a == null) return;
+        if (infobar != null) {
+            boolean isCompact = "compact".equals(skinInfobarStyle);
+            boolean isModern = "modern".equals(skinInfobarStyle);
+            boolean isPicon = "picon".equals(skinInfobarStyle);
+            float rad = Math.max(2f, skinRadiusDp);
+            int strokePx = Math.max(1, dp(a, isModern ? 1.0f : 1.2f));
+            infobar.setBackground(makeRoundedBg(colInfobarBg, colInfobarBorder, strokePx, dp(a, rad)));
+            int padH = dp(a, isCompact ? 14f : (isModern ? 20f : 16f));
+            int padV = dp(a, isCompact ? 7f : (isModern ? 13f : 10f));
+            infobar.setPadding(padH, padV, padH, Math.max(dp(a, 6f), padV - dp(a, 2f)));
+
+            FrameLayout.LayoutParams ibLp = (FrameLayout.LayoutParams) infobar.getLayoutParams();
+            if (ibLp != null) {
+                int mx = dp(a, (isModern ? 36f : 28f) + skinOverscanXDp);
+                int mb = dp(a, (isModern ? 24f : 18f) + skinOverscanYDp);
+                ibLp.setMargins(mx, 0, mx, mb);
+                infobar.setLayoutParams(ibLp);
+            }
+
+            if (ibChannel != null) {
+                ibChannel.setTextColor(colAccent);
+                ibChannel.setTextSize(TypedValue.COMPLEX_UNIT_SP, (isCompact ? 17.5f : 20f) * skinFontScale);
+            }
+            if (ibClock != null) {
+                ibClock.setTextColor(colTextPrimary);
+                ibClock.setVisibility(badgeClock ? View.VISIBLE : View.GONE);
+            }
+            if (ibNowTime != null) ibNowTime.setTextColor(colAccent);
+            if (ibNowTitle != null) ibNowTitle.setTextColor(colTextPrimary);
+            if (ibNowRem != null) ibNowRem.setTextColor(colAccent);
+            if (ibNextTime != null) ibNextTime.setTextColor(colTextSecondary);
+            if (ibNextTitle != null) ibNextTitle.setTextColor(colAccentSec);
+            if (ibNextDur != null) ibNextDur.setTextColor(colTextMuted);
+            if (ibStreamInfo != null) {
+                ibStreamInfo.setTextColor(colTextSecondary);
+                ibStreamInfo.setMaxLines(isCompact ? 1 : 2);
+            }
+            if (ibHint != null) {
+                ibHint.setTextColor(colTextMuted);
+                ibHint.setVisibility(isCompact ? View.GONE : View.VISIBLE);
+            }
+            if (ibSep1View != null) {
+                ibSep1View.setBackgroundColor(colInfobarBorder);
+                ibSep1View.setVisibility(isCompact ? View.GONE : View.VISIBLE);
+            }
+            if (ibNextRowView != null) {
+                ibNextRowView.setVisibility((isCompact || vodMode) ? View.GONE : View.VISIBLE);
+            }
+            if (ibPiconWrap != null) {
+                LinearLayout.LayoutParams plp = (LinearLayout.LayoutParams) ibPiconWrap.getLayoutParams();
+                if (plp != null) {
+                    if (isPicon) {
+                        plp.width = dp(a, 146f);
+                        plp.height = dp(a, 86f);
+                    } else if (isCompact) {
+                        plp.width = dp(a, 86f);
+                        plp.height = dp(a, 50f);
+                    } else {
+                        plp.width = dp(a, 126f);
+                        plp.height = dp(a, 74f);
+                    }
+                    ibPiconWrap.setLayoutParams(plp);
+                }
+                if (!badgePicon || isCompact) {
+                    ibPiconWrap.setVisibility(View.GONE);
+                }
+            }
+        }
+        if (topHudBar != null) {
+            topHudBar.setBackground(makeRoundedBg(
+                    colHudBg, colInfobarBorder, Math.max(1, dp(a, 1.0f)), dp(a, Math.min(12f, skinRadiusDp))));
+            FrameLayout.LayoutParams hlp = (FrameLayout.LayoutParams) topHudBar.getLayoutParams();
+            if (hlp != null) {
+                hlp.topMargin = dp(a, 12f + skinOverscanYDp);
+                topHudBar.setLayoutParams(hlp);
+            }
+            if (topHudText != null) {
+                topHudText.setTextColor(colTextPrimary);
+                topHudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.0f * skinFontScale);
+            }
+            syncTopHudVisibilityUi();
+        }
+        if (trackPanel != null) {
+            trackPanel.setBackground(makeRoundedBg(
+                    colInfobarBg, colAccent, Math.max(2, dp(a, 1.5f)), dp(a, Math.max(6f, skinRadiusDp))));
+        }
+        if (topPill != null) {
+            topPill.setBackground(makeRoundedBg(
+                    colInfobarBg, colAccentSec, Math.max(2, dp(a, 1.2f)), dp(a, Math.min(14f, Math.max(6f, skinRadiusDp)))));
+            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) topPill.getLayoutParams();
+            if (plp != null) {
+                plp.topMargin = dp(a, (shouldShowTopHud() ? 48f : 24f) + skinOverscanYDp);
+                topPill.setLayoutParams(plp);
+            }
+        }
+    }
+
+    public static void applySkinConfig(final String skinJson) {
+        if (skinJson == null || skinJson.trim().isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject(skinJson);
+            skinInfobarStyle = obj.optString("infobar_style", "classic");
+            skinTopHudWanted = obj.optBoolean("top_hud", false);
+            topHudUserOverride = false;
+            skinRadiusDp = (float) obj.optDouble("radius_dp", 12.0);
+            skinOverscanXDp = (float) obj.optDouble("overscan_x_dp", 0.0);
+            skinOverscanYDp = (float) obj.optDouble("overscan_y_dp", 0.0);
+            skinFontScale = Math.max(0.8f, Math.min(1.3f, (float) obj.optDouble("font_scale", 1.0)));
+
+            JSONObject cols = obj.optJSONObject("colors");
+            if (cols != null) {
+                colInfobarBg = cols.optInt("infobar_bg", colInfobarBg);
+                colInfobarBorder = cols.optInt("infobar_border", colInfobarBorder);
+                colHudBg = cols.optInt("hud_bg", colHudBg);
+                colAccent = cols.optInt("accent", colAccent);
+                colAccentSec = cols.optInt("accent_secondary", colAccentSec);
+                colTextPrimary = cols.optInt("text_primary", colTextPrimary);
+                colTextSecondary = cols.optInt("text_secondary", colTextSecondary);
+                colTextMuted = cols.optInt("text_muted", colTextMuted);
+                colLiveDot = cols.optInt("live_dot", colLiveDot);
+                colError = cols.optInt("error", colError);
+                colWarning = cols.optInt("warning", colWarning);
+            }
+            JSONObject bd = obj.optJSONObject("badges");
+            if (bd != null) {
+                badgePicon = bd.optBoolean("picon", true);
+                badgeClock = bd.optBoolean("clock", true);
+                badgeResolution = bd.optBoolean("resolution", true);
+                badgeFps = bd.optBoolean("fps", true);
+                badgeHz = bd.optBoolean("hz", true);
+                badgeCodec = bd.optBoolean("codec", true);
+                badgeBitrate = bd.optBoolean("bitrate", true);
+                badgeAudio = bd.optBoolean("audio", true);
+                badgeDrop = bd.optBoolean("drop", true);
+                badgeEngine = bd.optBoolean("engine", true);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "applySkinConfig parse error", t);
             return;
         }
+        final Activity activity = getActivity();
+        if (activity == null) return;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (!enabled) {
+                applySkinStyleUi(activity);
+            }
+        });
+    }
+
+    public static boolean toggleTopHud() {
+        topHudUserOverride = true;
+        topHudUserState = !shouldShowTopHud();
+        final boolean nowOn = topHudUserState;
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    syncTopHudVisibilityUi();
+                    showTopPillUi(nowOn ? "HUD telemetrii: WŁ" : "HUD telemetrii: WYŁ", 1800);
+                }
+            });
+        }
+        return nowOn;
+    }
+
+    public static boolean isTopHudVisible() {
+        return topHudBar != null && topHudBar.getVisibility() == View.VISIBLE;
+    }
+
+    public static void setVodMode(final boolean enabled) {
+        vodMode = enabled;
+        if (!enabled) {
+            pausedState = false;
+            pendingSeekMs = -1L;
+        }
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (ibNextRowView != null) {
+                        boolean isCompact = "compact".equals(skinInfobarStyle);
+                        ibNextRowView.setVisibility((isCompact || vodMode) ? View.GONE : View.VISIBLE);
+                    }
+                }
+            });
+        }
+    }
+
+    public static boolean isPaused() {
+        return pausedState;
+    }
+
+    public static void setAfrMode(final String mode) {
+        if ("off".equals(mode) || "force_50hz".equals(mode)) {
+            afrMode = mode;
+        } else {
+            afrMode = "auto";
+        }
+        autoRefreshRate = !"off".equals(afrMode);
+        Log.i(TAG, "setAfrMode: " + afrMode);
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if ("off".equals(afrMode)) {
                     restoreDisplayRefreshRateUi(activity);
                 } else if (active && inFullscreen) {
                     applyRefreshRateSyncUi(activity);
                 }
             }
         });
+    }
+
+    public static long getPositionMs() {
+        if (exoPlayer != null && active) {
+            try {
+                long p = exoPlayer.getCurrentPosition();
+                if (p >= 0L) lastPosMs = p;
+            } catch (Throwable ignored) {
+            }
+        }
+        return lastPosMs;
+    }
+
+    public static long getDurationMs() {
+        if (exoPlayer != null && active) {
+            try {
+                long d = exoPlayer.getDuration();
+                if (d != C.TIME_UNSET && d > 0L) lastDurMs = d;
+            } catch (Throwable ignored) {
+            }
+        }
+        return lastDurMs;
+    }
+
+    public static void seekToMs(final long posMs) {
+        final long target = Math.max(0L, posMs);
+        final Activity activity = getActivity();
+        if (activity == null) {
+            pendingSeekMs = target;
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (exoPlayer != null && active && playbackState == 2) {
+                    try {
+                        exoPlayer.seekTo(target);
+                        lastPosMs = target;
+                        refreshDynamicInfobarUi();
+                        return;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                pendingSeekMs = target;
+            }
+        });
+    }
+
+    public static void seekByMs(final long deltaMs) {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (exoPlayer == null || !active) return;
+                try {
+                    long cur = Math.max(0L, exoPlayer.getCurrentPosition());
+                    long dur = exoPlayer.getDuration();
+                    long target = Math.max(0L, cur + deltaMs);
+                    if (dur != C.TIME_UNSET && dur > 0L && target > dur - 1500L) {
+                        target = Math.max(0L, dur - 1500L);
+                    }
+                    exoPlayer.seekTo(target);
+                    lastPosMs = target;
+                    long sec = Math.abs(deltaMs) / 1000L;
+                    String sign = deltaMs >= 0 ? "+" : "-";
+                    String step = (sec >= 60L && sec % 60L == 0L) ? ((sec / 60L) + " min") : (sec + " s");
+                    showTopPillUi(sign + step + "  (" + fmtHmsMs(target) + ")", 2200);
+                    refreshDynamicInfobarUi();
+                } catch (Throwable t) {
+                    Log.w(TAG, "seekByMs failed", t);
+                }
+            }
+        });
+    }
+
+    public static boolean togglePause() {
+        final boolean targetPause = !pausedState;
+        pausedState = targetPause;
+        final Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (exoPlayer == null || !active) return;
+                    try {
+                        if (targetPause) {
+                            exoPlayer.pause();
+                            lastStatus = "EXO: PAUZA";
+                            showTopPillUi("PAUZA  •  " + fmtHmsMs(getPositionMs()), 2600);
+                        } else {
+                            exoPlayer.play();
+                            lastStatus = vodMode ? "EXO: REC" : "EXO: LIVE";
+                            showTopPillUi("WZNOWIONO", 1800);
+                        }
+                        refreshDynamicInfobarUi();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "togglePause failed", t);
+                    }
+                }
+            });
+        }
+        return targetPause;
     }
 
     private static double getDetectedVideoFps() {
@@ -2998,22 +3955,28 @@ public class TvExoController {
     }
 
     private static void applyRefreshRateSyncUi(Activity activity) {
-        if (!autoRefreshRate || activity == null) {
+        if (activity == null) {
             return;
         }
+        if ("off".equals(afrMode) || !autoRefreshRate) {
+            return;
+        }
+        boolean force50 = "force_50hz".equals(afrMode);
         float contentFps = (float) getRefreshRateTargetFps();
-        if (contentFps <= 1.0f) {
+        if (!force50 && contentFps <= 1.0f) {
             return;
         }
 
-        // Dla 25 fps i 50 fps docelowym trybem HDMI jest 50.0 Hz (dokładna wielokrotność bez judderu)
-        float targetHz = 0f;
-        if ((contentFps >= 48.0f && contentFps <= 52.0f) || (contentFps >= 24.5f && contentFps <= 25.5f)) {
-            targetHz = 50.0f;
-        } else if ((contentFps >= 58.0f && contentFps <= 61.0f) || (contentFps >= 29.5f && contentFps <= 30.5f)) {
-            targetHz = 60.0f;
-        } else if (contentFps >= 23.5f && contentFps <= 24.2f) {
-            targetHz = contentFps;
+        // Dla 25 fps, 50 fps lub trybu force_50hz docelowym trybem HDMI jest 50.0 Hz (bez judderu)
+        float targetHz = force50 ? 50.0f : 0f;
+        if (!force50) {
+            if ((contentFps >= 48.0f && contentFps <= 52.0f) || (contentFps >= 24.5f && contentFps <= 25.5f)) {
+                targetHz = 50.0f;
+            } else if ((contentFps >= 58.0f && contentFps <= 61.0f) || (contentFps >= 29.5f && contentFps <= 30.5f)) {
+                targetHz = 60.0f;
+            } else if (contentFps >= 23.5f && contentFps <= 24.2f) {
+                targetHz = contentFps;
+            }
         }
 
         // [1] Przełączenie trybu wyświetlania HDMI (Display.Mode) na urządzeniach z obsługą 50 Hz (np. Mi Box 4K)
@@ -3032,6 +3995,9 @@ public class TvExoController {
                 }
                 if (disp != null) {
                     Display.Mode cur = disp.getMode();
+                    if (cur != null) {
+                        currentDisplayHz = cur.getRefreshRate();
+                    }
                     Display.Mode[] modes = disp.getSupportedModes();
                     if (cur != null && modes != null && modes.length > 1) {
                         Display.Mode best = null;
@@ -3055,6 +4021,7 @@ public class TvExoController {
                                     wlp.preferredDisplayModeId = bestId;
                                     win.setAttributes(wlp);
                                     appliedDisplayModeId = bestId;
+                                    currentDisplayHz = best.getRefreshRate();
                                     Log.i(TAG, "DisplayMode -> id=" + bestId + " "
                                             + best.getPhysicalWidth() + "x" + best.getPhysicalHeight()
                                             + " @" + best.getRefreshRate() + "Hz (src=" + contentFps + "fps)");
@@ -3072,11 +4039,24 @@ public class TvExoController {
         if (Build.VERSION.SDK_INT >= 30 && videoView != null && videoView.getHolder() != null) {
             try {
                 Surface surf = videoView.getHolder().getSurface();
-                if (surf != null && surf.isValid() && Math.abs(contentFps - appliedSurfaceFrameRate) > 0.2f) {
-                    Method sfr = Surface.class.getMethod("setFrameRate", float.class, int.class);
-                    sfr.invoke(surf, contentFps, 1);
-                    appliedSurfaceFrameRate = contentFps;
-                    Log.i(TAG, "Surface.setFrameRate -> " + contentFps + " fps");
+                float sfrVal = "force_50hz".equals(afrMode) ? 50.0f : contentFps;
+                if (surf != null && surf.isValid() && sfrVal > 1.0f && Math.abs(sfrVal - appliedSurfaceFrameRate) > 0.2f) {
+                    boolean invoked3 = false;
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        try {
+                            Method sfr3 = Surface.class.getMethod("setFrameRate", float.class, int.class, int.class);
+                            // 1 = FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, 1 = CHANGE_FRAME_RATE_ALWAYS
+                            sfr3.invoke(surf, sfrVal, 1, 1);
+                            invoked3 = true;
+                        } catch (Throwable ignored3) {
+                        }
+                    }
+                    if (!invoked3) {
+                        Method sfr = Surface.class.getMethod("setFrameRate", float.class, int.class);
+                        sfr.invoke(surf, sfrVal, 1);
+                    }
+                    appliedSurfaceFrameRate = sfrVal;
+                    Log.i(TAG, "Surface.setFrameRate -> " + sfrVal + " fps (mode=" + afrMode + ", api31=" + invoked3 + ")");
                 }
             } catch (Throwable ignored) {
             }
@@ -3196,6 +4176,7 @@ public class TvExoController {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View sep1 = new View(a);
+        ibSep1View = sep1;
         sep1.setBackgroundColor(Color.argb(90, 102, 200, 245));
         LinearLayout.LayoutParams sep1Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(a, 1)));
         sep1Lp.setMargins(0, dp(a, 6), 0, dp(a, 7));
@@ -3267,6 +4248,7 @@ public class TvExoController {
         epgCol.addView(progBar, pbLp);
 
         LinearLayout nextRow = new LinearLayout(a);
+        ibNextRowView = nextRow;
         nextRow.setOrientation(LinearLayout.HORIZONTAL);
         nextRow.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -3315,6 +4297,8 @@ public class TvExoController {
         ibLp.gravity = Gravity.BOTTOM;
         ibLp.setMargins(dp(a, 28), 0, dp(a, 28), dp(a, 18));
         content.addView(infobar, ibLp);
+        buildTopHudUi(a, content);
+        applySkinStyleUi(a);
     }
 
     private static void buildTrackMenuUi(Activity a, FrameLayout content) {
@@ -3537,7 +4521,9 @@ public class TvExoController {
                 .setAllowCrossProtocolRedirects(true)
                 .setTransferListener(createNetworkTransferListener(gen));
         Map<String, String> headers = new HashMap<String, String>();
-        headers.put("Connection", "close");
+        if (!vodMode) {
+            headers.put("Connection", "close");
+        }
         if (authHeader != null && !authHeader.isEmpty()) {
             headers.put("Authorization", authHeader);
         }
@@ -3608,11 +4594,21 @@ public class TvExoController {
                         firstReadyElapsedMs = SystemClock.elapsedRealtime();
                     }
                     playbackState = 2;
-                    lastStatus = "EXO: LIVE";
+                    lastStatus = pausedState ? "EXO: PAUZA" : (vodMode ? "EXO: REC" : "EXO: LIVE");
+                    if (pendingSeekMs > 0L && exoPlayer != null) {
+                        long targetMs = pendingSeekMs;
+                        pendingSeekMs = -1L;
+                        try {
+                            exoPlayer.seekTo(targetMs);
+                            lastPosMs = targetMs;
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     uiHandler.removeCallbacks(fpsVerifyRunnable);
                     uiHandler.postDelayed(fpsVerifyRunnable, 2000L);
                     if (active && inFullscreen) {
                         applyRefreshRateSyncUi(getActivity());
+                        syncTopHudVisibilityUi();
                     }
                     if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                         refreshDynamicInfobarUi();
@@ -3631,8 +4627,9 @@ public class TvExoController {
             public void onIsPlayingChanged(boolean isPlaying) {
                 if (gen != playbackGen) return;
                 if (isPlaying) {
+                    pausedState = false;
                     playbackState = 2;
-                    lastStatus = "EXO: LIVE";
+                    lastStatus = vodMode ? "EXO: REC" : "EXO: LIVE";
                 }
             }
 
@@ -4489,16 +5486,23 @@ public class TvExoController {
                 sb.append("0.0 Mbps");
             }
 
-            if (sb.length() > 0) sb.append("  •  ");
-            sb.append("Drop: ").append(getCurrentDroppedVideoFrames());
-
-            sb.append("   |   ");
-            String decShort = shortDecoderTag(activeVideoDecoder);
-            sb.append(streamTunneled ? "EXO TUNNELED" : "EXO HW");
-            if (!decShort.isEmpty()) {
-                sb.append(" (").append(decShort).append(")");
+            if (badgeDrop) {
+                if (sb.length() > 0) sb.append("  •  ");
+                sb.append("Drop: ").append(getCurrentDroppedVideoFrames());
             }
-            sb.append("  •  ").append(ibSourceTag);
+            if (badgeHz && currentDisplayHz > 10f) {
+                if (sb.length() > 0) sb.append("  •  ");
+                sb.append("@").append(Math.round(currentDisplayHz)).append("Hz");
+            }
+            if (badgeEngine) {
+                sb.append("   |   ");
+                String decShort = shortDecoderTag(activeVideoDecoder);
+                sb.append(streamTunneled ? "EXO TUNNELED" : "EXO HW");
+                if (!decShort.isEmpty()) {
+                    sb.append(" (").append(decShort).append(")");
+                }
+                sb.append("  •  ").append(ibSourceTag);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "buildStreamDiagnostics error", t);
         }
@@ -4522,37 +5526,73 @@ public class TvExoController {
             String st = lastStatus != null ? lastStatus : "";
             if (st.contains("BŁĄD")) {
                 ibLiveBadge.setText("BŁĄD");
-                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(225, 72, 72), 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colError, 0, 0, 8));
+            } else if (pausedState) {
+                ibLiveBadge.setText("PAUZA");
+                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, 8));
             } else if (st.contains("Bufor") || st.contains("Łączenie")) {
                 ibLiveBadge.setText("BUFOR");
-                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(240, 195, 65), 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, 8));
+            } else if (vodMode) {
+                ibLiveBadge.setText("REC");
+                ibLiveBadge.setBackground(makeRoundedBg(colAccent, 0, 0, 8));
             } else {
                 ibLiveBadge.setText("LIVE");
-                ibLiveBadge.setBackground(makeRoundedBg(Color.rgb(76, 224, 138), 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colLiveDot, 0, 0, 8));
             }
         }
 
-        long nowSec = System.currentTimeMillis() / 1000L;
-        if (ibNowBeginSec > 0L && ibNowDurSec > 0L) {
-            long elapsed = Math.max(0L, nowSec - ibNowBeginSec);
-            long remSec = Math.max(0L, (ibNowBeginSec + ibNowDurSec) - nowSec);
-            int remMin = (int) ((remSec + 59L) / 60L);
-            float frac = Math.max(0f, Math.min(1f, (float) elapsed / (float) ibNowDurSec));
-            float wFill = frac * 1000f;
-            if (ibProgFill != null && ibProgEmpty != null) {
-                ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
-                ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+        if (vodMode) {
+            long posMs = getPositionMs();
+            long durMs = getDurationMs();
+            if (durMs <= 0L && ibNowDurSec > 0L) {
+                durMs = ibNowDurSec * 1000L;
             }
-            if (ibNowRem != null) {
-                ibNowRem.setText("+" + remMin + " min");
+            if (ibNowTime != null) {
+                ibNowTime.setText(fmtHmsMs(posMs));
+            }
+            if (durMs > 0L) {
+                float frac = Math.max(0f, Math.min(1f, (float) posMs / (float) durMs));
+                float wFill = frac * 1000f;
+                if (ibProgFill != null && ibProgEmpty != null) {
+                    ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
+                    ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+                }
+                if (ibNowRem != null) {
+                    ibNowRem.setText(fmtHmsMs(durMs));
+                }
+            } else {
+                if (ibProgFill != null && ibProgEmpty != null) {
+                    ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+                    ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+                }
+                if (ibNowRem != null) {
+                    ibNowRem.setText("");
+                }
             }
         } else {
-            if (ibProgFill != null && ibProgEmpty != null) {
-                ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
-                ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
-            }
-            if (ibNowRem != null) {
-                ibNowRem.setText("");
+            long nowSec = System.currentTimeMillis() / 1000L;
+            if (ibNowBeginSec > 0L && ibNowDurSec > 0L) {
+                long elapsed = Math.max(0L, nowSec - ibNowBeginSec);
+                long remSec = Math.max(0L, (ibNowBeginSec + ibNowDurSec) - nowSec);
+                int remMin = (int) ((remSec + 59L) / 60L);
+                float frac = Math.max(0f, Math.min(1f, (float) elapsed / (float) ibNowDurSec));
+                float wFill = frac * 1000f;
+                if (ibProgFill != null && ibProgEmpty != null) {
+                    ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, wFill));
+                    ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f - wFill));
+                }
+                if (ibNowRem != null) {
+                    ibNowRem.setText("+" + remMin + " min");
+                }
+            } else {
+                if (ibProgFill != null && ibProgEmpty != null) {
+                    ibProgFill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+                    ibProgEmpty.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1000f));
+                }
+                if (ibNowRem != null) {
+                    ibNowRem.setText("");
+                }
             }
         }
 
@@ -4575,7 +5615,7 @@ public class TvExoController {
 
     private static void applyPiconUi(String piconPath) {
         if (ibPicon == null || ibPiconWrap == null) return;
-        if (piconPath == null || piconPath.isEmpty()) {
+        if (!badgePicon || "compact".equals(skinInfobarStyle) || piconPath == null || piconPath.isEmpty()) {
             ibLoadedPiconPath = "";
             ibPicon.setImageBitmap(null);
             ibPiconWrap.setVisibility(View.GONE);
@@ -4658,12 +5698,17 @@ public class TvExoController {
             pendingCustomAudioId = -1;
             if (trackPanel != null) trackPanel.setVisibility(View.GONE);
             if (topPill != null) topPill.setVisibility(View.GONE);
+            if (topHudBar != null) {
+                topHudBar.setVisibility(View.GONE);
+                uiHandler.removeCallbacks(hudTickRunnable);
+            }
             if (infobar != null) {
                 infobar.setVisibility(View.GONE);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
             }
         } else {
+            syncTopHudVisibilityUi();
             if (infobar != null) infobar.bringToFront();
             if (trackPanel != null && trackMenuOpen) trackPanel.bringToFront();
             if (topPill != null) topPill.bringToFront();
@@ -4977,12 +6022,14 @@ public class TvExoController {
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
+                uiHandler.removeCallbacks(hudTickRunnable);
                 try {
                     releaseExoPlayerUi();
                     if (aspectLayout != null) aspectLayout.setAspectRatio(0f);
                     if (videoView != null) videoView.setVisibility(View.GONE);
                     if (videoContainer != null) videoContainer.setVisibility(View.GONE);
                     if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (topHudBar != null) topHudBar.setVisibility(View.GONE);
                     if (ibEngineBadge != null) ibEngineBadge.setVisibility(View.GONE);
                     if (trackPanel != null) trackPanel.setVisibility(View.GONE);
                     if (topPill != null) topPill.setVisibility(View.GONE);
@@ -4999,6 +6046,10 @@ public class TvExoController {
                 resetBitrateMeter(false);
                 lastVideoFormat = null;
                 appliedSurfaceFrameRate = 0f;
+                pausedState = false;
+                pendingSeekMs = -1L;
+                lastPosMs = 0L;
+                lastDurMs = 0L;
             }
         });
     }
@@ -5015,18 +6066,24 @@ public class TvExoController {
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
+                uiHandler.removeCallbacks(hudTickRunnable);
                 try {
                     releaseExoPlayerUi();
                     if (aspectLayout != null) aspectLayout.setAspectRatio(0f);
                     if (videoView != null) videoView.setVisibility(View.GONE);
                     if (videoContainer != null) videoContainer.setVisibility(View.GONE);
                     if (infobar != null) infobar.setVisibility(View.GONE);
+                    if (topHudBar != null) topHudBar.setVisibility(View.GONE);
                     if (ibEngineBadge != null) ibEngineBadge.setVisibility(View.GONE);
                     if (trackPanel != null) trackPanel.setVisibility(View.GONE);
                     if (topPill != null) topPill.setVisibility(View.GONE);
                 } catch (Throwable t) {
                     Log.e(TAG, "stopAndRelease failed", t);
                 }
+                pausedState = false;
+                pendingSeekMs = -1L;
+                lastPosMs = 0L;
+                lastDurMs = 0L;
                 active = false;
                 inFullscreen = false;
                 streamTunneled = false;
@@ -5051,6 +6108,7 @@ public class TvExoController {
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
+                uiHandler.removeCallbacks(hudTickRunnable);
                 try {
                     releaseExoPlayerUi();
                 } catch (Throwable ignored) {
@@ -5221,7 +6279,7 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.2 (SW Deinterlace 25i->50p + Failover + Custom Remote): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.5 (Skórki + HUD + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
 
 
 def _write_tv_exo_controller(dist_dir):
@@ -5229,7 +6287,7 @@ def _write_tv_exo_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvExoController.java"
     target.write_text(TV_EXO_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.2 (HW + Tunneled): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.5 (HW + Tunneled + Skórki + HUD + AFR 50Hz + VOD/Nagrania): {target}")
 
 
 def _slim_gradle(dist_dir):
