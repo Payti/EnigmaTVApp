@@ -39,15 +39,22 @@ from theme_manager import (
     AFR_MODES,
     HUD_MODES,
     HUD_STYLES,
+    INFOBAR_PICON_MODES,
+    INFOBAR_QUICK_CYCLE,
+    INFOBAR_STYLES,
     SKIN_PRESETS,
     USER_SKIN_SLOTS,
     ThemeManager,
     afr_mode_label,
     hud_mode_label,
     hud_style_label,
+    infobar_picon_mode_label,
+    infobar_style_label,
     normalize_afr_mode,
     normalize_hud_mode,
     normalize_hud_style,
+    normalize_infobar_picon_mode,
+    normalize_infobar_style,
     normalize_skin_id,
     normalize_user_skin_slot,
     skin_label,
@@ -62,7 +69,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "2.7"
+APP_VERSION = "2.8"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -82,6 +89,14 @@ PICON_PRESETS = [
     "/media/hdd/picon",
     "/media/usb/picon",
     "/picon",
+]
+
+DEFAULT_ZZPICON_DIR = "/usr/share/enigma2/zzpicon"
+ZZPICON_PRESETS = [
+    "/usr/share/enigma2/zzpicon",
+    "/media/hdd/zzpicon",
+    "/media/usb/zzpicon",
+    "/zzpicon",
 ]
 
 VIDEO_ENGINES = [
@@ -2740,17 +2755,19 @@ class TVCheckboxField(ButtonBehavior, BoxLayout):
 
 
 class PiconManager:
-    """Asynchroniczne pobieranie i cache'owanie pikon z /usr/share/enigma2/picon (z obsługą Basic Auth)."""
-    def __init__(self, cache_dir):
+    """Asynchroniczne pobieranie i cache'owanie pikon (220×132) lub zzpikon (400×170) z dekodera (Basic Auth)."""
+    def __init__(self, cache_dir, default_dir=DEFAULT_PICON_DIR, webif_route="picon"):
         self.cache_dir = cache_dir
+        self.default_dir = (default_dir or DEFAULT_PICON_DIR).rstrip("/")
+        self.webif_route = (webif_route or "").strip("/")
         os.makedirs(self.cache_dir, exist_ok=True)
         self.executor = ThreadPoolExecutor(max_workers=6)
         self.textures, self.file_paths, self.missing, self.pending = {}, {}, set(), {}
-        self.ip, self.web_port, self.picon_dir = "", "80", DEFAULT_PICON_DIR
+        self.ip, self.web_port, self.picon_dir = "", "80", self.default_dir
         self.username, self.password = "", ""
 
     def configure(self, ip, web_port, picon_dir, username="", password=""):
-        pdir = (picon_dir or DEFAULT_PICON_DIR).rstrip("/")
+        pdir = (picon_dir or self.default_dir).rstrip("/")
         u = (username or "").strip()
         pw = password or ""
         if (ip, web_port, pdir, u, pw) != (self.ip, self.web_port, self.picon_dir, self.username, self.password):
@@ -2847,12 +2864,17 @@ class PiconManager:
                 raw = None
 
         if not raw and self.ip:
-            urls = [f"http://{self.ip}:{self.web_port}/picon/{c}.png" for c in cands]
-            for c in cands[:2]:
+            urls = []
+            if self.webif_route:
+                urls.extend(f"http://{self.ip}:{self.web_port}/{self.webif_route}/{c}.png" for c in cands)
+                file_cands = cands[:2]
+            else:
+                file_cands = cands
+            for c in file_cands:
                 p1 = urllib.parse.quote(f"{self.picon_dir}/{c}.png", safe="/")
                 urls.append(f"http://{self.ip}:{self.web_port}/file?file={p1}")
-                if self.picon_dir != DEFAULT_PICON_DIR:
-                    p2 = urllib.parse.quote(f"{DEFAULT_PICON_DIR}/{c}.png", safe="/")
+                if self.picon_dir != self.default_dir:
+                    p2 = urllib.parse.quote(f"{self.default_dir}/{c}.png", safe="/")
                     urls.append(f"http://{self.ip}:{self.web_port}/file?file={p2}")
             hdrs = build_auth_headers(self.username, self.password)
             for url in urls:
@@ -3246,8 +3268,8 @@ class BouquetModal(ModalView):
     def __init__(self, bouquets, current_idx, current_pig_mode, on_select, on_pig,
                  on_toggle_pig_mode, on_epg, on_refresh, on_settings, on_exit,
                  on_recordings=None, on_timers=None, on_cycle_skin=None,
-                 on_clear_picons=None,
-                 current_skin_name="", open_on_left=False, **kwargs):
+                 on_cycle_infobar=None, on_clear_picons=None, on_clear_zzpicons=None,
+                 current_skin_name="", current_infobar_name="", open_on_left=False, **kwargs):
         pos_h = {"x": 0.015, "center_y": 0.5} if open_on_left else {"right": 0.98, "center_y": 0.5}
         w_hint = 0.54 if open_on_left else 0.58
         super().__init__(
@@ -3273,6 +3295,11 @@ class BouquetModal(ModalView):
                 f">  Skórka: {current_skin_name or 'Classic E2 FHD'}  (zmień)", on_cycle_skin or (lambda: None),
                 (0.16, 0.09, 0.22, 0.94), (0.64, 0.38, 0.86, 0.72),
                 (0.82, 0.56, 1.00, 1), (0.92, 0.82, 1.00, 1), (0.30, 0.16, 0.46, 0.98),
+            ),
+            (
+                f">  Infobar: {current_infobar_name or 'Podstawowy'}  (zmień)", on_cycle_infobar or (lambda: None),
+                (0.06, 0.15, 0.24, 0.94), (0.28, 0.66, 0.92, 0.75),
+                (0.42, 0.84, 1.00, 1), (0.76, 0.94, 1.00, 1), (0.12, 0.34, 0.54, 0.98),
             ),
             (
                 ">  Podgląd PIP (bieżący kanał)", on_pig,
@@ -3303,6 +3330,11 @@ class BouquetModal(ModalView):
                 ">  Czyszczenie pikon w cache", on_clear_picons or (lambda: None),
                 (0.18, 0.13, 0.06, 0.94), (0.68, 0.48, 0.20, 0.70),
                 (0.96, 0.72, 0.28, 1), (1.00, 0.88, 0.62, 1), (0.36, 0.24, 0.09, 0.98),
+            ),
+            (
+                ">  Czyszczenie zzpikon w cache", on_clear_zzpicons or (lambda: None),
+                (0.17, 0.11, 0.07, 0.94), (0.66, 0.42, 0.22, 0.70),
+                (0.96, 0.62, 0.30, 1), (1.00, 0.84, 0.62, 1), (0.36, 0.21, 0.10, 0.98),
             ),
             (
                 "⬆  Aktualizacja aplikacji z GitHub", lambda: App.get_running_app().check_for_updates(),
@@ -3463,35 +3495,39 @@ class SettingsScreen(Screen):
     # Opcje wspólne, tuner i zapping
     IDX_E2I_PORT = 12
     IDX_PICON = 13
-    IDX_VIDEO_ENGINE = 14
-    IDX_PIG_MODE = 15
-    IDX_DEINTERLACE = 16
-    IDX_AFR_MODE = 17
-    IDX_REMOTE_MODE = 18
-    IDX_ZAP_BEFORE_STREAM = 19
-    IDX_AUTOSTART_LAST = 20
-    IDX_QUICK_ZAP_BAR = 21
-    IDX_LONG_OK_ACTION = 22
-    # Wygląd, skórki i HUD (v2.7)
-    IDX_SKIN = 23
-    IDX_HUD_STYLE = 24
-    IDX_TOP_HUD = 25
-    IDX_USER_SKIN = 26
-    IDX_USER_SKIN_SLOT = 27
-    IDX_EXPORT_SKIN = 28
-    # Kopia zapasowa, cache i aktualizacje (v2.7)
-    IDX_CONFIG_SYNC = 29
-    IDX_CLEAR_PICONS = 30
-    IDX_CHECK_UPDATE = 31
+    IDX_ZZPICON = 14
+    IDX_VIDEO_ENGINE = 15
+    IDX_PIG_MODE = 16
+    IDX_DEINTERLACE = 17
+    IDX_AFR_MODE = 18
+    IDX_REMOTE_MODE = 19
+    IDX_ZAP_BEFORE_STREAM = 20
+    IDX_AUTOSTART_LAST = 21
+    IDX_QUICK_ZAP_BAR = 22
+    IDX_LONG_OK_ACTION = 23
+    # Wygląd, skórki, Infobar i HUD (v2.8)
+    IDX_SKIN = 24
+    IDX_INFOBAR_STYLE = 25
+    IDX_INFOBAR_PICON_MODE = 26
+    IDX_HUD_STYLE = 27
+    IDX_TOP_HUD = 28
+    IDX_USER_SKIN = 29
+    IDX_USER_SKIN_SLOT = 30
+    IDX_EXPORT_SKIN = 31
+    # Kopia zapasowa, cache i aktualizacje (v2.8)
+    IDX_CONFIG_SYNC = 32
+    IDX_CLEAR_PICONS = 33
+    IDX_CLEAR_ZZPICONS = 34
+    IDX_CHECK_UPDATE = 35
     # Przyciski dolne
-    IDX_BTN_SAVE = 32
-    IDX_BTN_CANCEL = 33
-    IDX_BTN_EXIT = 34
+    IDX_BTN_SAVE = 36
+    IDX_BTN_CANCEL = 37
+    IDX_BTN_EXIT = 38
 
     EDITABLE_FIELDS = (
         IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
         IDX_BACKUP_IP, IDX_BACKUP_USER, IDX_BACKUP_PASS, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT,
-        IDX_E2I_PORT, IDX_PICON,
+        IDX_E2I_PORT, IDX_PICON, IDX_ZZPICON,
     )
     NUMERIC_FIELDS = (
         IDX_IP, IDX_WEB_PORT, IDX_STREAM_PORT,
@@ -3519,6 +3555,7 @@ class SettingsScreen(Screen):
         IDX_BACKUP_STREAM_PORT: "Port strumienia dekodera zapasowego",
         IDX_E2I_PORT: "Port E2iStreamProxy (0=wył)",
         IDX_PICON: "Ścieżka pikon w dekoderze",
+        IDX_ZZPICON: "Ścieżka zzpikon (400×170) w dekoderze",
     }
 
     def __init__(self, video_backend, **kwargs):
@@ -3530,11 +3567,14 @@ class SettingsScreen(Screen):
         self.kb_mode = "123"
         self.pad_r, self.pad_c = 1, 0
         self.picon_options = list(PICON_PRESETS)
+        self.zzpicon_options = list(ZZPICON_PRESETS)
         self.video_engine_key = "vlc"
         self.pig_mode_key = "follow"
         self.deinterlace_mode_key = "off"
         self.afr_mode_key = "auto"
         self.skin_id_key = "classic_e2"
+        self.infobar_style_key = "auto"
+        self.infobar_picon_mode_key = "picon"
         self.hud_style_key = "full"
         self.hud_mode_key = "off"
         self.user_skin_slot_key = "default"
@@ -3654,6 +3694,10 @@ class SettingsScreen(Screen):
             "Ścieżka pikon w dekoderze", DEFAULT_PICON_DIR, "[OK/►] edytuj  [◄] preset",
             size_hint_y=None, height=field_h,
         )
+        self.zzpicon_field = TVSettingField(
+            "Ścieżka zzpikon (400×170) w dekoderze", DEFAULT_ZZPICON_DIR, "[OK/►] edytuj  [◄] preset",
+            size_hint_y=None, height=field_h,
+        )
         self.video_engine_field = TVSettingField(
             "Silnik wideo (odtwarzacz)", video_engine_label("vlc"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
@@ -3697,6 +3741,14 @@ class SettingsScreen(Screen):
             "Skórka wizualna (4 style)", skin_label("classic_e2"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
+        self.infobar_style_field = TVSettingField(
+            "Styl dolnego Infobaru (4 style)", infobar_style_label("auto"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.infobar_picon_mode_field = TVSettingField(
+            "Pikony w Infobarze E2TV MetrixHD", infobar_picon_mode_label("picon"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
         self.hud_style_field = TVSettingField(
             "Styl nakładki HUD (Pełny / Mini)", hud_style_label("full"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
@@ -3719,11 +3771,15 @@ class SettingsScreen(Screen):
             size_hint_y=None, height=field_h,
         )
         self.config_sync_field = TVSettingField(
-            "Eksport / Import ustawień (JSON / QR / LAN)", "Kopia na dysk, kod QR lub transfer TV ↔ TV", "[OK] otwórz",
+            "Eksport / Import ustawień i skórek (JSON / QR / LAN)", "Kopia ustawień oraz skin_user01–16.json przez QR/LAN", "[OK] otwórz",
             size_hint_y=None, height=field_h,
         )
         self.clear_picons_field = TVSettingField(
             "Czyszczenie pikon w cache", "Usuwa zbuforowane pikony z pamięci aplikacji", "[OK] wyczyść",
+            size_hint_y=None, height=field_h,
+        )
+        self.clear_zzpicons_field = TVSettingField(
+            "Czyszczenie zzpikon w cache", "Usuwa zbuforowane zzpikony (400×170) z pamięci aplikacji", "[OK] wyczyść",
             size_hint_y=None, height=field_h,
         )
         self.check_update_field = TVSettingField(
@@ -3746,6 +3802,7 @@ class SettingsScreen(Screen):
             self.backup_stream_field,
             self.e2i_proxy_field,
             self.picon_field,
+            self.zzpicon_field,
             self.video_engine_field,
             self.pig_field,
             self.deinterlace_field,
@@ -3756,6 +3813,8 @@ class SettingsScreen(Screen):
             self.quick_zap_field,
             self.long_ok_field,
             self.skin_field,
+            self.infobar_style_field,
+            self.infobar_picon_mode_field,
             self.hud_style_field,
             self.hud_field,
             self.user_skin_field,
@@ -3763,6 +3822,7 @@ class SettingsScreen(Screen):
             self.export_skin_field,
             self.config_sync_field,
             self.clear_picons_field,
+            self.clear_zzpicons_field,
             self.check_update_field,
         ]
 
@@ -3770,7 +3830,7 @@ class SettingsScreen(Screen):
             self.IDX_IP: ("──  DEKODER PODSTAWOWY  ──", C_CYAN),
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI I HUD (v2.7)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v2.8)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):
@@ -3911,6 +3971,12 @@ class SettingsScreen(Screen):
             self.picon_options.insert(0, pdir)
         self.picon_field.text = pdir
 
+        zzdir = cfg.get("zzpicon_dir", DEFAULT_ZZPICON_DIR) or DEFAULT_ZZPICON_DIR
+        self.zzpicon_options = list(ZZPICON_PRESETS)
+        if zzdir not in self.zzpicon_options:
+            self.zzpicon_options.insert(0, zzdir)
+        self.zzpicon_field.text = zzdir
+
         self.video_engine_key = normalize_video_engine(cfg.get("video_engine", "vlc"))
         self.video_engine_field.text = video_engine_label(self.video_engine_key)
 
@@ -3937,6 +4003,10 @@ class SettingsScreen(Screen):
 
         self.skin_id_key = app.get_skin_id()
         self.skin_field.text = skin_label(self.skin_id_key)
+        self.infobar_style_key = app.get_infobar_style()
+        self.infobar_style_field.text = infobar_style_label(self.infobar_style_key)
+        self.infobar_picon_mode_key = app.get_infobar_picon_mode()
+        self.infobar_picon_mode_field.text = infobar_picon_mode_label(self.infobar_picon_mode_key)
         self.hud_style_key = app.get_hud_style()
         self.hud_style_field.text = hud_style_label(self.hud_style_key)
         self.hud_mode_key = app.get_hud_mode()
@@ -3946,6 +4016,7 @@ class SettingsScreen(Screen):
         self._rescan_user_skins()
         self._refresh_user_skin_status_label()
         self._refresh_picon_cache_label()
+        self._refresh_zzpicon_cache_label()
 
         self.status_lbl.text = ""
         self.zone = "fields"
@@ -4041,6 +4112,11 @@ class SettingsScreen(Screen):
         idx = self.picon_options.index(cur) if cur in self.picon_options else 0
         self.picon_field.text = self.picon_options[(idx + step) % len(self.picon_options)]
 
+    def _cycle_zzpicon(self, step):
+        cur = self.zzpicon_field.text
+        idx = self.zzpicon_options.index(cur) if cur in self.zzpicon_options else 0
+        self.zzpicon_field.text = self.zzpicon_options[(idx + step) % len(self.zzpicon_options)]
+
     def _cycle_video_engine(self, step):
         keys = [k for k, _ in VIDEO_ENGINES]
         idx = keys.index(self.video_engine_key) if self.video_engine_key in keys else 0
@@ -4070,6 +4146,18 @@ class SettingsScreen(Screen):
         idx = keys.index(self.skin_id_key) if self.skin_id_key in keys else 0
         self.skin_id_key = keys[(idx + step) % len(keys)]
         self.skin_field.text = skin_label(self.skin_id_key)
+
+    def _cycle_infobar_style(self, step):
+        keys = [k for k, _ in INFOBAR_STYLES]
+        idx = keys.index(self.infobar_style_key) if self.infobar_style_key in keys else 0
+        self.infobar_style_key = keys[(idx + step) % len(keys)]
+        self.infobar_style_field.text = infobar_style_label(self.infobar_style_key)
+
+    def _cycle_infobar_picon_mode(self, step):
+        keys = [k for k, _ in INFOBAR_PICON_MODES]
+        idx = keys.index(self.infobar_picon_mode_key) if self.infobar_picon_mode_key in keys else 0
+        self.infobar_picon_mode_key = keys[(idx + step) % len(keys)]
+        self.infobar_picon_mode_field.text = infobar_picon_mode_label(self.infobar_picon_mode_key)
 
     def _cycle_long_ok_action(self, step):
         keys = [k for k, _ in LONG_OK_ACTIONS]
@@ -4136,6 +4224,8 @@ class SettingsScreen(Screen):
                 hud_mode=self.hud_mode_key,
                 hud_style=self.hud_style_key,
                 user_skin_slot=self.user_skin_slot_key,
+                infobar_style=self.infobar_style_key,
+                infobar_picon_mode=self.infobar_picon_mode_key,
             )
             dest = tm.export_user_skin_template(slot=self.user_skin_slot_key)
             self._rescan_user_skins()
@@ -4159,6 +4249,8 @@ class SettingsScreen(Screen):
             hud_mode=self.hud_mode_key,
             hud_style=self.hud_style_key,
             user_skin_slot=self.user_skin_slot_key,
+            infobar_style=self.infobar_style_key,
+            infobar_picon_mode=self.infobar_picon_mode_key,
         )
         if hasattr(app, "video_backend") and app.video_backend:
             app.video_backend.apply_skin_config(tm.build_native_skin_json())
@@ -4190,6 +4282,25 @@ class SettingsScreen(Screen):
         app = App.get_running_app()
         msg = app.clear_picon_cache()
         self._refresh_picon_cache_label()
+        self.status_lbl.color = C_MINT
+        self.status_lbl.text = msg
+
+    def _refresh_zzpicon_cache_label(self):
+        app = App.get_running_app()
+        zzm = getattr(app, "zzpicon_manager", None)
+        if not zzm:
+            return
+        cnt, total_b = zzm.get_cache_stats()
+        if cnt > 0:
+            mb = total_b / (1024.0 * 1024.0)
+            self.clear_zzpicons_field.text = f"Zbuforowane zzpikony: {cnt} plików ({mb:.1f} MB)"
+        else:
+            self.clear_zzpicons_field.text = "Cache zzpikon jest pusty (0 plików)"
+
+    def _clear_zzpicon_cache_now(self):
+        app = App.get_running_app()
+        msg = app.clear_zzpicon_cache()
+        self._refresh_zzpicon_cache_label()
         self.status_lbl.color = C_MINT
         self.status_lbl.text = msg
 
@@ -4302,6 +4413,12 @@ class SettingsScreen(Screen):
         elif idx == self.IDX_SKIN:
             self._cycle_skin_id(1)
             self.zone = "fields"
+        elif idx == self.IDX_INFOBAR_STYLE:
+            self._cycle_infobar_style(1)
+            self.zone = "fields"
+        elif idx == self.IDX_INFOBAR_PICON_MODE:
+            self._cycle_infobar_picon_mode(1)
+            self.zone = "fields"
         elif idx == self.IDX_HUD_STYLE:
             self._cycle_hud_style(1)
             self.zone = "fields"
@@ -4320,6 +4437,9 @@ class SettingsScreen(Screen):
         elif idx == self.IDX_CLEAR_PICONS:
             self.zone = "fields"
             self._clear_picon_cache_now()
+        elif idx == self.IDX_CLEAR_ZZPICONS:
+            self.zone = "fields"
+            self._clear_zzpicon_cache_now()
         elif idx == self.IDX_CHECK_UPDATE:
             self.zone = "fields"
             self._trigger_update_from_settings()
@@ -4396,6 +4516,10 @@ class SettingsScreen(Screen):
                     self._cycle_long_ok_action(1)
                 elif self.field_idx == self.IDX_SKIN:
                     self._cycle_skin_id(1)
+                elif self.field_idx == self.IDX_INFOBAR_STYLE:
+                    self._cycle_infobar_style(1)
+                elif self.field_idx == self.IDX_INFOBAR_PICON_MODE:
+                    self._cycle_infobar_picon_mode(1)
                 elif self.field_idx == self.IDX_HUD_STYLE:
                     self._cycle_hud_style(1)
                 elif self.field_idx == self.IDX_TOP_HUD:
@@ -4408,6 +4532,8 @@ class SettingsScreen(Screen):
                     self._open_config_sync_modal()
                 elif self.field_idx == self.IDX_CLEAR_PICONS:
                     self._clear_picon_cache_now()
+                elif self.field_idx == self.IDX_CLEAR_ZZPICONS:
+                    self._clear_zzpicon_cache_now()
                 elif self.field_idx == self.IDX_CHECK_UPDATE:
                     self._trigger_update_from_settings()
                 elif self.field_idx == self.IDX_REMOTE_MODE:
@@ -4423,6 +4549,8 @@ class SettingsScreen(Screen):
                     self.fields[self.field_idx].toggle()
                 elif self.field_idx == self.IDX_PICON:
                     self._cycle_picon(1)
+                elif self.field_idx == self.IDX_ZZPICON:
+                    self._cycle_zzpicon(1)
                 elif self.field_idx == self.IDX_VIDEO_ENGINE:
                     self._cycle_video_engine(-1)
                 elif self.field_idx == self.IDX_PIG_MODE:
@@ -4435,6 +4563,10 @@ class SettingsScreen(Screen):
                     self._cycle_long_ok_action(-1)
                 elif self.field_idx == self.IDX_SKIN:
                     self._cycle_skin_id(-1)
+                elif self.field_idx == self.IDX_INFOBAR_STYLE:
+                    self._cycle_infobar_style(-1)
+                elif self.field_idx == self.IDX_INFOBAR_PICON_MODE:
+                    self._cycle_infobar_picon_mode(-1)
                 elif self.field_idx == self.IDX_HUD_STYLE:
                     self._cycle_hud_style(-1)
                 elif self.field_idx == self.IDX_TOP_HUD:
@@ -4475,6 +4607,12 @@ class SettingsScreen(Screen):
                 elif self.field_idx == self.IDX_SKIN:
                     self._cycle_skin_id(1)
                     self._refresh_focus()
+                elif self.field_idx == self.IDX_INFOBAR_STYLE:
+                    self._cycle_infobar_style(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_INFOBAR_PICON_MODE:
+                    self._cycle_infobar_picon_mode(1)
+                    self._refresh_focus()
                 elif self.field_idx == self.IDX_HUD_STYLE:
                     self._cycle_hud_style(1)
                     self._refresh_focus()
@@ -4492,6 +4630,9 @@ class SettingsScreen(Screen):
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_CLEAR_PICONS:
                     self._clear_picon_cache_now()
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_CLEAR_ZZPICONS:
+                    self._clear_zzpicon_cache_now()
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_CHECK_UPDATE:
                     self._trigger_update_from_settings()
@@ -4619,11 +4760,14 @@ class SettingsScreen(Screen):
             backup_password=self.backup_pass_field.text,
             backup_stream_auth=self.backup_stream_auth_field.checked,
             picon_dir=self.picon_field.text.strip() or DEFAULT_PICON_DIR,
+            zzpicon_dir=self.zzpicon_field.text.strip() or DEFAULT_ZZPICON_DIR,
             video_engine=self.video_engine_key,
             pig_mode=self.pig_mode_key,
             deinterlace_mode=self.deinterlace_mode_key,
             afr_mode=self.afr_mode_key,
             skin_id=self.skin_id_key,
+            infobar_style=self.infobar_style_key,
+            infobar_picon_mode=self.infobar_picon_mode_key,
             hud_style=self.hud_style_key,
             hud_mode=self.hud_mode_key,
             use_user_skin=self.user_skin_field.checked,
@@ -5780,10 +5924,11 @@ class EnigmaChannelSelectionScreen(Screen):
     VISIBLE_ROWS = 12 if platform == "android" else 16
     EPG_REFRESH_SEC = 60.0
 
-    def __init__(self, video_backend, picon_manager, **kwargs):
+    def __init__(self, video_backend, picon_manager, zzpicon_manager=None, **kwargs):
         super().__init__(**kwargs)
         self.video_backend = video_backend
         self.picon_manager = picon_manager
+        self.zzpicon_manager = zzpicon_manager
         self.bouquets, self.bouquet_idx = [], 0
         self.items, self.selected_idx, self.top_idx = [], 0, 0
         self.epg_now, self.epg_next, self.epg_service_cache = {}, {}, {}
@@ -6369,8 +6514,11 @@ class EnigmaChannelSelectionScreen(Screen):
             on_recordings=lambda: app.open_recordings("movies"),
             on_timers=lambda: app.open_recordings("timers"),
             on_cycle_skin=lambda: app.cycle_skin_quick(),
+            on_cycle_infobar=lambda: app.cycle_infobar_quick(),
             on_clear_picons=lambda: app.clear_picon_cache_with_toast(),
+            on_clear_zzpicons=lambda: app.clear_zzpicon_cache_with_toast(),
             current_skin_name=tm.status_summary() if tm else skin_label("classic_e2"),
+            current_infobar_name=tm.infobar_summary() if tm else "Podstawowy (Classic E2)",
             open_on_left=(tm.layout("list_side", "right") == "left") if tm else False,
         )
         m.bind(on_dismiss=lambda *a: setattr(self, "active_modal", None))
@@ -6381,8 +6529,11 @@ class EnigmaChannelSelectionScreen(Screen):
         cfg = dict(App.get_running_app().config_data)
         prof = get_decoder_profile(cfg, use_backup=False)
         pdir = cfg.get("picon_dir", DEFAULT_PICON_DIR)
+        zzdir = cfg.get("zzpicon_dir", DEFAULT_ZZPICON_DIR)
         self._webif_active_is_backup = False
         self.picon_manager.configure(prof["ip"], prof["web_port"], pdir, username=prof["username"], password=prof["password"])
+        if self.zzpicon_manager:
+            self.zzpicon_manager.configure(prof["ip"], prof["web_port"], zzdir, username=prof["username"], password=prof["password"])
         self.sel_ch_lbl.text = f"Łączenie z {prof['ip']}..."
         self.subinfo_lbl.text = f"OpenWebif: {prof['ip']}:{prof['web_port']}  |  Pikony: {pdir}"
         self.probe_e2i_proxy(force=True)
@@ -6442,6 +6593,11 @@ class EnigmaChannelSelectionScreen(Screen):
                 prof["ip"], prof["web_port"], cfg.get("picon_dir", DEFAULT_PICON_DIR),
                 username=prof["username"], password=prof["password"],
             )
+            if self.zzpicon_manager:
+                self.zzpicon_manager.configure(
+                    prof["ip"], prof["web_port"], cfg.get("zzpicon_dir", DEFAULT_ZZPICON_DIR),
+                    username=prof["username"], password=prof["password"],
+                )
         self.bouquets = services
         self.badge_lbl.text = f"TV HD{' [Z]' if used_backup else ''}\n{ip}"
         if self.bouquets:
@@ -7263,9 +7419,20 @@ class EnigmaChannelSelectionScreen(Screen):
             elif nb > 0:
                 next_time = fmt_epg_time(nb)
 
-        picon_path = self.picon_manager.get_cached_path(sref, name)
-        if not picon_path:
-            self.picon_manager.get_picon(sref, name, self._on_fullscreen_picon_ready)
+        app_ref = App.get_running_app()
+        use_zz = bool(app_ref and app_ref.theme_manager and app_ref.theme_manager.effective_infobar_uses_zzpicon())
+        if use_zz and self.zzpicon_manager:
+            picon_path = self.zzpicon_manager.get_cached_path(sref, name)
+            if not picon_path:
+                self.zzpicon_manager.get_picon(sref, name, self._on_fullscreen_zzpicon_ready)
+                # Tymczasowy fallback na standardową pikonę z cache, dopóki zzpikona się nie pobierze
+                picon_path = self.picon_manager.get_cached_path(sref, name)
+                if not picon_path:
+                    self.picon_manager.get_picon(sref, name, self._on_fullscreen_picon_ready)
+        else:
+            picon_path = self.picon_manager.get_cached_path(sref, name)
+            if not picon_path:
+                self.picon_manager.get_picon(sref, name, self._on_fullscreen_picon_ready)
 
         return {
             "ch_title": ch_title,
@@ -7290,9 +7457,20 @@ class EnigmaChannelSelectionScreen(Screen):
     def _on_fullscreen_picon_ready(self, sref, tex):
         app = App.get_running_app()
         if app and app.root and app.root.current == "player" and self.video_backend.current_sref == sref:
+            use_zz = bool(app.theme_manager and app.theme_manager.effective_infobar_uses_zzpicon())
+            if use_zz and self.zzpicon_manager and self.zzpicon_manager.get_cached_path(sref):
+                return
             path = self.picon_manager.get_cached_path(sref)
             if path:
                 self.video_backend.update_infobar_picon(path)
+
+    def _on_fullscreen_zzpicon_ready(self, sref, tex):
+        app = App.get_running_app()
+        if app and app.root and app.root.current == "player" and self.video_backend.current_sref == sref:
+            if app.theme_manager and app.theme_manager.effective_infobar_uses_zzpicon() and self.zzpicon_manager:
+                path = self.zzpicon_manager.get_cached_path(sref)
+                if path:
+                    self.video_backend.update_infobar_picon(path)
 
     def play_selected_fullscreen(self):
         it = self.get_selected_channel()
@@ -7971,7 +8149,16 @@ class EnigmaTVApp(App):
         self.theme_manager = ThemeManager(self.user_data_dir)
         self.resume_store = ResumeStore(self.user_data_dir)
         self.config_backup_mgr = ConfigBackupManager(self.user_data_dir, APP_VERSION)
-        self.picon_manager = PiconManager(os.path.join(self.user_data_dir, "picons_cache"))
+        self.picon_manager = PiconManager(
+            os.path.join(self.user_data_dir, "picons_cache"),
+            default_dir=DEFAULT_PICON_DIR,
+            webif_route="picon",
+        )
+        self.zzpicon_manager = PiconManager(
+            os.path.join(self.user_data_dir, "zzpicons_cache"),
+            default_dir=DEFAULT_ZZPICON_DIR,
+            webif_route="",
+        )
         self._signal_poll_ev = None
         self._signal_req_id = 0
         self.video_backend = AndroidLibVLCBackend() if platform == "android" else DesktopVLCBackend()
@@ -7979,7 +8166,9 @@ class EnigmaTVApp(App):
         # NoTransition eliminuje czarny ekran FBO przy przejściu Fullscreen SurfaceView <-> EPG/Nagrania
         sm = ScreenManager(transition=NoTransition())
         self.settings_screen = SettingsScreen(self.video_backend, name="settings")
-        self.main_screen = EnigmaChannelSelectionScreen(self.video_backend, self.picon_manager, name="main")
+        self.main_screen = EnigmaChannelSelectionScreen(
+            self.video_backend, self.picon_manager, zzpicon_manager=self.zzpicon_manager, name="main"
+        )
         self.player_screen = FullscreenPlayerScreen(self.video_backend, name="player")
         self.epg_screen = EPGScreen(self.video_backend, self.picon_manager, name="epg")
         self.recordings_screen = RecordingsScreen(
@@ -8056,6 +8245,15 @@ class EnigmaTVApp(App):
     def get_skin_id(self):
         return normalize_skin_id((self.config_data or {}).get("skin_id", "classic_e2"))
 
+    def get_infobar_style(self):
+        return normalize_infobar_style((self.config_data or {}).get("infobar_style", "auto"))
+
+    def get_infobar_picon_mode(self):
+        return normalize_infobar_picon_mode((self.config_data or {}).get("infobar_picon_mode", "picon"))
+
+    def get_zzpicon_dir(self):
+        return ((self.config_data or {}).get("zzpicon_dir") or DEFAULT_ZZPICON_DIR).strip() or DEFAULT_ZZPICON_DIR
+
     def get_hud_style(self):
         cfg = self.config_data or {}
         if "hud_style" in cfg:
@@ -8094,6 +8292,8 @@ class EnigmaTVApp(App):
             hud_mode=self.get_hud_mode(),
             hud_style=self.get_hud_style(),
             user_skin_slot=self.get_user_skin_slot(),
+            infobar_style=self.get_infobar_style(),
+            infobar_picon_mode=self.get_infobar_picon_mode(),
         )
         if hasattr(self, "video_backend") and self.video_backend:
             self.video_backend.apply_skin_config(self.theme_manager.build_native_skin_json())
@@ -8223,6 +8423,23 @@ class EnigmaTVApp(App):
             self.main_screen.subinfo_lbl.text = msg
             Clock.schedule_once(self.main_screen._restore_subinfo_color, 4.05)
 
+    def clear_zzpicon_cache(self):
+        if not hasattr(self, "zzpicon_manager") or not self.zzpicon_manager:
+            return "Cache zzpikon był już pusty (0 plików)."
+        removed, freed = self.zzpicon_manager.clear_cache()
+        mb = freed / (1024.0 * 1024.0)
+        if removed > 0:
+            return f"Wyczyszczono cache zzpikon: usunięto {removed} plików ({mb:.1f} MB)."
+        return "Cache zzpikon był już pusty (0 plików)."
+
+    def clear_zzpicon_cache_with_toast(self):
+        msg = self.clear_zzpicon_cache()
+        if hasattr(self, "main_screen") and self.main_screen:
+            self.main_screen._toast_until = time.monotonic() + 4.0
+            self.main_screen.subinfo_lbl.color = C_MINT
+            self.main_screen.subinfo_lbl.text = msg
+            Clock.schedule_once(self.main_screen._restore_subinfo_color, 4.05)
+
     def apply_imported_config(self, cleaned_cfg, source_label="JSON"):
         if not isinstance(cleaned_cfg, dict) or not cleaned_cfg:
             return
@@ -8256,10 +8473,36 @@ class EnigmaTVApp(App):
             get_config_fn=lambda: dict(self.config_data),
             on_imported_fn=self.apply_imported_config,
             theme=self.theme_manager,
+            on_skin_uploaded_fn=self.on_skin_uploaded_via_lan,
         )
         modal.bind(on_dismiss=lambda *a: setattr(host, "active_modal", None))
         host.active_modal = modal
         modal.open()
+
+    def on_skin_uploaded_via_lan(self, slot, dest_or_info, activate):
+        if slot == "bundle":
+            self.apply_skin_settings()
+            msg = f"Wgrano paczkę skórek przez LAN ({dest_or_info})."
+        else:
+            fname = os.path.basename(str(dest_or_info or ""))
+            if activate:
+                self.update_config_fields(use_user_skin=True, user_skin_slot=slot)
+                self.apply_skin_settings()
+                msg = f"Wgrano i aktywowano skórkę {fname} przez LAN."
+            else:
+                msg = f"Wgrano skórkę {fname} przez LAN."
+        if self.root and self.root.current == "settings":
+            self.settings_screen.user_skin_field.checked = self.get_use_user_skin()
+            self.settings_screen.user_skin_slot_key = self.get_user_skin_slot()
+            self.settings_screen._rescan_user_skins()
+            self.settings_screen._refresh_user_skin_status_label()
+            self.settings_screen.status_lbl.color = C_MINT
+            self.settings_screen.status_lbl.text = msg
+        elif hasattr(self, "main_screen") and self.main_screen:
+            self.main_screen._toast_until = time.monotonic() + 4.0
+            self.main_screen.subinfo_lbl.color = C_MINT
+            self.main_screen.subinfo_lbl.text = msg
+            Clock.schedule_once(self.main_screen._restore_subinfo_color, 4.05)
 
     def cycle_skin_quick(self):
         keys = [k for k, _ in SKIN_PRESETS]
@@ -8271,6 +8514,19 @@ class EnigmaTVApp(App):
             self.main_screen._toast_until = time.monotonic() + 3.0
             self.main_screen.subinfo_lbl.color = self.theme_manager.color("accent")
             self.main_screen.subinfo_lbl.text = f"Skórka: {self.theme_manager.status_summary()}"
+            Clock.schedule_once(self.main_screen._restore_subinfo_color, 3.05)
+
+    def cycle_infobar_quick(self):
+        cur_eff = self.theme_manager.effective_infobar_style()
+        if cur_eff not in INFOBAR_QUICK_CYCLE:
+            cur_eff = "classic"
+        nxt = INFOBAR_QUICK_CYCLE[(INFOBAR_QUICK_CYCLE.index(cur_eff) + 1) % len(INFOBAR_QUICK_CYCLE)]
+        self.update_config_fields(infobar_style=nxt)
+        self.apply_skin_settings()
+        if hasattr(self, "main_screen") and self.main_screen:
+            self.main_screen._toast_until = time.monotonic() + 3.0
+            self.main_screen.subinfo_lbl.color = self.theme_manager.color("accent")
+            self.main_screen.subinfo_lbl.text = f"Infobar: {self.theme_manager.infobar_summary()}"
             Clock.schedule_once(self.main_screen._restore_subinfo_color, 3.05)
 
     def open_recordings(self, tab="movies"):
@@ -8638,6 +8894,8 @@ class EnigmaTVApp(App):
             notify_e2i_proxy_stop(self.config_data, ip_override=active_ip)
         self.video_backend.stop()
         self.picon_manager.shutdown()
+        if hasattr(self, "zzpicon_manager") and self.zzpicon_manager:
+            self.zzpicon_manager.shutdown()
 
     def _poll_tv_keys(self, dt):
         if not self._android_activity_cls:
@@ -8744,6 +9002,11 @@ class EnigmaTVApp(App):
             self.picon_manager.shutdown()
         except Exception:
             pass
+        try:
+            if hasattr(self, "zzpicon_manager") and self.zzpicon_manager:
+                self.zzpicon_manager.shutdown()
+        except Exception:
+            pass
         if platform == "android" and hasattr(self.video_backend, "finish_app"):
             self.video_backend.finish_app()
         else:
@@ -8815,9 +9078,10 @@ class EnigmaTVApp(App):
         self.config_data.update(kwargs)
         self._write_config_file()
 
-    def save_config(self, ip, web_port, stream_port, picon_dir, video_engine=None, pig_mode=None,
+    def save_config(self, ip, web_port, stream_port, picon_dir, zzpicon_dir=None, video_engine=None, pig_mode=None,
                     deinterlace_mode=None, auto_refresh_rate=None, afr_mode=None,
-                    skin_id=None, hud_style=None, hud_mode=None, use_user_skin=None, user_skin_slot=None,
+                    skin_id=None, infobar_style=None, infobar_picon_mode=None,
+                    hud_style=None, hud_mode=None, use_user_skin=None, user_skin_slot=None,
                     zap_before_stream=None, autostart_last_channel=None,
                     quick_zap_minibar=None, long_ok_action=None,
                     username="", password="", stream_auth=False, e2i_proxy_port=DEFAULT_E2I_PROXY_PORT,
@@ -8840,6 +9104,10 @@ class EnigmaTVApp(App):
             "picon_dir": picon_dir,
             "e2i_proxy_port": str(e2i_proxy_port),
         })
+        if zzpicon_dir is not None:
+            self.config_data["zzpicon_dir"] = (zzpicon_dir or "").strip() or DEFAULT_ZZPICON_DIR
+        elif "zzpicon_dir" not in self.config_data:
+            self.config_data["zzpicon_dir"] = DEFAULT_ZZPICON_DIR
         if video_engine is not None:
             self.config_data["video_engine"] = normalize_video_engine(video_engine)
         elif "video_engine" not in self.config_data:
@@ -8866,6 +9134,14 @@ class EnigmaTVApp(App):
             self.config_data["skin_id"] = normalize_skin_id(skin_id)
         elif "skin_id" not in self.config_data:
             self.config_data["skin_id"] = "classic_e2"
+        if infobar_style is not None:
+            self.config_data["infobar_style"] = normalize_infobar_style(infobar_style)
+        elif "infobar_style" not in self.config_data:
+            self.config_data["infobar_style"] = "auto"
+        if infobar_picon_mode is not None:
+            self.config_data["infobar_picon_mode"] = normalize_infobar_picon_mode(infobar_picon_mode)
+        elif "infobar_picon_mode" not in self.config_data:
+            self.config_data["infobar_picon_mode"] = "picon"
         if hud_style is not None:
             self.config_data["hud_style"] = normalize_hud_style(hud_style)
         elif "hud_style" not in self.config_data:

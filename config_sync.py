@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v2.7 — Eksport i import ustawień (JSON / QR / LAN).
+Enigma2 TV v2.8 — Eksport i import ustawień + skórek użytkownika skin_userXX.json (JSON / QR / LAN).
 
 Funkcje:
   - Atomowy eksport i import pełnej konfiguracji do/z pliku JSON (enigma_backup.json).
-  - Lekki, tymczasowy serwer WWW w sieci lokalnej (LAN) do kopiowania ustawień przez
-    przeglądarkę telefonu/PC lub bezpośrednio między dwoma urządzeniami Android TV.
-  - Wbudowany generator kodów QR (ISO/IEC 18004, Byte mode, ECC-L, wersje 1–5)
-    w czystym Pythonie (zero zewnętrznych bibliotek) z ostrym renderem na Texture Kivy.
-  - Okno dialogowe ConfigBackupModal w pełni obsługiwane pilotem Android TV.
+  - Pełny backup i wgrywanie pliku skin_user.json oraz slotów skin_user01.json–skin_user16.json
+    (wraz z sekcją "infobar") przez przeglądarkę telefonu/PC po zeskanowaniu kodu QR lub przez LAN.
+  - Eksport i import zbiorczej paczki wszystkich skórek (enigma_skins_bundle.json) oraz transfer TV <-> TV.
+  - Wbudowany generator kodów QR (ISO/IEC 18004, Byte mode, ECC-L, wersje 1–5) w czystym Pythonie.
 """
 
 import http.server
@@ -36,18 +35,26 @@ from kivy.uix.modalview import ModalView
 from kivy.uix.widget import Widget
 from kivy.utils import platform
 
+from theme_manager import (
+    USER_SKIN_SLOTS,
+    normalize_user_skin_slot,
+    user_skin_filename,
+)
+
 BACKUP_FILENAME = "enigma_backup.json"
+SKINS_BUNDLE_FILENAME = "enigma_skins_bundle.json"
 DEFAULT_LAN_PORT = 8765
 
-# Dozwolone klucze konfiguracji (zgodne z v2.5 i v2.7 — bez śmieciowych/niebezpiecznych pól)
+# Dozwolone klucze konfiguracji (zgodne z v2.5–v2.8)
 ALLOWED_CONFIG_KEYS = {
     "ip", "web_port", "stream_port", "username", "password", "stream_auth",
     "backup_ip", "backup_web_port", "backup_stream_port",
     "backup_username", "backup_password", "backup_stream_auth",
-    "picon_dir", "e2i_proxy_port", "video_engine", "pig_mode",
+    "picon_dir", "zzpicon_dir", "e2i_proxy_port", "video_engine", "pig_mode",
     "deinterlace_mode", "afr_mode", "auto_refresh_rate",
     "remote_mode", "custom_keymap",
-    "skin_id", "hud_style", "hud_mode", "use_user_skin", "user_skin_slot",
+    "skin_id", "infobar_style", "infobar_picon_mode",
+    "hud_style", "hud_mode", "use_user_skin", "user_skin_slot",
     "zap_before_stream", "autostart_last_channel",
     "quick_zap_minibar", "long_ok_action",
     "last_sref", "last_bouquet_idx",
@@ -58,7 +65,6 @@ ALLOWED_CONFIG_KEYS = {
 # CZYSTY GENERATOR KODÓW QR (ISO/IEC 18004, ECC-L, Wersje 1–5, do 106 bajtów)
 # =============================================================================
 _QR_VER_SPECS = [
-    # (version, size, data_codewords, ecc_codewords, alignment_centers)
     (1, 21, 19, 7, []),
     (2, 25, 34, 10, [6, 18]),
     (3, 29, 55, 15, [6, 22]),
@@ -109,7 +115,6 @@ def _rs_encode(data_bytes, ecc_len):
 
 
 def _qr_format_bits_l(mask_id):
-    # ECC-L = 01 (2 bity) + mask_id (3 bity) -> BCH(15, 5) XOR 0x5412
     data = (0b01 << 3) | (mask_id & 0b111)
     rem = data << 10
     for shift in range(14, 9, -1):
@@ -139,7 +144,6 @@ def _qr_mask_cond(mask_id, r, c):
 def _qr_penalty(mat):
     n = len(mat)
     score = 0
-    # Run-length rows & cols
     for r in range(n):
         run = 1
         for c in range(1, n):
@@ -162,13 +166,11 @@ def _qr_penalty(mat):
                 run = 1
         if run >= 5:
             score += 3 + (run - 5)
-    # 2x2 blocks
     for r in range(n - 1):
         for c in range(n - 1):
             v = mat[r][c]
             if v == mat[r][c + 1] == mat[r + 1][c] == mat[r + 1][c + 1]:
                 score += 3
-    # Balance dark/light
     dark = sum(sum(row) for row in mat)
     pct = (dark * 100.0) / float(n * n)
     score += int(abs(pct - 50.0) // 5) * 10
@@ -180,7 +182,6 @@ def encode_qr_matrix(text):
     raw = str(text or "").encode("utf-8")
     spec = None
     for cand in _QR_VER_SPECS:
-        # 4 bity trybu + 8 bitów długości + 8*N danych + do 4 bitów terminatora
         if len(raw) <= cand[2] - 2:
             spec = cand
             break
@@ -189,9 +190,8 @@ def encode_qr_matrix(text):
         spec = _QR_VER_SPECS[-1]
 
     _ver, n, data_cw, ecc_cw, align_centers = spec
-
-    # Strumień bitów (Byte mode 0100 + 8-bit length)
     bits = []
+
     def _push(val, width):
         for sh in range(width - 1, -1, -1):
             bits.append((val >> sh) & 1)
@@ -227,7 +227,6 @@ def encode_qr_matrix(text):
         for sh in range(7, -1, -1):
             stream_bits.append((cw >> sh) & 1)
 
-    # Konstrukcja macierzy wzorców stałych
     base = [[-1] * n for _ in range(n)]
     is_func = [[False] * n for _ in range(n)]
 
@@ -254,12 +253,10 @@ def encode_qr_matrix(text):
     _place_finder(0, n - 7)
     _place_finder(n - 7, 0)
 
-    # Wzorce taktujące (timing patterns)
     for i in range(8, n - 8):
         _set_func(6, i, (i % 2) == 0)
         _set_func(i, 6, (i % 2) == 0)
 
-    # Wzorce wyrównujące (alignment patterns)
     for ar in align_centers:
         for ac in align_centers:
             if is_func[ar][ac]:
@@ -269,7 +266,6 @@ def encode_qr_matrix(text):
                     dark = (max(abs(dr), abs(dc)) != 1)
                     _set_func(ar + dr, ac + dc, dark)
 
-    # Rezerwacja pól formatu
     for i in range(9):
         if i != 6:
             _set_func(8, i, False)
@@ -279,10 +275,8 @@ def encode_qr_matrix(text):
     for i in range(7):
         _set_func(n - 1 - i, 8, False)
 
-    # Ciemny moduł (dark module) — zawsze 1 na pozycji (n - 8, 8)
     _set_func(n - 8, 8, True)
 
-    # Umieszczenie bitów danych zygzakiem
     bit_idx = 0
     col = n - 1
     upward = True
@@ -300,7 +294,6 @@ def encode_qr_matrix(text):
         col -= 2
         upward = not upward
 
-    # Wybór optymalnej maski (0..7)
     best_mat = None
     best_score = 10 ** 9
     for mask_id in range(8):
@@ -310,14 +303,11 @@ def encode_qr_matrix(text):
                 if not is_func[r][c] and _qr_mask_cond(mask_id, r, c):
                     cand[r][c] ^= 1
         fmt = _qr_format_bits_l(mask_id)
-        # Wpisanie 15 bitów formatu (MSB = bit 14 -> pozycja 0)
         f_bits = [(fmt >> i) & 1 for i in range(15)]
-        # Lewy górny
         coords1 = [
             (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
             (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
         ]
-        # Dolny lewy + prawy górny
         coords2 = [
             (n - 1, 8), (n - 2, 8), (n - 3, 8), (n - 4, 8), (n - 5, 8), (n - 6, 8), (n - 7, 8),
             (8, n - 8), (8, n - 7), (8, n - 6), (8, n - 5), (8, n - 4), (8, n - 3), (8, n - 2), (8, n - 1),
@@ -344,7 +334,6 @@ def qr_matrix_to_kivy_texture(matrix, scale=6, border=4):
     full_n = n + border * 2
     img_px = full_n * scale
     buf = bytearray(img_px * img_px * 4)
-    # Kivy Texture ma y=0 na dole — odwracamy wiersze, żeby góra QR była na górze ekranu
     for mr in range(full_n):
         src_r = (full_n - 1 - mr) - border
         for mc in range(full_n):
@@ -363,7 +352,7 @@ def qr_matrix_to_kivy_texture(matrix, scale=6, border=4):
 
 
 # =============================================================================
-# POMOCNIKI SIECIOWE I MENEDŻER EKSPORTU/IMPORTU JSON
+# POMOCNIKI SIECIOWE I MENEDŻER EKSPORTU/IMPORTU JSON + SKÓREK
 # =============================================================================
 def get_local_lan_ip():
     """Wykrywa lokalny adres IPv4 urządzenia w sieci LAN (bez wysyłania pakietów w Internet)."""
@@ -429,9 +418,9 @@ def sanitize_imported_config(raw_obj):
 
 
 class ConfigBackupManager:
-    """Obsługuje zapis/odczyt pliku enigma_backup.json i import po LAN."""
+    """Obsługuje zapis/odczyt pliku enigma_backup.json, paczek skin_user*.json i import po LAN."""
 
-    def __init__(self, user_data_dir="", app_version="2.7"):
+    def __init__(self, user_data_dir="", app_version="2.8"):
         self.user_data_dir = user_data_dir or ""
         self.app_version = app_version
 
@@ -482,6 +471,42 @@ class ConfigBackupManager:
             "config": clean_cfg,
         }
 
+    def build_skins_bundle_payload(self, theme_manager):
+        """Buduje paczkę JSON zawierającą wszystkie istniejące na urządzeniu pliki skin_user*.json."""
+        skins_map = {}
+        if theme_manager is not None:
+            found = theme_manager.scan_available_user_skins()
+            for slot_key, info in found.items():
+                p = info.get("path", "")
+                if p and os.path.isfile(p):
+                    try:
+                        with open(p, "r", encoding="utf-8") as f:
+                            skins_map[slot_key] = json.load(f)
+                    except Exception:
+                        pass
+        return {
+            "app": "Enigma2 TV",
+            "type": "user_skins_bundle",
+            "version": self.app_version,
+            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "skins": skins_map,
+        }
+
+    def import_skins_bundle(self, raw_bundle, theme_manager):
+        """Zapisuje skórki z paczki {'skins': {'default': {...}, '01': {...}, ...}}."""
+        if theme_manager is None:
+            raise RuntimeError("Brak menedżera skórek.")
+        if not isinstance(raw_bundle, dict) or not isinstance(raw_bundle.get("skins"), dict):
+            raise ValueError("Nieprawidłowy format paczki skórek (brak obiektu 'skins').")
+        saved_files = []
+        for raw_slot, skin_obj in raw_bundle["skins"].items():
+            if not isinstance(skin_obj, dict):
+                continue
+            sl = normalize_user_skin_slot(raw_slot)
+            dest, _warns = theme_manager.save_uploaded_user_skin(skin_obj, slot=sl)
+            saved_files.append(os.path.basename(dest))
+        return saved_files
+
     def export_to_file(self, config_data, target_path=None):
         dest = target_path or self.get_preferred_export_path()
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
@@ -509,64 +534,116 @@ class ConfigBackupManager:
             raw = json.load(f)
         return sanitize_imported_config(raw), src
 
-    def import_from_lan_url(self, host_or_url, timeout=6.0):
+    def _base_lan_url(self, host_or_url):
         s = str(host_or_url or "").strip()
         if not s:
             raise ValueError("Podaj adres IP drugiego telewizora/boxa.")
         if not s.startswith(("http://", "https://")):
             if ":" not in s:
-                s = f"http://{s}:{DEFAULT_LAN_PORT}/config.json"
+                s = f"http://{s}:{DEFAULT_LAN_PORT}"
             else:
-                s = f"http://{s}/config.json"
-        elif not s.rstrip("/").endswith(".json"):
-            s = s.rstrip("/") + "/config.json"
-        req = urllib.request.Request(s, headers={"User-Agent": "EnigmaTV-ConfigSync"})
+                s = f"http://{s}"
+        parsed = urllib.parse.urlsplit(s)
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    def import_from_lan_url(self, host_or_url, timeout=6.0, theme_manager=None):
+        base = self._base_lan_url(host_or_url)
+        cfg_url = f"{base}/config.json"
+        req = urllib.request.Request(cfg_url, headers={"User-Agent": "EnigmaTV-ConfigSync"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = json.loads(resp.read().decode("utf-8", "replace"))
-        return sanitize_imported_config(raw), s
+        cleaned = sanitize_imported_config(raw)
+
+        # Przy okazji pobierz też ewentualne pliki skin_user*.json z drugiego TV
+        if theme_manager is not None:
+            try:
+                b_req = urllib.request.Request(f"{base}/skins/download-all", headers={"User-Agent": "EnigmaTV-ConfigSync"})
+                with urllib.request.urlopen(b_req, timeout=timeout) as b_resp:
+                    b_raw = json.loads(b_resp.read().decode("utf-8", "replace"))
+                if isinstance(b_raw, dict) and isinstance(b_raw.get("skins"), dict) and b_raw["skins"]:
+                    self.import_skins_bundle(b_raw, theme_manager)
+            except Exception:
+                pass
+        return cleaned, cfg_url
 
 
 # =============================================================================
-# TYMCZASOWY SERWER HTTP LAN (EKSORT / IMPORT PRZEZ TELEFON LUB TV->TV)
+# TYMCZASOWY SERWER HTTP LAN (USTAWIENIA + SKÓRKI skin_user.json / 01–16)
 # =============================================================================
-_WEB_UI_HTML = """<!DOCTYPE html>
+_WEB_UI_HTML = r"""<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Enigma2 TV — Transfer konfiguracji LAN</title>
+<title>Enigma2 TV v2.8 — Backup i transfer LAN (Ustawienia + Skórki)</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-         background: #0b101b; color: #eef3fa; margin: 0; padding: 18px; }
-  .card { max-width: 680px; margin: 0 auto 16px auto; background: #131b2c;
+         background: #0b101b; color: #eef3fa; margin: 0; padding: 16px; }
+  .card { max-width: 760px; margin: 0 auto 16px auto; background: #131b2c;
           border: 1px solid #2b4466; border-radius: 12px; padding: 18px; }
   h1 { margin: 0 0 6px 0; font-size: 20px; color: #5cc8ff; }
   h2 { margin: 0 0 10px 0; font-size: 16px; color: #52d9a0; }
-  p { color: #a8b7cc; font-size: 14px; line-height: 1.45; }
+  h3 { margin: 14px 0 8px 0; font-size: 14px; color: #8ad8ff; }
+  p { color: #a8b7cc; font-size: 13.5px; line-height: 1.45; margin: 6px 0 10px 0; }
   .btn { display: inline-block; background: #1e6fa8; color: #fff; border: none;
-         border-radius: 8px; padding: 11px 18px; font-size: 15px; font-weight: 600;
-         text-decoration: none; cursor: pointer; margin-top: 8px; }
+         border-radius: 8px; padding: 9px 15px; font-size: 14px; font-weight: 600;
+         text-decoration: none; cursor: pointer; margin: 4px 6px 4px 0; }
   .btn-green { background: #1d8a5c; }
-  textarea { width: 100%; box-sizing: border-box; min-height: 180px; background: #090e18;
+  .btn-purple { background: #6441a5; }
+  .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; margin: 0; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 145px; background: #090e18;
              color: #dce8f8; border: 1px solid #355070; border-radius: 8px; padding: 10px;
              font-family: monospace; font-size: 12px; }
-  input[type=file] { color: #cfe0f5; margin: 8px 0; display: block; }
-  #msg { margin-top: 10px; font-weight: 600; }
+  select, input[type=file] { color: #eef3fa; background: #090e18; border: 1px solid #355070;
+                             border-radius: 6px; padding: 7px 10px; font-size: 13.5px; margin: 6px 0; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0; }
+  .slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+               gap: 8px; margin: 10px 0 14px 0; }
+  .slot-item { background: #0c1322; border: 1px solid #243956; border-radius: 8px;
+               padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .slot-item.exists { border-color: #2f9e73; background: #0e1d24; }
+  .slot-name { font-weight: 700; font-size: 13px; color: #5cc8ff; }
+  .slot-meta { font-size: 12px; color: #9db0c8; min-height: 16px; }
+  .msg { margin-top: 8px; font-weight: 600; font-size: 13.5px; }
+  label.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: #cfe0f5; }
 </style>
 </head>
 <body>
   <div class="card">
-    <h1>Enigma2 TV — Kopia i transfer ustawień (LAN)</h1>
-    <p>Pobierz bieżącą konfigurację z tego telewizora lub wyślij zapisany plik <b>enigma_backup.json</b>, aby przenieść ustawienia bez wpisywania pilotem.</p>
+    <h1>Enigma2 TV v2.8 — Kopia i transfer przez LAN</h1>
+    <p>Pobierz lub wgraj ustawienia aplikacji (<b>enigma_backup.json</b>) oraz własne skórki użytkownika (<b>skin_user.json</b> i sloty <b>skin_user01.json – skin_user16.json</b> z parametrami Infobaru).</p>
     <a class="btn" href="/download">Pobierz enigma_backup.json</a>
+    <a class="btn btn-purple" href="/skins/download-all">Pobierz wszystkie skórki (paczka JSON)</a>
   </div>
+
   <div class="card">
-    <h2>Wgraj konfigurację na ten telewizor</h2>
+    <h2>1. Wgraj ustawienia aplikacji (enigma_backup.json)</h2>
     <input type="file" id="fileInput" accept=".json,application/json">
     <textarea id="jsonBox" placeholder="Lub wklej tutaj zawartość pliku enigma_backup.json..."></textarea>
-    <button class="btn btn-green" onclick="uploadCfg()">Wyślij i zastosuj na TV</button>
-    <div id="msg"></div>
+    <button class="btn btn-green" onclick="uploadCfg()">Wyślij i zastosuj ustawienia na TV</button>
+    <div id="msg" class="msg"></div>
   </div>
+
+  <div class="card">
+    <h2>2. Skórki użytkownika (skin_user.json oraz skin_user01–16.json)</h2>
+    <p>Kliknij <b>Pobierz</b> przy dowolnym slocie, aby pobrać zapisaną skórkę (lub gotowy szablon dla pustego slotu). Wgrany plik <b>skin_userXX.json</b> automatycznie wybiera właściwy numer slotu.</p>
+    <div id="slotsGrid" class="slot-grid">Ładowanie listy slotów skórek...</div>
+
+    <h3>Wgraj skórkę użytkownika na wybrany slot (lub paczkę wszystkich skórek)</h3>
+    <div class="row">
+      <label for="slotSelect">Slot docelowy:</label>
+      <select id="slotSelect"></select>
+      <label class="chk"><input type="checkbox" id="activateChk" checked> Aktywuj od razu na TV</label>
+    </div>
+    <input type="file" id="skinFileInput" accept=".json,application/json">
+    <textarea id="skinJsonBox" placeholder="Wklej zawartość skin_user.json / skin_userXX.json lub paczki enigma_skins_bundle.json..."></textarea>
+    <div class="row">
+      <button class="btn btn-green" onclick="uploadSkin()">Wyślij skórkę na wybrany slot</button>
+      <button class="btn btn-purple" onclick="uploadBundle()">Wgraj paczkę wszystkich skórek</button>
+    </div>
+    <div id="skinMsg" class="msg"></div>
+  </div>
+
 <script>
 document.getElementById('fileInput').addEventListener('change', function(ev) {
   const f = ev.target.files[0];
@@ -575,11 +652,63 @@ document.getElementById('fileInput').addEventListener('change', function(ev) {
   r.onload = function() { document.getElementById('jsonBox').value = r.result; };
   r.readAsText(f);
 });
+
+document.getElementById('skinFileInput').addEventListener('change', function(ev) {
+  const f = ev.target.files[0];
+  if (!f) return;
+  const m = f.name.toLowerCase().match(/^skin_user(\d{2})\.json$/);
+  if (m) {
+    const num = parseInt(m[1], 10);
+    if (num >= 1 && num <= 16) {
+      document.getElementById('slotSelect').value = m[1];
+    }
+  } else if (f.name.toLowerCase() === 'skin_user.json') {
+    document.getElementById('slotSelect').value = 'default';
+  }
+  const r = new FileReader();
+  r.onload = function() { document.getElementById('skinJsonBox').value = r.result; };
+  r.readAsText(f);
+});
+
+async function loadSkins() {
+  const grid = document.getElementById('slotsGrid');
+  const sel = document.getElementById('slotSelect');
+  const prevSel = sel.value || 'default';
+  try {
+    const res = await fetch('/api/skins');
+    const data = await res.json();
+    grid.innerHTML = '';
+    sel.innerHTML = '';
+    for (const s of (data.slots || [])) {
+      const opt = document.createElement('option');
+      opt.value = s.slot;
+      opt.textContent = s.filename + (s.exists ? (' — ' + (s.name || 'zapisany')) : ' (pusty)');
+      sel.appendChild(opt);
+
+      const div = document.createElement('div');
+      div.className = 'slot-item' + (s.exists ? ' exists' : '');
+      const meta = s.exists
+        ? ((s.name || 'Własny motyw') + (s.infobar_style ? (' • Infobar: ' + s.infobar_style) : ''))
+        : 'Brak pliku (można pobrać szablon)';
+      const dlText = s.exists ? 'Pobierz JSON' : 'Pobierz szablon';
+      const dlHref = '/skins/download?slot=' + encodeURIComponent(s.slot) + (s.exists ? '' : '&template=1');
+      div.innerHTML =
+        '<div class="slot-name">' + s.filename + '</div>' +
+        '<div class="slot-meta">' + meta + '</div>' +
+        '<div class="row"><a class="btn btn-sm" href="' + dlHref + '">' + dlText + '</a></div>';
+      grid.appendChild(div);
+    }
+    sel.value = prevSel;
+  } catch (e) {
+    grid.textContent = 'Błąd odczytu listy skórek: ' + e;
+  }
+}
+
 async function uploadCfg() {
   const msg = document.getElementById('msg');
   const txt = document.getElementById('jsonBox').value.trim();
   if (!txt) { msg.style.color = '#ff6b6b'; msg.textContent = 'Wklej JSON lub wybierz plik.'; return; }
-  msg.style.color = '#5cc8ff'; msg.textContent = 'Wysyłanie na TV...';
+  msg.style.color = '#5cc8ff'; msg.textContent = 'Wysyłanie ustawień na TV...';
   try {
     const res = await fetch('/import', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: txt });
     const data = await res.json();
@@ -595,6 +724,58 @@ async function uploadCfg() {
     msg.textContent = 'Błąd połączenia: ' + e;
   }
 }
+
+async function uploadSkin() {
+  const msg = document.getElementById('skinMsg');
+  const txt = document.getElementById('skinJsonBox').value.trim();
+  const slot = document.getElementById('slotSelect').value || 'default';
+  const act = document.getElementById('activateChk').checked ? '1' : '0';
+  if (!txt) { msg.style.color = '#ff6b6b'; msg.textContent = 'Wybierz plik skin_user*.json lub wklej JSON.'; return; }
+  msg.style.color = '#5cc8ff'; msg.textContent = 'Wysyłanie skórki na TV...';
+  try {
+    const res = await fetch('/skins/upload?slot=' + encodeURIComponent(slot) + '&activate=' + act, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: txt
+    });
+    const data = await res.json();
+    if (data.ok) {
+      msg.style.color = '#52d9a0';
+      msg.textContent = data.message || 'Zapisano skórkę na TV!';
+      loadSkins();
+    } else {
+      msg.style.color = '#ff6b6b';
+      msg.textContent = 'Błąd: ' + (data.error || 'nieznany');
+    }
+  } catch (e) {
+    msg.style.color = '#ff6b6b';
+    msg.textContent = 'Błąd połączenia: ' + e;
+  }
+}
+
+async function uploadBundle() {
+  const msg = document.getElementById('skinMsg');
+  const txt = document.getElementById('skinJsonBox').value.trim();
+  if (!txt) { msg.style.color = '#ff6b6b'; msg.textContent = 'Wybierz plik paczki skórek (enigma_skins_bundle.json).'; return; }
+  msg.style.color = '#5cc8ff'; msg.textContent = 'Wgrywanie paczki skórek na TV...';
+  try {
+    const res = await fetch('/skins/upload-bundle', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: txt
+    });
+    const data = await res.json();
+    if (data.ok) {
+      msg.style.color = '#52d9a0';
+      msg.textContent = data.message || 'Wgrano paczkę skórek!';
+      loadSkins();
+    } else {
+      msg.style.color = '#ff6b6b';
+      msg.textContent = 'Błąd: ' + (data.error || 'nieznany');
+    }
+  } catch (e) {
+    msg.style.color = '#ff6b6b';
+    msg.textContent = 'Błąd połączenia: ' + e;
+  }
+}
+
+loadSkins();
 </script>
 </body>
 </html>
@@ -604,9 +785,13 @@ async function uploadCfg() {
 class ConfigLanServer:
     """Lekki serwer HTTP działający wyłącznie gdy otwarte jest okno transferu LAN/QR."""
 
-    def __init__(self, get_payload_fn, on_import_fn, preferred_port=DEFAULT_LAN_PORT):
+    def __init__(self, get_payload_fn, on_import_fn, theme_manager=None,
+                 backup_mgr=None, on_skin_uploaded_fn=None, preferred_port=DEFAULT_LAN_PORT):
         self.get_payload_fn = get_payload_fn
         self.on_import_fn = on_import_fn
+        self.theme_manager = theme_manager
+        self.backup_mgr = backup_mgr
+        self.on_skin_uploaded_fn = on_skin_uploaded_fn
         self.preferred_port = int(preferred_port or DEFAULT_LAN_PORT)
         self._httpd = None
         self._thread = None
@@ -638,8 +823,18 @@ class ConfigLanServer:
                 self.end_headers()
                 self.wfile.write(body_bytes)
 
+            def _read_json_body(self, max_bytes=1048576):
+                length = int(self.headers.get("Content-Length") or "0")
+                if length <= 0 or length > max_bytes:
+                    raise ValueError(f"Nieprawidłowy rozmiar danych (maks. {max_bytes // 1024} KB).")
+                body = self.rfile.read(length).decode("utf-8", "replace")
+                return json.loads(body)
+
             def do_GET(self):
-                path = urllib.parse.urlsplit(self.path).path
+                parsed_url = urllib.parse.urlsplit(self.path)
+                path = parsed_url.path
+                qs = urllib.parse.parse_qs(parsed_url.query)
+
                 if path in ("/", "/index.html"):
                     self._send(200, "text/html; charset=utf-8", _WEB_UI_HTML.encode("utf-8"))
                 elif path in ("/config.json", "/download"):
@@ -647,28 +842,102 @@ class ConfigLanServer:
                     raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
                     hdrs = {"Content-Disposition": f'attachment; filename="{BACKUP_FILENAME}"'} if path == "/download" else None
                     self._send(200, "application/json; charset=utf-8", raw, extra_headers=hdrs)
+                elif path == "/api/skins":
+                    tm = server_ref.theme_manager
+                    found = tm.scan_available_user_skins() if tm is not None else {}
+                    slots = []
+                    for slot_key, _lbl in USER_SKIN_SLOTS:
+                        info = found.get(slot_key)
+                        slots.append({
+                            "slot": slot_key,
+                            "filename": user_skin_filename(slot_key),
+                            "exists": bool(info),
+                            "name": (info.get("name", "") if info else ""),
+                            "infobar_style": (info.get("infobar_style", "") if info else ""),
+                        })
+                    out = json.dumps({"ok": True, "slots": slots}, ensure_ascii=False).encode("utf-8")
+                    self._send(200, "application/json; charset=utf-8", out)
+                elif path == "/skins/download":
+                    tm = server_ref.theme_manager
+                    if tm is None:
+                        self._send(500, "application/json; charset=utf-8", b'{"ok":false,"error":"Brak ThemeManager"}')
+                        return
+                    slot_arg = (qs.get("slot") or ["default"])[0]
+                    want_tpl = ((qs.get("template") or ["0"])[0] == "1")
+                    raw_b, fname, _exists = tm.read_user_skin_raw_json(slot=slot_arg, fallback_template=want_tpl)
+                    if raw_b is None:
+                        raw_b, fname, _ = tm.read_user_skin_raw_json(slot=slot_arg, fallback_template=True)
+                    hdrs = {"Content-Disposition": f'attachment; filename="{fname}"'}
+                    self._send(200, "application/json; charset=utf-8", raw_b, extra_headers=hdrs)
+                elif path == "/skins/download-all":
+                    bm = server_ref.backup_mgr
+                    tm = server_ref.theme_manager
+                    payload = bm.build_skins_bundle_payload(tm) if bm is not None else {"skins": {}}
+                    raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+                    hdrs = {"Content-Disposition": f'attachment; filename="{SKINS_BUNDLE_FILENAME}"'}
+                    self._send(200, "application/json; charset=utf-8", raw, extra_headers=hdrs)
                 else:
                     self._send(404, "text/plain; charset=utf-8", b"Not found")
 
             def do_POST(self):
-                path = urllib.parse.urlsplit(self.path).path
-                if path != "/import":
+                parsed_url = urllib.parse.urlsplit(self.path)
+                path = parsed_url.path
+                qs = urllib.parse.parse_qs(parsed_url.query)
+
+                if path == "/import":
+                    try:
+                        parsed = self._read_json_body(max_bytes=262144)
+                        cleaned = sanitize_imported_config(parsed)
+                        if server_ref.on_import_fn:
+                            Clock.schedule_once(lambda dt, c=cleaned: server_ref.on_import_fn(c, "LAN WWW"))
+                        out = json.dumps({"ok": True, "message": "Konfiguracja zapisana i zastosowana na TV."}).encode("utf-8")
+                        self._send(200, "application/json; charset=utf-8", out)
+                    except Exception as e:
+                        out = json.dumps({"ok": False, "error": str(e)}).encode("utf-8")
+                        self._send(400, "application/json; charset=utf-8", out)
+                elif path == "/skins/upload":
+                    try:
+                        tm = server_ref.theme_manager
+                        if tm is None:
+                            raise RuntimeError("Menedżer skórek niedostępny.")
+                        slot_arg = normalize_user_skin_slot((qs.get("slot") or ["default"])[0])
+                        activate = ((qs.get("activate") or ["1"])[0] == "1")
+                        parsed = self._read_json_body(max_bytes=524288)
+                        dest, warns = tm.save_uploaded_user_skin(parsed, slot=slot_arg)
+                        fname = os.path.basename(dest)
+                        if server_ref.on_skin_uploaded_fn:
+                            Clock.schedule_once(
+                                lambda dt, sl=slot_arg, dpth=dest, act=activate: server_ref.on_skin_uploaded_fn(sl, dpth, act)
+                            )
+                        w_txt = f" ({len(warns)} ostrz.)" if warns else ""
+                        msg = f"Zapisano {fname} na TV{w_txt}" + (" i aktywowano." if activate else ".")
+                        out = json.dumps({"ok": True, "filename": fname, "slot": slot_arg, "warnings": warns, "message": msg}, ensure_ascii=False).encode("utf-8")
+                        self._send(200, "application/json; charset=utf-8", out)
+                    except Exception as e:
+                        out = json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False).encode("utf-8")
+                        self._send(400, "application/json; charset=utf-8", out)
+                elif path == "/skins/upload-bundle":
+                    try:
+                        tm = server_ref.theme_manager
+                        bm = server_ref.backup_mgr
+                        if tm is None or bm is None:
+                            raise RuntimeError("Menedżer skórek niedostępny.")
+                        parsed = self._read_json_body(max_bytes=2097152)
+                        saved = bm.import_skins_bundle(parsed, tm)
+                        if not saved:
+                            raise ValueError("Paczka nie zawierała żadnych skórek do zapisania.")
+                        if server_ref.on_skin_uploaded_fn:
+                            Clock.schedule_once(
+                                lambda dt, cnt=len(saved): server_ref.on_skin_uploaded_fn("bundle", f"{cnt} plików", False)
+                            )
+                        msg = f"Wgrano {len(saved)} skórek: {', '.join(saved)}"
+                        out = json.dumps({"ok": True, "saved": saved, "message": msg}, ensure_ascii=False).encode("utf-8")
+                        self._send(200, "application/json; charset=utf-8", out)
+                    except Exception as e:
+                        out = json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False).encode("utf-8")
+                        self._send(400, "application/json; charset=utf-8", out)
+                else:
                     self._send(404, "application/json; charset=utf-8", b'{"ok":false,"error":"Not found"}')
-                    return
-                try:
-                    length = int(self.headers.get("Content-Length") or "0")
-                    if length <= 0 or length > 262144:
-                        raise ValueError("Nieprawidłowy rozmiar danych (maks. 256 KB).")
-                    body = self.rfile.read(length).decode("utf-8", "replace")
-                    parsed = json.loads(body)
-                    cleaned = sanitize_imported_config(parsed)
-                    if server_ref.on_import_fn:
-                        Clock.schedule_once(lambda dt, c=cleaned: server_ref.on_import_fn(c, "LAN WWW"))
-                    out = json.dumps({"ok": True, "message": "Konfiguracja zapisana i zastosowana na TV."}).encode("utf-8")
-                    self._send(200, "application/json; charset=utf-8", out)
-                except Exception as e:
-                    out = json.dumps({"ok": False, "error": str(e)}).encode("utf-8")
-                    self._send(400, "application/json; charset=utf-8", out)
 
         class _ReusableHTTPServer(http.server.ThreadingHTTPServer):
             allow_reuse_address = True
@@ -708,7 +977,7 @@ class ConfigLanServer:
 
 
 # =============================================================================
-# OKNO DIALOGOWE EKSPORTU / IMPORTU (JSON / QR / LAN) DLA PILOTA ANDROID TV
+# OKNO DIALOGOWE EKSPORTU / IMPORTU (JSON / QR / LAN + SKÓRKI skin_user01–16)
 # =============================================================================
 def _mk_lbl(text="", font_size=13.5, color=(0.95, 0.96, 0.98, 1), halign="left",
             valign="middle", bold=False, shorten=True, **kwargs):
@@ -756,7 +1025,7 @@ class _SyncBtn(ButtonBehavior, BoxLayout):
 
 
 class ConfigBackupModal(ModalView):
-    """Okno Eksport/Import konfiguracji (JSON / Kod QR / Serwer LAN + TV->TV pull)."""
+    """Okno Eksport/Import konfiguracji i skórek skin_user01–16 (JSON / Kod QR / Serwer LAN + TV->TV)."""
 
     PAD_KEYS = [
         ["1", "2", "3", "."],
@@ -765,9 +1034,10 @@ class ConfigBackupModal(ModalView):
         ["0", "WYCZYŚĆ", "POBIERZ", "WSTECZ"],
     ]
 
-    def __init__(self, backup_mgr, get_config_fn, on_imported_fn, theme=None, **kwargs):
+    def __init__(self, backup_mgr, get_config_fn, on_imported_fn, theme=None,
+                 on_skin_uploaded_fn=None, **kwargs):
         super().__init__(
-            size_hint=(0.82, 0.88),
+            size_hint=(0.84, 0.88),
             pos_hint={"center_x": 0.5, "center_y": 0.5},
             background_color=(0, 0, 0, 0.76),
             auto_dismiss=False,
@@ -776,10 +1046,14 @@ class ConfigBackupModal(ModalView):
         self.backup_mgr = backup_mgr
         self.get_config_fn = get_config_fn
         self.on_imported_fn = on_imported_fn
+        self.on_skin_uploaded_fn = on_skin_uploaded_fn
         self.theme = theme
         self.lan_server = ConfigLanServer(
             get_payload_fn=lambda: self.backup_mgr.build_export_payload(self.get_config_fn()),
             on_import_fn=self._handle_imported_config,
+            theme_manager=theme,
+            backup_mgr=backup_mgr,
+            on_skin_uploaded_fn=self._handle_skin_uploaded,
         )
 
         self.sel_idx = 0
@@ -805,18 +1079,17 @@ class ConfigBackupModal(ModalView):
         self._f_rad = rad
 
         frame.add_widget(_mk_lbl(
-            "EKSPORT / IMPORT USTAWIEŃ (JSON / QR / LAN)", 17.5, acc, halign="center", bold=True,
+            "EKSPORT / IMPORT USTAWIEŃ I SKÓREK (JSON / QR / LAN)", 17.0, acc, halign="center", bold=True,
             size_hint_y=None, height=dp(26), shorten=False,
         ))
 
         body = BoxLayout(orientation="horizontal", spacing=dp(16))
 
-        # Lewa kolumna: akcje pilota
         left = BoxLayout(orientation="vertical", size_hint_x=0.52, spacing=dp(8))
         self.btn_export = _SyncBtn("1. Eksportuj ustawienia do pliku JSON", accent=acc2, size_hint_y=None, height=dp(44))
         self.btn_import = _SyncBtn("2. Importuj ustawienia z pliku JSON", accent=acc, size_hint_y=None, height=dp(44))
-        self.btn_lan = _SyncBtn("3. Udostępnij przez LAN + Kod QR", accent=(0.94, 0.78, 0.20, 1), size_hint_y=None, height=dp(44))
-        self.btn_pull = _SyncBtn("4. Pobierz ustawienia z innego TV (IP)", accent=(0.76, 0.56, 1.0, 1), size_hint_y=None, height=dp(44))
+        self.btn_lan = _SyncBtn("3. Serwer LAN + Kod QR (Ustawienia i Skórki)", accent=(0.94, 0.78, 0.20, 1), size_hint_y=None, height=dp(44))
+        self.btn_pull = _SyncBtn("4. Pobierz ustawienia i skórki z innego TV (IP)", accent=(0.76, 0.56, 1.0, 1), size_hint_y=None, height=dp(44))
         self.btn_close = _SyncBtn("Zamknij", accent=(0.60, 0.65, 0.72, 1), size_hint_y=None, height=dp(42))
 
         self.btn_export.bind(on_release=lambda *a: self._do_export_file())
@@ -831,13 +1104,12 @@ class ConfigBackupModal(ModalView):
             left.add_widget(b)
 
         self.status_lbl = _mk_lbl(
-            "Wybierz akcję pilotem. Serwer LAN/QR pozwala przesłać konfigurację z telefonu lub na drugi TV.",
+            "Serwer LAN + QR obsługuje kopię i wgrywanie ustawień oraz skórek skin_user.json i skin_user01–16.json.",
             12.5, (0.78, 0.84, 0.92, 1), valign="top", shorten=False, size_hint_y=1,
         )
         left.add_widget(self.status_lbl)
         body.add_widget(left)
 
-        # Prawa kolumna: QR/LAN panel albo mini-klawiatura IP do pobrania z innego TV
         self.right_holder = BoxLayout(orientation="vertical", size_hint_x=0.48, spacing=dp(6))
         self._build_qr_view(acc, acc2)
         self._build_pull_view(acc, acc2)
@@ -870,8 +1142,8 @@ class ConfigBackupModal(ModalView):
         self.qr_box.add_widget(self.qr_img)
 
         self.qr_url_lbl = _mk_lbl(
-            "Uruchom opcję #3, aby wygenerować kod QR\ni adres WWW w domowej sieci Wi-Fi / LAN.",
-            13, acc2, halign="center", valign="top", bold=True, shorten=False,
+            "Uruchom opcję #3, aby wygenerować kod QR\ni zarządzać ustawieniami oraz skórkami z telefonu/PC.",
+            12.8, acc2, halign="center", valign="top", bold=True, shorten=False,
             size_hint_y=None, height=dp(58),
         )
         self.qr_box.add_widget(self.qr_url_lbl)
@@ -917,6 +1189,16 @@ class ConfigBackupModal(ModalView):
         if self.on_imported_fn:
             self.on_imported_fn(cleaned_cfg, source_label)
 
+    def _handle_skin_uploaded(self, slot, dest_or_info, activate):
+        self.status_lbl.color = (0.34, 0.88, 0.58, 1)
+        if slot == "bundle":
+            self.status_lbl.text = f"Wgrano paczkę skórek przez LAN ({dest_or_info})!"
+        else:
+            fname = os.path.basename(dest_or_info)
+            self.status_lbl.text = f"Wgrano skórkę {fname} przez LAN" + (" i aktywowano!" if activate else "!")
+        if self.on_skin_uploaded_fn:
+            self.on_skin_uploaded_fn(slot, dest_or_info, activate)
+
     def _do_export_file(self):
         try:
             dest = self.backup_mgr.export_to_file(self.get_config_fn())
@@ -937,7 +1219,7 @@ class ConfigBackupModal(ModalView):
     def _toggle_lan_server(self):
         if self.lan_server.is_running:
             self.lan_server.stop()
-            self.btn_lan.lbl.text = "3. Udostępnij przez LAN + Kod QR"
+            self.btn_lan.lbl.text = "3. Serwer LAN + Kod QR (Ustawienia i Skórki)"
             self.qr_title_lbl.text = "Transfer LAN / Kod QR (zatrzymany)"
             self.qr_img.texture = None
             self.qr_img.opacity = 0.0
@@ -952,10 +1234,10 @@ class ConfigBackupModal(ModalView):
             self.qr_img.texture = tex
             self.qr_img.opacity = 1.0 if tex else 0.0
             self.qr_title_lbl.text = "Zeskanuj kod QR telefonem lub otwórz:"
-            self.qr_url_lbl.text = f"{url}\n(Port {self.lan_server.port} — działa w tej samej sieci Wi-Fi/LAN)"
+            self.qr_url_lbl.text = f"{url}\n(Ustawienia + skórki skin_user.json / 01–16)"
             self.btn_lan.lbl.text = "3. Zatrzymaj serwer LAN + QR"
             self.status_lbl.color = (0.34, 0.88, 0.58, 1)
-            self.status_lbl.text = f"Serwer LAN aktywny pod {url}\nMożesz pobrać lub wysłać plik JSON z telefonu / innego TV."
+            self.status_lbl.text = f"Serwer LAN aktywny pod {url}\nPobierz lub wgraj ustawienia i skórki skin_user01–16.json."
         except Exception as e:
             self.status_lbl.color = (0.95, 0.35, 0.35, 1)
             self.status_lbl.text = f"Błąd startu serwera LAN: {e}"
@@ -980,11 +1262,11 @@ class ConfigBackupModal(ModalView):
             self.status_lbl.text = "Wpisz adres IP drugiego telewizora/boxa."
             return
         self.status_lbl.color = (0.40, 0.78, 0.96, 1)
-        self.status_lbl.text = f"Pobieram konfigurację z {target}..."
+        self.status_lbl.text = f"Pobieram konfigurację i skórki z {target}..."
 
         def _worker():
             try:
-                cleaned, full_url = self.backup_mgr.import_from_lan_url(target)
+                cleaned, full_url = self.backup_mgr.import_from_lan_url(target, theme_manager=self.theme)
                 Clock.schedule_once(lambda dt: self._on_pull_ok(cleaned, full_url))
             except Exception as e:
                 err = f"Błąd pobierania z {target}: {e}"

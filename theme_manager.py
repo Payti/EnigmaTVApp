@@ -1,22 +1,25 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v2.7 — Dwuwarstwowy system skórek (ThemeManager) + walidacja skin_userXX.json (01–16).
+Enigma2 TV v2.8 — Dwuwarstwowy system skórek (ThemeManager), 4 style Infobaru + skin_userXX.json (01–16).
 
 Warstwa 1 (Theme Tokens):
     Palety kolorów RGBA, zaokrąglenia, przezroczystość, skala czcionek, overscan,
-    widoczność odznak oraz lekka tekstura gradientu 1x32 px (zero shaderów/blura).
-    Przełączenie motywu aktualizuje istniejące instrukcje canvas bez przebudowy widoków.
+    widoczność odznak, sekcja konfiguracji Infobaru ("infobar") oraz lekka tekstura gradientu 1x32 px.
 
 Warstwa 2 (Layout Presets):
-    4 zoptymalizowane układy dla Android TV (60 FPS, stałe pule widgetów):
+    4 zoptymalizowane układy listy kanałów dla Android TV (60 FPS, stałe pule widgetów):
       - classic_e2        (Classic E2 FHD — układ dekodera Enigma2)
       - modern_ott        (Modern OTT — wysuwany panel po lewej, karty z zaokrągleniami)
       - compact_telemetry (Compact / Telemetry — gęsta lista + górny HUD techniczny)
       - picon_wall        (Picon Wall — siatka kafelkowa pikon 4x3 / 4x4)
 
-Nowości v2.7:
-    - Tryby nakładki HUD dla wszystkich skórek: Auto / Wyłączona / Mini / Pełna diagnostyka (SNR + wykres bitrate).
-    - Wybór pliku skórki użytkownika: skin_user.json (domyślny) oraz skin_user01.json – skin_user16.json.
+Nowości v2.8:
+    - 4 style dolnego Infobaru wybierane niezależnie w Ustawieniach, menu bukietów i skin_user*.json:
+        * Podstawowy (Classic E2)
+        * Minimalny (Compact)
+        * E2TV ZZPicon (400×170 px)
+        * E2TV MetrixHD (Flat OSD — z wyborem pikon 220×132 lub zzpikon 400×170, dolnym paskiem odznak i dopasowanym HUD)
+    - Sekcja "infobar" w skin_user.json / skin_user01–16.json (pełna walidacja, eksport i backup po LAN/QR).
 """
 
 import copy
@@ -29,6 +32,21 @@ SKIN_PRESETS = [
     ("modern_ott", "Modern OTT"),
     ("compact_telemetry", "Compact / Telemetry"),
     ("picon_wall", "Picon Wall (siatka)"),
+]
+
+INFOBAR_STYLES = [
+    ("auto", "Auto (wg skórki)"),
+    ("classic", "Podstawowy (Classic E2)"),
+    ("compact", "Minimalny (Compact)"),
+    ("zzpicon", "E2TV ZZPicon (400×170)"),
+    ("metrix", "E2TV MetrixHD (Flat OSD)"),
+]
+
+INFOBAR_QUICK_CYCLE = ["classic", "compact", "zzpicon", "metrix"]
+
+INFOBAR_PICON_MODES = [
+    ("picon", "Pikony standardowe (220×132)"),
+    ("zzpicon", "ZZPikony panoramiczne (400×170)"),
 ]
 
 AFR_MODES = [
@@ -70,6 +88,21 @@ DEFAULT_BADGES = {
     "graph": True,
 }
 
+DEFAULT_INFOBAR_CONFIG = {
+    "style": "auto",           # "auto" | "classic" | "compact" | "zzpicon" | "metrix"
+    "picon_type": "picon",     # "picon" (220x132) | "zzpicon" (400x170) — dla MetrixHD
+    "radius": -1.0,            # -1 = domyślne zaokrąglenie stylu (MetrixHD = 2 dp)
+    "alpha": -1.0,             # -1 = dziedziczy infobar_alpha
+    "margin_x": -1.0,          # -1 = domyślny margines boczny stylu
+    "margin_bottom": -1.0,     # -1 = domyślny margines dolny stylu
+    "accent_bar_dp": 3.0,      # grubość górnego paska akcentu MetrixHD (dp)
+    "show_clock": True,
+    "show_next_epg": True,
+    "show_badges_bar": True,   # dolny pasek graficznych odznak w MetrixHD
+    "show_hint": True,
+    "hud_match_style": True,   # wizualne dopasowanie górnego HUD do stylu MetrixHD
+}
+
 _HEX_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 
 _GRADIENT_TEX_CACHE = {}
@@ -89,6 +122,45 @@ def skin_label(skin_id):
         if k == sid:
             return lbl
     return SKIN_PRESETS[0][1]
+
+
+def normalize_infobar_style(val):
+    s = str(val or "").strip().lower()
+    if s in ("podstawowy", "classic_e2", "default"):
+        return "classic"
+    if s in ("minimalny", "minimal", "slim"):
+        return "compact"
+    if s in ("zz", "zzpicons", "400x170", "e2tv zzpicon", "e2tv_zzpicon"):
+        return "zzpicon"
+    if s in ("metrixhd", "metrix_hd", "flat", "e2tv metrixhd", "e2tv_metrixhd"):
+        return "metrix"
+    for k, _ in INFOBAR_STYLES:
+        if k == s:
+            return k
+    return "auto"
+
+
+def infobar_style_label(style_key):
+    sk = normalize_infobar_style(style_key)
+    for k, lbl in INFOBAR_STYLES:
+        if k == sk:
+            return lbl
+    return INFOBAR_STYLES[0][1]
+
+
+def normalize_infobar_picon_mode(val):
+    s = str(val or "").strip().lower()
+    if s in ("zzpicon", "zzpicons", "zz", "400x170"):
+        return "zzpicon"
+    return "picon"
+
+
+def infobar_picon_mode_label(mode_key):
+    mk = normalize_infobar_picon_mode(mode_key)
+    for k, lbl in INFOBAR_PICON_MODES:
+        if k == mk:
+            return lbl
+    return INFOBAR_PICON_MODES[0][1]
 
 
 def normalize_afr_mode(val):
@@ -350,6 +422,7 @@ BUILTIN_SKINS = {
             "use_panel_gradient": False,
         },
         "top_hud": "auto",
+        "infobar": dict(DEFAULT_INFOBAR_CONFIG),
         "badges": dict(DEFAULT_BADGES),
     },
     "modern_ott": {
@@ -406,6 +479,7 @@ BUILTIN_SKINS = {
             "use_panel_gradient": True,
         },
         "top_hud": "auto",
+        "infobar": dict(DEFAULT_INFOBAR_CONFIG),
         "badges": dict(DEFAULT_BADGES),
     },
     "compact_telemetry": {
@@ -462,6 +536,7 @@ BUILTIN_SKINS = {
             "use_panel_gradient": False,
         },
         "top_hud": "mini",
+        "infobar": dict(DEFAULT_INFOBAR_CONFIG),
         "badges": dict(DEFAULT_BADGES),
     },
     "picon_wall": {
@@ -518,13 +593,14 @@ BUILTIN_SKINS = {
             "use_panel_gradient": True,
         },
         "top_hud": "auto",
+        "infobar": dict(DEFAULT_INFOBAR_CONFIG),
         "badges": dict(DEFAULT_BADGES),
     },
 }
 
 
 class ThemeManager:
-    """Centralny menedżer skórek v2.7: Warstwa 1 (tokeny), Warstwa 2 (układy), skin_user01–16.json."""
+    """Centralny menedżer skórek v2.8: tokeny, 4 układy, 4 style Infobaru + skin_user01–16.json."""
 
     def __init__(self, user_data_dir=""):
         self.user_data_dir = user_data_dir or ""
@@ -533,6 +609,8 @@ class ThemeManager:
         self.user_skin_slot = "default"
         self.hud_mode_override = "off"
         self.hud_style_override = "full"
+        self.infobar_style_override = "auto"
+        self.infobar_picon_mode_override = "picon"
         self.active_skin = copy.deepcopy(BUILTIN_SKINS["classic_e2"])
         self.user_skin_path = ""
         self.user_skin_loaded = False
@@ -640,14 +718,24 @@ class ThemeManager:
                 try:
                     if os.path.isfile(p):
                         skin_name = ""
+                        infobar_st = ""
                         try:
                             with open(p, "r", encoding="utf-8") as f:
                                 raw = json.load(f)
-                            if isinstance(raw, dict) and isinstance(raw.get("name"), str):
-                                skin_name = raw["name"].strip()[:36]
+                            if isinstance(raw, dict):
+                                if isinstance(raw.get("name"), str):
+                                    skin_name = raw["name"].strip()[:36]
+                                ib_obj = raw.get("infobar")
+                                if isinstance(ib_obj, dict) and ib_obj.get("style"):
+                                    infobar_st = normalize_infobar_style(ib_obj.get("style"))
                         except Exception:
                             skin_name = "błąd JSON"
-                        found[slot_key] = {"path": p, "filename": fname, "name": skin_name}
+                        found[slot_key] = {
+                            "path": p,
+                            "filename": fname,
+                            "name": skin_name,
+                            "infobar_style": infobar_st,
+                        }
                         break
                 except Exception:
                     continue
@@ -660,6 +748,8 @@ class ThemeManager:
             return base_skin, ["Plik skórki użytkownika musi zawierać obiekt JSON ({...})."]
 
         out = copy.deepcopy(base_skin)
+        if "infobar" not in out or not isinstance(out["infobar"], dict):
+            out["infobar"] = dict(DEFAULT_INFOBAR_CONFIG)
 
         if "base_skin" in raw_data and raw_data["base_skin"]:
             req_base = str(raw_data["base_skin"]).strip().lower()
@@ -734,6 +824,43 @@ class ThemeManager:
             else:
                 warnings.append(f"Nieznany tryb 'top_hud': {th!r} (dozwolone: auto, off, on, mini, full)")
 
+        # Sekcja "infobar" (v2.8 — konfiguracja wszystkich 4 stylów Infobaru + dopasowanie HUD)
+        raw_ib = raw_data.get("infobar")
+        if isinstance(raw_ib, dict):
+            if "style" in raw_ib:
+                st_raw = str(raw_ib["style"]).strip().lower()
+                if st_raw in ("auto", "classic", "modern", "compact", "picon", "zzpicon", "metrix", "metrixhd"):
+                    out["infobar"]["style"] = "metrix" if st_raw == "metrixhd" else st_raw
+                else:
+                    warnings.append(f"Nieznany styl 'infobar.style': {st_raw!r}")
+            if "picon_type" in raw_ib:
+                pt_raw = str(raw_ib["picon_type"]).strip().lower()
+                if pt_raw in ("picon", "zzpicon"):
+                    out["infobar"]["picon_type"] = pt_raw
+                else:
+                    warnings.append(f"Nieznany typ 'infobar.picon_type': {pt_raw!r} (dozwolone: picon, zzpicon)")
+            ib_num_ranges = {
+                "radius": (-1.0, 28.0),
+                "alpha": (-1.0, 1.0),
+                "margin_x": (-1.0, 96.0),
+                "margin_bottom": (-1.0, 96.0),
+                "accent_bar_dp": (0.0, 8.0),
+            }
+            for ik, (lo, hi) in ib_num_ranges.items():
+                if ik in raw_ib:
+                    val = _clamp(raw_ib[ik], lo, hi, None)
+                    if val is None:
+                        warnings.append(f"Nieprawidłowa wartość 'infobar.{ik}': {raw_ib[ik]!r}")
+                    else:
+                        if ik == "alpha" and 0.0 <= val < 0.45:
+                            val = 0.45
+                        out["infobar"][ik] = val
+            for ib_bool in ("show_clock", "show_next_epg", "show_badges_bar", "show_hint", "hud_match_style"):
+                if ib_bool in raw_ib:
+                    out["infobar"][ib_bool] = bool(raw_ib[ib_bool])
+        elif raw_ib is not None:
+            warnings.append("Pole 'infobar' musi być obiektem JSON.")
+
         raw_badges = raw_data.get("badges")
         if isinstance(raw_badges, dict):
             for bk, bval in raw_badges.items():
@@ -747,7 +874,8 @@ class ThemeManager:
         return out, warnings
 
     def apply(self, skin_id=None, use_user_skin=None, hud_mode=None,
-              hud_style=None, user_skin_slot=None, extra_user_path=""):
+              hud_style=None, user_skin_slot=None,
+              infobar_style=None, infobar_picon_mode=None, extra_user_path=""):
         """Ładuje wybraną skórkę + opcjonalny skin_userXX.json i powiadamia subskrybentów."""
         if skin_id is not None:
             self.skin_id = normalize_skin_id(skin_id)
@@ -759,6 +887,10 @@ class ThemeManager:
             self.hud_style_override = normalize_hud_style(hud_style)
         if user_skin_slot is not None:
             self.user_skin_slot = normalize_user_skin_slot(user_skin_slot)
+        if infobar_style is not None:
+            self.infobar_style_override = normalize_infobar_style(infobar_style)
+        if infobar_picon_mode is not None:
+            self.infobar_picon_mode_override = normalize_infobar_picon_mode(infobar_picon_mode)
 
         base = copy.deepcopy(BUILTIN_SKINS[self.skin_id])
         self.user_skin_path = ""
@@ -791,15 +923,17 @@ class ThemeManager:
         self._notify()
         return self.active_skin
 
-    def export_user_skin_template(self, target_path=None, slot=None):
-        """Zapisuje czytelny, gotowy do edycji plik skin_userXX.json z aktualnymi tokenami."""
+    def build_user_skin_template_dict(self, slot=None):
+        """Buduje pełny słownik szablonu skin_userXX.json (w tym sekcję 'infobar')."""
         use_slot = self.user_skin_slot if slot is None else normalize_user_skin_slot(slot)
-        dest = target_path or self.get_preferred_export_path(slot=use_slot)
-        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        fname = user_skin_filename(use_slot)
         skin = self.active_skin
-        fname = os.path.basename(dest)
-        template = {
-            "_info": f"Enigma2 TV v2.7 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
+        ib_cfg = dict(DEFAULT_INFOBAR_CONFIG)
+        ib_cfg.update(skin.get("infobar") or {})
+        ib_cfg["style"] = self.effective_infobar_style()
+        ib_cfg["picon_type"] = self.effective_infobar_picon_type()
+        return {
+            "_info": f"Enigma2 TV v2.8 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
             "base_skin": skin["id"],
             "name": f"{skin['name']} ({use_slot if use_slot != 'default' else 'User'})",
             "radius_panel": skin["metrics"]["radius_panel"],
@@ -812,19 +946,55 @@ class ThemeManager:
             "overscan_y": skin["metrics"]["overscan_y"],
             "use_panel_gradient": skin["metrics"]["use_panel_gradient"],
             "top_hud": skin.get("top_hud", "auto"),
+            "infobar": ib_cfg,
             "colors": {
                 k: rgba_to_hex(v, include_alpha=(len(v) > 3 and v[3] < 0.999))
                 for k, v in skin["colors"].items()
             },
             "badges": dict(skin["badges"]),
         }
+
+    def export_user_skin_template(self, target_path=None, slot=None):
+        """Zapisuje czytelny, gotowy do edycji plik skin_userXX.json z aktualnymi tokenami i sekcją infobar."""
+        use_slot = self.user_skin_slot if slot is None else normalize_user_skin_slot(slot)
+        dest = target_path or self.get_preferred_export_path(slot=use_slot)
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        template = self.build_user_skin_template_dict(slot=use_slot)
         tmp = dest + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(template, f, ensure_ascii=False, indent=2)
         os.replace(tmp, dest)
         return dest
 
-    # === SZYBKIE AKCESORY TOKENÓW (WARSTWA 1 I 2) ===
+    def save_uploaded_user_skin(self, raw_data, slot="default"):
+        """Waliduje przesłany obiekt JSON (np. przez serwer LAN/QR) i zapisuje atomowo na wybrany slot."""
+        use_slot = normalize_user_skin_slot(slot)
+        if not isinstance(raw_data, dict):
+            raise ValueError("Plik skórki musi być obiektem JSON ({...}).")
+        base_id = normalize_skin_id(raw_data.get("base_skin") or self.skin_id)
+        _, warnings = self._apply_user_overrides(BUILTIN_SKINS[base_id], raw_data)
+        dest = self.get_preferred_export_path(slot=use_slot)
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        tmp = dest + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(raw_data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, dest)
+        return dest, warnings
+
+    def read_user_skin_raw_json(self, slot="default", fallback_template=False):
+        """Zwraca (bytes_json, filename, exists_on_disk) dla pobrania skórki przez LAN/QR."""
+        use_slot = normalize_user_skin_slot(slot)
+        fname = user_skin_filename(use_slot)
+        found = self.find_user_skin_file(slot=use_slot)
+        if found and os.path.isfile(found):
+            with open(found, "rb") as f:
+                return f.read(), fname, True
+        if fallback_template:
+            tpl = self.build_user_skin_template_dict(slot=use_slot)
+            return json.dumps(tpl, ensure_ascii=False, indent=2).encode("utf-8"), fname, False
+        return None, fname, False
+
+    # === SZYBKIE AKCESORY TOKENÓW (WARSTWA 1 I 2 + INFOBAR v2.8) ===
     def color(self, key, alpha_override=None):
         c = self.active_skin["colors"].get(key)
         if c is None:
@@ -842,6 +1012,10 @@ class ThemeManager:
     def layout(self, key, default=None):
         return self.active_skin["layout"].get(key, default)
 
+    def infobar_cfg(self, key, default=None):
+        ib = self.active_skin.get("infobar") or DEFAULT_INFOBAR_CONFIG
+        return ib.get(key, DEFAULT_INFOBAR_CONFIG.get(key, default))
+
     def layout_mode(self):
         return self.active_skin["layout"]["mode"]
 
@@ -853,6 +1027,37 @@ class ThemeManager:
 
     def overscan(self):
         return float(self.metric("overscan_x", 0.0)), float(self.metric("overscan_y", 0.0))
+
+    def effective_infobar_style(self):
+        """Zwraca finalny styl dolnego Infobaru: 'classic', 'modern', 'compact', 'picon', 'zzpicon' lub 'metrix'."""
+        if self.infobar_style_override != "auto":
+            return self.infobar_style_override
+        skin_ib = str(self.infobar_cfg("style", "auto") or "auto").strip().lower()
+        if skin_ib and skin_ib != "auto":
+            return skin_ib
+        return str(self.layout("infobar_style", "classic") or "classic")
+
+    def effective_infobar_picon_type(self):
+        """Zwraca 'zzpicon' (400×170) albo 'picon' (220×132) dla aktywnego Infobaru."""
+        eff_style = self.effective_infobar_style()
+        if eff_style == "zzpicon":
+            return "zzpicon"
+        if eff_style == "metrix":
+            if self.user_skin_loaded:
+                skin_pt = str(self.infobar_cfg("picon_type", "") or "").strip().lower()
+                if skin_pt in ("picon", "zzpicon"):
+                    # Jeśli użytkownik jawnie przełączył ustawienie na zzpicon, respektuj wybór
+                    if self.infobar_picon_mode_override == "zzpicon":
+                        return "zzpicon"
+                    return skin_pt
+            return normalize_infobar_picon_mode(self.infobar_picon_mode_override)
+        return "picon"
+
+    def effective_infobar_uses_zzpicon(self):
+        return self.effective_infobar_picon_type() == "zzpicon"
+
+    def effective_hud_matches_metrix(self):
+        return bool(self.effective_infobar_style() == "metrix" and self.infobar_cfg("hud_match_style", True))
 
     def panel_gradient_texture(self):
         if not self.metric("use_panel_gradient", False):
@@ -908,15 +1113,35 @@ class ThemeManager:
             return f"{name} + {os.path.basename(self.user_skin_path)}{w}"
         return name
 
+    def infobar_summary(self):
+        st = self.effective_infobar_style()
+        if st == "metrix":
+            pt = "ZZPicon" if self.effective_infobar_uses_zzpicon() else "Picon"
+            return f"E2TV MetrixHD ({pt})"
+        if st == "zzpicon":
+            return "E2TV ZZPicon (400×170)"
+        if st == "compact":
+            return "Minimalny (Compact)"
+        return "Podstawowy (Classic E2)"
+
     def build_native_skin_json(self):
         """Buduje kompaktowy payload JSON przekazywany do TvVlcController / TvExoController."""
         m = self.active_skin["metrics"]
-        lay = self.active_skin["layout"]
         hud_lvl = self.effective_hud_level()
         hud_pref = self.effective_hud_style_level()
+        eff_ib_style = self.effective_infobar_style()
+        eff_picon_type = self.effective_infobar_picon_type()
+        ib_alpha = float(self.infobar_cfg("alpha", -1.0))
+        final_ib_alpha = ib_alpha if ib_alpha >= 0.45 else float(m.get("infobar_alpha", 0.91))
+        ib_rad = float(self.infobar_cfg("radius", -1.0))
+        ib_mx = float(self.infobar_cfg("margin_x", -1.0))
+        ib_mb = float(self.infobar_cfg("margin_bottom", -1.0))
+
         payload = {
             "skin_id": self.active_skin["id"],
-            "infobar_style": lay.get("infobar_style", "classic"),
+            "infobar_style": eff_ib_style,
+            "infobar_picon_type": eff_picon_type,
+            "hud_match_metrix": bool(self.effective_hud_matches_metrix()),
             "hud_level": int(hud_lvl),
             "hud_preferred_level": int(hud_pref),
             "top_hud": bool(hud_lvl > 0),
@@ -924,8 +1149,22 @@ class ThemeManager:
             "overscan_x_dp": float(m.get("overscan_x", 0.0)),
             "overscan_y_dp": float(m.get("overscan_y", 0.0)),
             "font_scale": float(m.get("font_scale", 1.0)),
+            "infobar": {
+                "style": eff_ib_style,
+                "picon_type": eff_picon_type,
+                "radius_dp": ib_rad,
+                "alpha": final_ib_alpha,
+                "margin_x_dp": ib_mx,
+                "margin_bottom_dp": ib_mb,
+                "accent_bar_dp": float(self.infobar_cfg("accent_bar_dp", 3.0)),
+                "show_clock": bool(self.infobar_cfg("show_clock", True)),
+                "show_next_epg": bool(self.infobar_cfg("show_next_epg", True)),
+                "show_badges_bar": bool(self.infobar_cfg("show_badges_bar", True)),
+                "show_hint": bool(self.infobar_cfg("show_hint", True)),
+                "hud_match_style": bool(self.infobar_cfg("hud_match_style", True)),
+            },
             "colors": {
-                "infobar_bg": rgba_to_android_argb(self.color("infobar_bg"), alpha_override=m.get("infobar_alpha", 0.91)),
+                "infobar_bg": rgba_to_android_argb(self.color("infobar_bg"), alpha_override=final_ib_alpha),
                 "infobar_border": rgba_to_android_argb(self.color("infobar_border")),
                 "hud_bg": rgba_to_android_argb(self.color("hud_bg")),
                 "accent": rgba_to_android_argb(self.color("accent")),
