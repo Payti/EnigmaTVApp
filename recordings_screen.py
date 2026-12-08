@@ -29,6 +29,7 @@ from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 from kivy.metrics import dp, sp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
 from kivy.uix.screenmanager import Screen
@@ -128,11 +129,12 @@ class _ThemedBox(BoxLayout):
                  radius=10.0, lw=1.0, **kwargs):
         super().__init__(**kwargs)
         self._r = dp(radius)
+        fl = float(lw) <= 0.05
         with self.canvas.before:
             self._bg_col = Color(*bg)
             self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
-            self._bd_col = Color(*border)
-            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=lw)
+            self._bd_col = Color(0, 0, 0, 0) if fl else Color(*border)
+            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=0.01 if fl else lw)
         self.bind(pos=self._redraw, size=self._redraw)
 
     def apply_style(self, bg=None, border=None, radius=None, lw=None, grad_tex=None):
@@ -148,7 +150,11 @@ class _ThemedBox(BoxLayout):
             self._r = dp(radius)
             self._bg_rect.radius = [self._r]
         if lw is not None:
-            self._bd_line.width = lw
+            if float(lw) <= 0.05:
+                self._bd_col.rgba = (0, 0, 0, 0)
+                self._bd_line.width = 0.01
+            else:
+                self._bd_line.width = lw
         self._redraw()
 
     def _redraw(self, *args):
@@ -198,11 +204,13 @@ class _ActionBtn(ButtonBehavior, BoxLayout):
         self._accent = accent
         self._focused = False
         self._danger = False
+        self._frameless = False
+        self._r = dp(7)
         with self.canvas.before:
             self._bg_col = Color(0.07, 0.085, 0.12, 0.95)
-            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(7)])
+            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
             self._bd_col = Color(0.32, 0.36, 0.42, 0.70)
-            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(7)), width=1.0)
+            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=1.0)
             self._acc_col = Color(*accent)
             self._acc_rect = Rectangle(pos=self.pos, size=(0, 0))
         self.bind(pos=self._redraw, size=self._redraw)
@@ -210,28 +218,33 @@ class _ActionBtn(ButtonBehavior, BoxLayout):
         self.add_widget(self.lbl)
 
     def set_focus(self, focused, danger=False, focus_bg=(0.12, 0.34, 0.54, 0.98),
-                  idle_bg=(0.07, 0.085, 0.12, 0.95), accent=None):
+                  idle_bg=(0.07, 0.085, 0.12, 0.95), accent=None, frameless=None):
         self._focused = bool(focused)
         self._danger = bool(danger)
+        if frameless is not None:
+            self._frameless = bool(frameless)
+            self._r = dp(2.5 if self._frameless else 7)
+            self._bg_rect.radius = [self._r]
         if accent is not None:
             self._accent = accent
         if focused:
-            self._bg_col.rgba = (0.56, 0.13, 0.15, 0.98) if danger else focus_bg
-            self._bd_col.rgba = (0.95, 0.35, 0.35, 1) if danger else self._accent
-            self._bd_line.width = 2.0
+            self._bg_col.rgba = (0.56, 0.13, 0.15, 0.85 if self._frameless else 0.98) if danger else focus_bg
+            self._bd_col.rgba = (0, 0, 0, 0) if self._frameless else ((0.95, 0.35, 0.35, 1) if danger else self._accent)
+            self._bd_line.width = 0.01 if self._frameless else 2.0
             self._acc_col.rgba = (0.95, 0.35, 0.35, 1) if danger else self._accent
             self.lbl.color = (1, 1, 1, 1)
         else:
             self._bg_col.rgba = idle_bg
-            self._bd_col.rgba = (0.30, 0.34, 0.42, 0.65)
-            self._bd_line.width = 1.0
-            self._acc_col.rgba = self._accent
+            self._bd_col.rgba = (0, 0, 0, 0) if self._frameless else (0.30, 0.34, 0.42, 0.65)
+            self._bd_line.width = 0.01 if self._frameless else 1.0
+            self._acc_col.rgba = (0, 0, 0, 0) if self._frameless else self._accent
             self.lbl.color = (0.94, 0.96, 0.98, 1)
+        self._redraw()
 
     def _redraw(self, *args):
         self._bg_rect.pos = self.pos
         self._bg_rect.size = self.size
-        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(7))
+        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, self._r)
         self._acc_rect.pos = (self.x + dp(3), self.y + dp(5))
         self._acc_rect.size = (dp(2.5), max(0, self.height - dp(10)))
 
@@ -333,7 +346,8 @@ class ConfirmActionModal(ModalView):
         bg = theme.color("bg_card") if theme else (0.032, 0.038, 0.055, 0.99)
         rad = theme.metric("radius_panel", 12.0) if theme else 12.0
 
-        frame = _ThemedBox(bg=bg, border=acc, radius=rad, lw=1.6,
+        is_fl = bool(theme and theme.is_frameless())
+        frame = _ThemedBox(bg=(0.045, 0.065, 0.105, 0.92) if is_fl else bg, border=(0, 0, 0, 0) if is_fl else acc, radius=rad, lw=0.0 if is_fl else 1.6,
                            orientation="vertical", padding=(dp(22), dp(18)), spacing=dp(10))
         frame.add_widget(_make_lbl(title, 17, acc, halign="center", bold=True,
                                    size_hint_y=None, height=dp(28), shorten=False))
@@ -359,8 +373,9 @@ class ConfirmActionModal(ModalView):
     def _refresh(self):
         foc_bg = self.theme.color("bg_focus") if self.theme else (0.12, 0.34, 0.54, 0.98)
         idle_bg = self.theme.color("bg_button") if self.theme else (0.07, 0.085, 0.12, 0.95)
-        self.btn_yes.set_focus(self.sel_idx == 0, danger=self.danger, focus_bg=foc_bg, idle_bg=idle_bg)
-        self.btn_no.set_focus(self.sel_idx == 1, danger=False, focus_bg=foc_bg, idle_bg=idle_bg)
+        is_fl = bool(self.theme and self.theme.is_frameless())
+        self.btn_yes.set_focus(self.sel_idx == 0, danger=self.danger, focus_bg=foc_bg, idle_bg=idle_bg, frameless=is_fl)
+        self.btn_no.set_focus(self.sel_idx == 1, danger=False, focus_bg=foc_bg, idle_bg=idle_bg, frameless=is_fl)
 
     def _do_yes(self):
         self.dismiss()
@@ -425,7 +440,8 @@ class TimerAddModal(ModalView):
         bg = theme.color("bg_card") if theme else (0.032, 0.040, 0.060, 0.99)
         rad = theme.metric("radius_panel", 12.0) if theme else 12.0
 
-        frame = _ThemedBox(bg=bg, border=acc, radius=rad, lw=1.6,
+        is_fl = bool(theme and theme.is_frameless())
+        frame = _ThemedBox(bg=(0.045, 0.065, 0.105, 0.92) if is_fl else bg, border=(0, 0, 0, 0) if is_fl else acc, radius=rad, lw=0.0 if is_fl else 1.6,
                            orientation="vertical", padding=(dp(20), dp(16)), spacing=dp(8))
         frame.add_widget(_make_lbl("PLANOWANIE TIMERA (ENIGMA2)", 16.5, acc, halign="center", bold=True,
                                    size_hint_y=None, height=dp(26), shorten=False))
@@ -524,12 +540,13 @@ class TimerAddModal(ModalView):
         ]
         foc_bg = self.theme.color("bg_focus") if self.theme else (0.12, 0.34, 0.54, 0.98)
         idle_bg = self.theme.color("bg_button") if self.theme else (0.07, 0.085, 0.12, 0.95)
+        is_fl = bool(self.theme and self.theme.is_frameless())
         for i, btn in enumerate(self.opt_btns):
             btn.lbl.text = labels[i]
-            btn.set_focus(self.sel_row == i, focus_bg=foc_bg, idle_bg=idle_bg)
+            btn.set_focus(self.sel_row == i, focus_bg=foc_bg, idle_bg=idle_bg, frameless=is_fl)
 
-        self.btn_save.set_focus(self.sel_row == 4, focus_bg=foc_bg, idle_bg=idle_bg)
-        self.btn_cancel.set_focus(self.sel_row == 5, danger=False, focus_bg=foc_bg, idle_bg=idle_bg)
+        self.btn_save.set_focus(self.sel_row == 4, focus_bg=foc_bg, idle_bg=idle_bg, frameless=is_fl)
+        self.btn_cancel.set_focus(self.sel_row == 5, danger=False, focus_bg=foc_bg, idle_bg=idle_bg, frameless=is_fl)
 
         b_ts = int(self.event.get("begin_timestamp") or 0)
         d_sec = int(self.event.get("duration_sec") or 0)
@@ -666,13 +683,14 @@ class TimerAddModal(ModalView):
 # LEKKI WIERSZ LISTY (STAŁA PULA — 60 FPS)
 # =============================================================================
 class _MediaListRow(ButtonBehavior, BoxLayout):
-    """Wiersz wielokrotnego użytku dla nagrań, katalogów i timerów."""
+    """Wiersz wielokrotnego użytku dla nagrań, katalogów i timerów (wraz z pikoną stacji)."""
     def __init__(self, slot_idx, on_click, **kwargs):
         super().__init__(orientation="horizontal", padding=(dp(10), dp(2)), spacing=dp(8), **kwargs)
         self.slot_idx = slot_idx
         self.on_click = on_click
         self.has_item = False
         self._selected = False
+        self._picon_key = ""
 
         with self.canvas.before:
             self._bg_col = Color(0, 0, 0, 0)
@@ -680,10 +698,15 @@ class _MediaListRow(ButtonBehavior, BoxLayout):
             self._ln_col = Color(0, 0, 0, 0)
             self._top_ln = Rectangle(pos=self.pos, size=(self.width, dp(1)))
             self._bot_ln = Rectangle(pos=self.pos, size=(self.width, dp(1)))
+            self._acc_col = Color(0, 0, 0, 0)
+            self._acc_bar = RoundedRectangle(pos=self.pos, size=(dp(3), 0), radius=[dp(1.5)])
         self.bind(pos=self._redraw, size=self._redraw)
 
         self.badge_lbl = _make_lbl("", 11.5, (0.40, 0.78, 0.96, 1), halign="center", bold=True,
-                                   size_hint_x=None, width=dp(82), shorten=False)
+                                   size_hint_x=None, width=dp(80), shorten=False)
+        self.picon_wrap = BoxLayout(size_hint_x=None, width=0, opacity=0)
+        self.picon_img = Image(allow_stretch=True, keep_ratio=True, opacity=0)
+        self.picon_wrap.add_widget(self.picon_img)
         self.title_lbl = _make_lbl("", 14.5, (0.95, 0.96, 0.98, 1), markup=True)
         self.prog_wrap = BoxLayout(size_hint_x=None, width=dp(52), padding=(0, dp(11)))
         self.prog_bar = _SimpleBar()
@@ -692,6 +715,7 @@ class _MediaListRow(ButtonBehavior, BoxLayout):
                                   size_hint_x=None, width=dp(130), shorten=False)
 
         self.add_widget(self.badge_lbl)
+        self.add_widget(self.picon_wrap)
         self.add_widget(self.title_lbl)
         self.add_widget(self.prog_wrap)
         self.add_widget(self.meta_lbl)
@@ -704,31 +728,64 @@ class _MediaListRow(ButtonBehavior, BoxLayout):
         self._top_ln.size = (w, dp(1))
         self._bot_ln.pos = (self.x + dp(4), self.y)
         self._bot_ln.size = (w, dp(1))
+        ah = max(0, self.height - dp(10))
+        self._acc_bar.pos = (self.x + dp(2), self.y + dp(5))
+        self._acc_bar.size = (dp(3.5), ah)
 
     def on_release(self):
         if self.has_item and self.on_click:
             self.on_click(self.slot_idx)
 
+    def _on_picon_ready(self, req_key, tex):
+        if req_key == self._picon_key and tex is not None:
+            self.picon_img.texture = tex
+            self.picon_img.opacity = 1
+            self.picon_wrap.width = dp(42)
+            self.picon_wrap.opacity = 1
+
     def bind_empty(self):
         self.has_item = False
+        self._picon_key = ""
         self.badge_lbl.text = ""
         self.title_lbl.text = ""
         self.meta_lbl.text = ""
+        self.picon_img.texture = None
+        self.picon_img.opacity = 0
+        self.picon_wrap.width = 0
+        self.picon_wrap.opacity = 0
         self.prog_bar.set_progress(0.0, visible=False)
         self._bg_col.rgba = (0, 0, 0, 0)
         self._ln_col.rgba = (0, 0, 0, 0)
+        self._acc_col.rgba = (0, 0, 0, 0)
 
     def bind_entry(self, badge_text, badge_color, title_markup, meta_text,
-                   selected, theme, prog_frac=None):
+                   selected, theme, prog_frac=None, picon_manager=None, picon_sref="", picon_channel=""):
         self.has_item = True
         self._selected = bool(selected)
         rad = dp(theme.metric("radius_item", 6.0)) if theme else dp(6.0)
+        is_fl = bool(theme and theme.is_frameless())
         self._bg_rect.radius = [rad]
         self.badge_lbl.text = badge_text
         self.badge_lbl.color = badge_color
         self.title_lbl.text = title_markup
         self.meta_lbl.text = meta_text
         self.meta_lbl.color = theme.color("text_secondary") if theme else (0.72, 0.76, 0.81, 1)
+
+        if picon_manager is not None and (picon_sref or picon_channel):
+            pkey = picon_sref or f"ch:{picon_channel}"
+            if pkey != self._picon_key:
+                self._picon_key = pkey
+                self.picon_img.texture = None
+                self.picon_img.opacity = 0
+                self.picon_wrap.width = 0
+                self.picon_wrap.opacity = 0
+                picon_manager.get_picon(pkey, picon_channel, self._on_picon_ready)
+        else:
+            self._picon_key = ""
+            self.picon_img.texture = None
+            self.picon_img.opacity = 0
+            self.picon_wrap.width = 0
+            self.picon_wrap.opacity = 0
 
         if prog_frac is not None and prog_frac > 0.0:
             self.prog_wrap.width = dp(52)
@@ -741,10 +798,16 @@ class _MediaListRow(ButtonBehavior, BoxLayout):
         if selected:
             self._bg_col.rgba = theme.color("bg_sel") if theme else (0.12, 0.14, 0.18, 0.95)
             ac = theme.color("accent") if theme else (0.40, 0.78, 0.96, 1)
-            self._ln_col.rgba = (ac[0], ac[1], ac[2], 0.60)
+            if is_fl:
+                self._ln_col.rgba = (0, 0, 0, 0)
+                self._acc_col.rgba = ac
+            else:
+                self._ln_col.rgba = (ac[0], ac[1], ac[2], 0.60)
+                self._acc_col.rgba = (0, 0, 0, 0)
         else:
-            self._bg_col.rgba = (0, 0, 0, 0)
+            self._bg_col.rgba = (1.0, 1.0, 1.0, 0.03) if is_fl else (0, 0, 0, 0)
             self._ln_col.rgba = (0, 0, 0, 0)
+            self._acc_col.rgba = (0, 0, 0, 0)
 
 
 # =============================================================================
@@ -760,7 +823,7 @@ class RecordingsScreen(Screen):
 
     def __init__(self, video_backend, theme_manager, resume_store,
                  get_profiles_fn, make_req_fn, clean_text_fn,
-                 get_decoder_pair_fn=None, **kwargs):
+                 get_decoder_pair_fn=None, picon_manager=None, **kwargs):
         super().__init__(**kwargs)
         self.video_backend = video_backend
         self.theme = theme_manager
@@ -769,6 +832,7 @@ class RecordingsScreen(Screen):
         self.get_decoder_pair_fn = get_decoder_pair_fn
         self.make_req_fn = make_req_fn
         self.clean_text_fn = clean_text_fn
+        self.picon_manager = picon_manager
 
         self.active_tab = "movies"  # "movies" | "timers"
         self._decoder_choice = "auto"  # "auto" | "primary" | "backup"
@@ -901,9 +965,10 @@ class RecordingsScreen(Screen):
         self.root_box.padding = (dp(pad + ox), dp(pad + oy))
         rad = tm.metric("radius_panel", 10.0)
         lw = tm.metric("border_width", 1.0)
+        is_fl = tm.is_frameless()
         grad = tm.panel_gradient_texture()
         self.left_panel.apply_style(bg=tm.color("bg_panel"), border=tm.color("border"), radius=rad, lw=lw, grad_tex=grad)
-        self.detail_card.apply_style(bg=tm.color("bg_card"), border=tm.color("border_sub"), radius=max(4.0, rad - 2.0), lw=1.0)
+        self.detail_card.apply_style(bg=tm.color("bg_card"), border=tm.color("border_sub"), radius=(max(2.0, rad - 1.5) if is_fl else max(4.0, rad - 2.0)), lw=0.0 if is_fl else 1.0)
         self.list_panel.apply_style(bg=tm.color("bg_list"), border=tm.color("border_sub"), radius=rad, lw=lw)
         self.panel_header_lbl.color = tm.color("accent")
         self.hdd_lbl.color = tm.color("accent_secondary")
@@ -912,10 +977,33 @@ class RecordingsScreen(Screen):
         self.det_meta_lbl.color = tm.color("accent")
         self.det_desc_lbl.color = tm.color("text_secondary")
         self.det_resume_bar.set_color(tm.color("accent_secondary"))
+        idle_bg = tm.color("bg_button")
+        self.btn_back.set_focus(False, idle_bg=idle_bg, accent=tm.color("accent"), frameless=is_fl)
+        for b, col in (
+            (self.btn_red, self.COLOR_RED),
+            (self.btn_green, self.COLOR_GREEN),
+            (self.btn_yellow, self.COLOR_YELLOW),
+            (self.btn_blue, self.COLOR_BLUE),
+        ):
+            b._frameless = is_fl
+            b._r = dp(2.5 if is_fl else 7)
+            b._bg_rect.radius = [b._r]
+            if is_fl:
+                b._bd_col.rgba = (0, 0, 0, 0)
+                b._bd_line.width = 0.01
+                b._bg_col.rgba = (col[0] * 0.24, col[1] * 0.24, col[2] * 0.24, 0.34)
+                b._acc_col.rgba = col
+            else:
+                b._bd_col.rgba = (col[0], col[1], col[2], 0.65)
+                b._bd_line.width = 1.0
+                b._bg_col.rgba = (col[0] * 0.16, col[1] * 0.16, col[2] * 0.16, 0.92)
+                b._acc_col.rgba = col
+            b._redraw()
         self._refresh_tabs_ui()
         self._render_list()
 
     def _refresh_tabs_ui(self):
+        is_fl = bool(self.theme and self.theme.is_frameless())
         foc_bg = self.theme.color("bg_focus") if self.theme else (0.12, 0.34, 0.54, 0.98)
         idle_bg = self.theme.color("bg_button") if self.theme else (0.07, 0.085, 0.12, 0.95)
         acc = self.theme.color("accent") if self.theme else (0.40, 0.78, 0.96, 1)
@@ -925,8 +1013,8 @@ class RecordingsScreen(Screen):
         t_cnt = len(self.timers_items)
         self.tab_movies_btn.lbl.text = f"NAGRANIA ({m_cnt})"
         self.tab_timers_btn.lbl.text = f"TIMERY ({t_cnt})"
-        self.tab_movies_btn.set_focus(self.active_tab == "movies", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc)
-        self.tab_timers_btn.set_focus(self.active_tab == "timers", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc2)
+        self.tab_movies_btn.set_focus(self.active_tab == "movies", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc, frameless=is_fl)
+        self.tab_timers_btn.set_focus(self.active_tab == "timers", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc2, frameless=is_fl)
 
         if self.active_tab == "movies":
             self.panel_header_lbl.text = "NAGRANIA (HDD / NAS)"
@@ -1324,7 +1412,7 @@ class RecordingsScreen(Screen):
                 meta = it.get("length_str") or _fmt_duration_hms(it.get("dur_sec"))
                 if it.get("filesize_readable"):
                     meta = f"{meta}  •  {it['filesize_readable']}" if meta else it["filesize_readable"]
-                rw.bind_entry(badge, bcol, title_mk, meta, sel, tm, prog_frac=prog)
+                rw.bind_entry(badge, bcol, title_mk, meta, sel, tm, prog_frac=prog, picon_manager=self.picon_manager, picon_sref="", picon_channel=it.get("channel", ""))
             elif kind == "timer":
                 state = it.get("state", 0)
                 if it.get("disabled"):
@@ -1338,7 +1426,7 @@ class RecordingsScreen(Screen):
                 ch_part = f"  [color={t_sec}]• {escape_markup(it['channel'])}[/color]" if it.get("channel") else ""
                 title_mk = f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['name'])}[/b][/color]{ch_part}"
                 meta = f"{_fmt_ts_short(it['begin'])}–{_fmt_ts_hm(it['end'])}" if it.get("begin") else ""
-                rw.bind_entry(badge, bcol, title_mk, meta, sel, tm)
+                rw.bind_entry(badge, bcol, title_mk, meta, sel, tm, picon_manager=self.picon_manager, picon_sref=it.get("sref", ""), picon_channel=it.get("channel", ""))
 
         self._update_scrollbar()
 

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v2.8 — Dwuwarstwowy system skórek (ThemeManager), 4 style Infobaru + skin_userXX.json (01–16).
+Enigma2 TV v2.9 — Dwuwarstwowy system skórek (ThemeManager), 4 style Infobaru + skin_userXX.json (01–16).
 
 Warstwa 1 (Theme Tokens):
     Palety kolorów RGBA, zaokrąglenia, przezroczystość, skala czcionek, overscan,
@@ -32,6 +32,7 @@ SKIN_PRESETS = [
     ("modern_ott", "Modern OTT"),
     ("compact_telemetry", "Compact / Telemetry"),
     ("picon_wall", "Picon Wall (siatka)"),
+    ("frameless_glass", "Frameless Glass (bezramkowa)"),
 ]
 
 INFOBAR_STYLES = [
@@ -40,9 +41,10 @@ INFOBAR_STYLES = [
     ("compact", "Minimalny (Compact)"),
     ("zzpicon", "E2TV ZZPicon (400×170)"),
     ("metrix", "E2TV MetrixHD (Flat OSD)"),
+    ("glass", "E2TV Frameless Glass (bezramkowy)"),
 ]
 
-INFOBAR_QUICK_CYCLE = ["classic", "compact", "zzpicon", "metrix"]
+INFOBAR_QUICK_CYCLE = ["classic", "compact", "zzpicon", "metrix", "glass"]
 
 INFOBAR_PICON_MODES = [
     ("picon", "Pikony standardowe (220×132)"),
@@ -134,6 +136,8 @@ def normalize_infobar_style(val):
         return "zzpicon"
     if s in ("metrixhd", "metrix_hd", "flat", "e2tv metrixhd", "e2tv_metrixhd"):
         return "metrix"
+    if s in ("glass", "frameless", "frameless_glass", "frameless glass", "e2tv glass", "e2tv_glass", "e2tv frameless glass"):
+        return "glass"
     for k, _ in INFOBAR_STYLES:
         if k == s:
             return k
@@ -596,11 +600,69 @@ BUILTIN_SKINS = {
         "infobar": dict(DEFAULT_INFOBAR_CONFIG),
         "badges": dict(DEFAULT_BADGES),
     },
+    "frameless_glass": {
+        "id": "frameless_glass",
+        "name": "Frameless Glass",
+        "layout": {
+            "mode": "frameless_glass",
+            "frameless": True,
+            "list_side": "right",
+            "left_ratio": 0.37,
+            "visible_rows_android": 12,
+            "visible_rows_desktop": 16,
+            "grid_cols": 1,
+            "grid_rows_android": 12,
+            "grid_rows_desktop": 16,
+            "infobar_style": "glass",
+            "default_top_hud": False,
+            "default_hud_level": 0,
+            "row_spacing": 3.0,
+            "panel_padding": 14.0,
+            "show_upcoming_count": 4,
+            "show_header_picon": True,
+        },
+        "colors": {
+            "bg_window": (0.039, 0.055, 0.086, 1.0),
+            "bg_panel": (0.100, 0.132, 0.195, 0.34),
+            "bg_list": (0.090, 0.120, 0.180, 0.28),
+            "bg_card": (0.120, 0.156, 0.230, 0.36),
+            "bg_sel": (0.298, 0.788, 1.000, 0.22),
+            "bg_focus": (0.220, 0.580, 0.860, 0.56),
+            "bg_button": (0.145, 0.188, 0.265, 0.34),
+            "border": (0.000, 0.000, 0.000, 0.00),
+            "border_sub": (0.000, 0.000, 0.000, 0.00),
+            "accent": (0.400, 0.830, 1.000, 1.0),
+            "accent_secondary": (0.340, 0.880, 0.670, 1.0),
+            "text_primary": (0.965, 0.980, 1.000, 1.0),
+            "text_secondary": (0.760, 0.810, 0.880, 1.0),
+            "text_muted": (0.550, 0.615, 0.700, 1.0),
+            "error": (0.950, 0.320, 0.350, 1.0),
+            "warning": (0.980, 0.790, 0.250, 1.0),
+            "live_dot": (0.280, 0.910, 0.580, 1.0),
+            "infobar_bg": (0.027, 0.043, 0.075, 0.78),
+            "infobar_border": (0.000, 0.000, 0.000, 0.00),
+            "hud_bg": (0.027, 0.043, 0.075, 0.76),
+        },
+        "metrics": {
+            "radius_panel": 5.0,
+            "radius_item": 3.0,
+            "border_width": 0.0,
+            "panel_alpha": 0.34,
+            "infobar_alpha": 0.78,
+            "font_scale": 1.0,
+            "overscan_x": 0.0,
+            "overscan_y": 0.0,
+            "use_panel_gradient": False,
+        },
+        "top_hud": "auto",
+        "infobar": dict(DEFAULT_INFOBAR_CONFIG),
+        "badges": dict(DEFAULT_BADGES),
+    },
 }
 
 
 class ThemeManager:
-    """Centralny menedżer skórek v2.8: tokeny, 4 układy, 4 style Infobaru + skin_user01–16.json."""
+    """Centralny menedżer skórek v2.9: tokeny, 4 układy, 4 style Infobaru + skin_user01–16.json."""
 
     def __init__(self, user_data_dir=""):
         self.user_data_dir = user_data_dir or ""
@@ -789,9 +851,9 @@ class ThemeManager:
         ranges = {
             "radius_panel": (0.0, 28.0),
             "radius_item": (0.0, 24.0),
-            "border_width": (0.5, 3.0),
-            "panel_alpha": (0.45, 1.0),
-            "infobar_alpha": (0.45, 1.0),
+            "border_width": (0.0, 3.0),
+            "panel_alpha": (0.12, 1.0),
+            "infobar_alpha": (0.25, 1.0),
             "font_scale": (0.80, 1.30),
             "overscan_x": (0.0, 64.0),
             "overscan_y": (0.0, 64.0),
@@ -829,8 +891,13 @@ class ThemeManager:
         if isinstance(raw_ib, dict):
             if "style" in raw_ib:
                 st_raw = str(raw_ib["style"]).strip().lower()
-                if st_raw in ("auto", "classic", "modern", "compact", "picon", "zzpicon", "metrix", "metrixhd"):
-                    out["infobar"]["style"] = "metrix" if st_raw == "metrixhd" else st_raw
+                if st_raw in ("auto", "classic", "modern", "compact", "picon", "zzpicon", "metrix", "metrixhd", "glass", "frameless", "frameless_glass"):
+                    if st_raw == "metrixhd":
+                        out["infobar"]["style"] = "metrix"
+                    elif st_raw in ("frameless", "frameless_glass"):
+                        out["infobar"]["style"] = "glass"
+                    else:
+                        out["infobar"]["style"] = st_raw
                 else:
                     warnings.append(f"Nieznany styl 'infobar.style': {st_raw!r}")
             if "picon_type" in raw_ib:
@@ -852,8 +919,8 @@ class ThemeManager:
                     if val is None:
                         warnings.append(f"Nieprawidłowa wartość 'infobar.{ik}': {raw_ib[ik]!r}")
                     else:
-                        if ik == "alpha" and 0.0 <= val < 0.45:
-                            val = 0.45
+                        if ik == "alpha" and 0.0 <= val < 0.25:
+                            val = 0.25
                         out["infobar"][ik] = val
             for ib_bool in ("show_clock", "show_next_epg", "show_badges_bar", "show_hint", "hud_match_style"):
                 if ib_bool in raw_ib:
@@ -933,7 +1000,7 @@ class ThemeManager:
         ib_cfg["style"] = self.effective_infobar_style()
         ib_cfg["picon_type"] = self.effective_infobar_picon_type()
         return {
-            "_info": f"Enigma2 TV v2.8 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
+            "_info": f"Enigma2 TV v2.9 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
             "base_skin": skin["id"],
             "name": f"{skin['name']} ({use_slot if use_slot != 'default' else 'User'})",
             "radius_panel": skin["metrics"]["radius_panel"],
@@ -1022,6 +1089,9 @@ class ThemeManager:
     def is_grid_layout(self):
         return self.layout_mode() == "picon_wall"
 
+    def is_frameless(self):
+        return bool(self.layout("frameless", False) or float(self.metric("border_width", 1.0)) <= 0.05)
+
     def font_size(self, base_sp):
         return float(base_sp) * float(self.metric("font_scale", 1.0))
 
@@ -1029,7 +1099,7 @@ class ThemeManager:
         return float(self.metric("overscan_x", 0.0)), float(self.metric("overscan_y", 0.0))
 
     def effective_infobar_style(self):
-        """Zwraca finalny styl dolnego Infobaru: 'classic', 'modern', 'compact', 'picon', 'zzpicon' lub 'metrix'."""
+        """Zwraca finalny styl dolnego Infobaru: 'classic', 'modern', 'compact', 'picon', 'zzpicon', 'metrix' lub 'glass'."""
         if self.infobar_style_override != "auto":
             return self.infobar_style_override
         skin_ib = str(self.infobar_cfg("style", "auto") or "auto").strip().lower()
@@ -1042,7 +1112,7 @@ class ThemeManager:
         eff_style = self.effective_infobar_style()
         if eff_style == "zzpicon":
             return "zzpicon"
-        if eff_style == "metrix":
+        if eff_style in ("metrix", "glass"):
             if self.user_skin_loaded:
                 skin_pt = str(self.infobar_cfg("picon_type", "") or "").strip().lower()
                 if skin_pt in ("picon", "zzpicon"):
@@ -1058,6 +1128,13 @@ class ThemeManager:
 
     def effective_hud_matches_metrix(self):
         return bool(self.effective_infobar_style() == "metrix" and self.infobar_cfg("hud_match_style", True))
+
+    def effective_hud_matches_glass(self):
+        return bool(
+            (self.effective_infobar_style() == "glass" or self.is_frameless())
+            and not self.effective_hud_matches_metrix()
+            and self.infobar_cfg("hud_match_style", True)
+        )
 
     def panel_gradient_texture(self):
         if not self.metric("use_panel_gradient", False):
@@ -1115,6 +1192,9 @@ class ThemeManager:
 
     def infobar_summary(self):
         st = self.effective_infobar_style()
+        if st == "glass":
+            pt = "ZZPicon" if self.effective_infobar_uses_zzpicon() else "Picon"
+            return f"Frameless Glass ({pt})"
         if st == "metrix":
             pt = "ZZPicon" if self.effective_infobar_uses_zzpicon() else "Picon"
             return f"E2TV MetrixHD ({pt})"
@@ -1132,16 +1212,24 @@ class ThemeManager:
         eff_ib_style = self.effective_infobar_style()
         eff_picon_type = self.effective_infobar_picon_type()
         ib_alpha = float(self.infobar_cfg("alpha", -1.0))
-        final_ib_alpha = ib_alpha if ib_alpha >= 0.45 else float(m.get("infobar_alpha", 0.91))
+        if ib_alpha >= 0.25:
+            final_ib_alpha = ib_alpha
+        elif eff_ib_style == "glass":
+            final_ib_alpha = min(float(m.get("infobar_alpha", 0.78)), 0.78)
+        else:
+            final_ib_alpha = float(m.get("infobar_alpha", 0.91))
+        final_hud_alpha = min(float(self.color("hud_bg")[3]), 0.76) if self.effective_hud_matches_glass() else float(self.color("hud_bg")[3])
         ib_rad = float(self.infobar_cfg("radius", -1.0))
         ib_mx = float(self.infobar_cfg("margin_x", -1.0))
         ib_mb = float(self.infobar_cfg("margin_bottom", -1.0))
 
         payload = {
             "skin_id": self.active_skin["id"],
+            "frameless": bool(self.is_frameless() or eff_ib_style == "glass"),
             "infobar_style": eff_ib_style,
             "infobar_picon_type": eff_picon_type,
             "hud_match_metrix": bool(self.effective_hud_matches_metrix()),
+            "hud_match_glass": bool(self.effective_hud_matches_glass()),
             "hud_level": int(hud_lvl),
             "hud_preferred_level": int(hud_pref),
             "top_hud": bool(hud_lvl > 0),
@@ -1166,7 +1254,7 @@ class ThemeManager:
             "colors": {
                 "infobar_bg": rgba_to_android_argb(self.color("infobar_bg"), alpha_override=final_ib_alpha),
                 "infobar_border": rgba_to_android_argb(self.color("infobar_border")),
-                "hud_bg": rgba_to_android_argb(self.color("hud_bg")),
+                "hud_bg": rgba_to_android_argb(self.color("hud_bg"), alpha_override=final_hud_alpha),
                 "accent": rgba_to_android_argb(self.color("accent")),
                 "accent_secondary": rgba_to_android_argb(self.color("accent_secondary")),
                 "text_primary": rgba_to_android_argb(self.color("text_primary")),

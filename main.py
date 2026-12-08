@@ -69,7 +69,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "2.8"
+APP_VERSION = "2.9"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -1801,11 +1801,12 @@ class EnigmaFrame(BoxLayout):
     def __init__(self, bg=C_PANEL, border=C_BORDER, radius=10, lw=1.0, **kwargs):
         super().__init__(**kwargs)
         self._r = dp(radius)
+        fl = float(lw) <= 0.05
         with self.canvas.before:
             self._bg_col = Color(*bg)
             self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
-            self._bd_col = Color(*border)
-            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=lw)
+            self._bd_col = Color(0, 0, 0, 0) if fl else Color(*border)
+            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=0.01 if fl else lw)
         self.bind(pos=self._redraw, size=self._redraw)
 
     def apply_theme_style(self, bg=None, border=None, radius=None, lw=None, grad_tex=None):
@@ -1818,7 +1819,11 @@ class EnigmaFrame(BoxLayout):
             self._r = dp(radius)
             self._bg_rect.radius = [self._r]
         if lw is not None:
-            self._bd_line.width = lw
+            if float(lw) <= 0.05:
+                self._bd_col.rgba = (0, 0, 0, 0)
+                self._bd_line.width = 0.01
+            else:
+                self._bd_line.width = lw
         self._redraw()
 
     def _redraw(self, *args):
@@ -1925,11 +1930,14 @@ class EncryptedStreamModal(ModalView):
             background_color=(0, 0, 0, 0.72),
             **kwargs,
         )
+        app_ref = App.get_running_app()
+        tm = getattr(app_ref, "theme_manager", None) if app_ref else None
+        is_fl = bool(tm and tm.is_frameless())
         frame = EnigmaFrame(
-            bg=(0.032, 0.036, 0.052, 0.99),
-            border=C_KEY_RED,
-            radius=14,
-            lw=1.6,
+            bg=(0.045, 0.065, 0.105, 0.92) if is_fl else (0.032, 0.036, 0.052, 0.99),
+            border=(0, 0, 0, 0) if is_fl else C_KEY_RED,
+            radius=4.5 if is_fl else 14,
+            lw=0.0 if is_fl else 1.6,
             orientation="vertical",
             padding=(dp(24), dp(24)),
             spacing=dp(10),
@@ -1969,6 +1977,8 @@ class EncryptedStreamModal(ModalView):
         
         btn_wrap = BoxLayout(size_hint_y=None, height=dp(44), padding=(dp(60), 0))
         ok_btn = PillButton(text="OK — Zamknij", accent=C_KEY_RED, font_size=14)
+        if tm:
+            ok_btn.apply_theme(tm)
         ok_btn.set_tv_focus(True, danger=True)
         ok_btn.bind(on_release=lambda *a: self.dismiss())
         btn_wrap.add_widget(ok_btn)
@@ -1984,7 +1994,7 @@ class EncryptedStreamModal(ModalView):
 
 class E2iAudioVariantModal(ModalView):
     """Wybór strumienia o najwyższej rozdzielczości na liście kanałów (nie zasłania PIG)."""
-    def __init__(self, channel_name, variants, current_idx, on_select, open_on_left=False, **kwargs):
+    def __init__(self, channel_name, variants, current_idx, on_select, open_on_left=False, theme=None, **kwargs):
         row_h = dp(42)
         list_h = min(dp(340), max(dp(90), len(variants) * (row_h + dp(5))))
         total_h = min(Window.height * 0.88, dp(155) + list_h)
@@ -2009,11 +2019,13 @@ class E2iAudioVariantModal(ModalView):
         self.sel_idx = init_pos
         self.rows = []
 
+        is_fl = bool(theme and theme.is_frameless())
+        self._theme = theme
         frame = EnigmaFrame(
-            bg=(0.030, 0.038, 0.058, 0.99),
-            border=C_KEY_GREEN,
-            radius=14,
-            lw=1.6,
+            bg=(0.045, 0.065, 0.105, 0.90) if is_fl else (0.030, 0.038, 0.058, 0.99),
+            border=(0, 0, 0, 0) if is_fl else C_KEY_GREEN,
+            radius=5 if is_fl else 14,
+            lw=0.0 if is_fl else 1.6,
             orientation="vertical",
             padding=(dp(20), dp(16)),
             spacing=dp(8),
@@ -2045,6 +2057,8 @@ class E2iAudioVariantModal(ModalView):
             )
             btn.lbl.halign = "left"
             btn.padding = (dp(14), dp(4))
+            if theme:
+                btn.apply_theme(theme)
             btn.bind(on_release=lambda *a, pos=i: self._choose(pos))
             box.add_widget(btn)
             self.rows.append(btn)
@@ -2114,11 +2128,14 @@ class CustomRemoteModal(ModalView):
         self.action_rows = []
         self.action_ids = []
 
+        app_ref = App.get_running_app()
+        self._theme = getattr(app_ref, "theme_manager", None) if app_ref else None
+        is_fl = bool(self._theme and self._theme.is_frameless())
         frame = EnigmaFrame(
-            bg=(0.028, 0.036, 0.056, 0.99),
-            border=C_CYAN,
-            radius=14,
-            lw=1.6,
+            bg=(0.045, 0.065, 0.105, 0.92) if is_fl else (0.028, 0.036, 0.056, 0.99),
+            border=(0, 0, 0, 0) if is_fl else C_CYAN,
+            radius=4.5 if is_fl else 14,
+            lw=0.0 if is_fl else 1.6,
             orientation="vertical",
             padding=(dp(18), dp(14)),
             spacing=dp(7),
@@ -2270,37 +2287,42 @@ class CustomRemoteModal(ModalView):
             self._refresh_ui()
 
     def _refresh_ui(self):
+        is_fl = bool(self._theme and self._theme.is_frameless())
         for i, row in enumerate(self.action_rows):
             aid = self.action_ids[i]
             kid = self.keymap.get(aid, "")
             is_cap = (self.capturing_action_id == aid)
             is_foc = (self.zone == "list" and i == self.sel_idx)
+            row._r = dp(2.5 if is_fl else 7)
+            row._bg_rect.radius = [row._r]
             if is_cap:
-                row._bg_col.rgba = (0.36, 0.28, 0.06, 0.98)
-                row._bd_col.rgba = (1.0, 0.82, 0.25, 1)
-                row._bd_line.width = 2.0
+                row._bg_col.rgba = (0.36, 0.28, 0.06, 0.82 if is_fl else 0.98)
+                row._bd_col.rgba = (0, 0, 0, 0) if is_fl else (1.0, 0.82, 0.25, 1)
+                row._bd_line.width = 0.01 if is_fl else 2.0
                 row._acc_col.rgba = (1.0, 0.82, 0.25, 1)
                 row._title_lbl.color = (1, 1, 1, 1)
                 row._key_lbl.color = (1.0, 0.88, 0.40, 1)
                 row._key_lbl.text = "[NACIŚNIJ KLAWISZ...]"
             elif is_foc:
-                row._bg_col.rgba = C_FOCUS_BG
-                row._bd_col.rgba = C_CYAN
-                row._bd_line.width = 1.9
+                row._bg_col.rgba = self._theme.color("bg_focus") if is_fl else C_FOCUS_BG
+                row._bd_col.rgba = (0, 0, 0, 0) if is_fl else C_CYAN
+                row._bd_line.width = 0.01 if is_fl else 1.9
                 row._acc_col.rgba = C_CYAN
                 row._title_lbl.color = (1, 1, 1, 1)
                 row._key_lbl.color = (1, 1, 1, 1)
                 row._key_lbl.text = f"[{key_id_to_label(kid)}]"
             else:
-                row._bg_col.rgba = (0.06, 0.078, 0.11, 0.90)
-                row._bd_col.rgba = (0.24, 0.29, 0.36, 0.55)
-                row._bd_line.width = 1.0
-                row._acc_col.rgba = C_MINT if kid else (0.3, 0.34, 0.4, 0.4)
+                row._bg_col.rgba = (1.0, 1.0, 1.0, 0.05) if is_fl else (0.06, 0.078, 0.11, 0.90)
+                row._bd_col.rgba = (0, 0, 0, 0) if is_fl else (0.24, 0.29, 0.36, 0.55)
+                row._bd_line.width = 0.01 if is_fl else 1.0
+                row._acc_col.rgba = C_MINT if kid else (0, 0, 0, 0) if is_fl else (0.3, 0.34, 0.4, 0.4)
                 row._title_lbl.color = C_WHITE
                 row._key_lbl.color = C_MINT if kid else C_MUTED
                 row._key_lbl.text = key_id_to_label(kid)
 
         for j, b in enumerate(self.bottom_btns):
+            if self._theme:
+                b.apply_theme(self._theme)
             b.set_tv_focus(self.zone == "buttons" and j == self.btn_idx, danger=(j == 3))
 
         if self.zone == "list" and self.action_rows:
@@ -2385,11 +2407,14 @@ class UpdateConfirmModal(ModalView):
         self.on_confirm = on_confirm
         self.sel_idx = 0
 
+        app_ref = App.get_running_app()
+        self._theme = getattr(app_ref, "theme_manager", None) if app_ref else None
+        is_fl = bool(self._theme and self._theme.is_frameless())
         frame = EnigmaFrame(
-            bg=(0.032, 0.036, 0.052, 0.99),
-            border=C_CYAN,
-            radius=14,
-            lw=1.6,
+            bg=(0.045, 0.065, 0.105, 0.92) if is_fl else (0.032, 0.036, 0.052, 0.99),
+            border=(0, 0, 0, 0) if is_fl else C_CYAN,
+            radius=4.5 if is_fl else 14,
+            lw=0.0 if is_fl else 1.6,
             orientation="vertical",
             padding=(dp(24), dp(20)),
             spacing=dp(12),
@@ -2427,6 +2452,9 @@ class UpdateConfirmModal(ModalView):
         self._refresh_focus()
 
     def _refresh_focus(self):
+        if self._theme:
+            self.btn_yes.apply_theme(self._theme)
+            self.btn_no.apply_theme(self._theme)
         self.btn_yes.set_tv_focus(self.sel_idx == 0)
         self.btn_no.set_tv_focus(self.sel_idx == 1)
 
@@ -2564,35 +2592,68 @@ class PillButton(ButtonBehavior, BoxLayout):
         super().__init__(**kwargs)
         self._underline = underline
         self._default_accent = accent
+        self._frameless = False
+        self._r = dp(7)
+        self._idle_bg = (0.07, 0.08, 0.11, 0.95 if not underline else 0.0)
+        self._focus_bg = C_FOCUS_BG
+        self._focused = False
+        self._danger = False
         self.padding = (dp(3), dp(4)) if underline else (dp(10), dp(4))
         with self.canvas.before:
-            self._bg_col = Color(0.07, 0.08, 0.11, 0.95 if not underline else 0.0)
-            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(7)])
+            self._bg_col = Color(*self._idle_bg)
+            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
             self._bd_col = Color(0.32, 0.36, 0.42, 0.7 if not underline else 0.0)
-            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(7)), width=1.0)
+            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=1.0)
             self._acc_col = Color(*accent)
             self._acc_rect = Rectangle(pos=self.pos, size=(0, 0))
         self.bind(pos=self._redraw, size=self._redraw)
         self.lbl = make_label(text, font_size=font_size, halign="center", bold=not underline, shorten=False)
         self.add_widget(self.lbl)
 
+    def apply_theme(self, tm):
+        if not tm:
+            return
+        self._frameless = tm.is_frameless()
+        self._r = dp(2.5 if self._frameless else 7)
+        self._bg_rect.radius = [self._r]
+        if self._underline:
+            self._idle_bg = (0, 0, 0, 0)
+        elif self._frameless:
+            self._idle_bg = tm.color("bg_button")
+        else:
+            self._idle_bg = (0.07, 0.08, 0.11, 0.95)
+        self._focus_bg = tm.color("bg_focus") if self._frameless else C_FOCUS_BG
+        self.set_tv_focus(self._focused, danger=self._danger)
+
     def set_tv_focus(self, focused, danger=False):
+        self._focused = bool(focused)
+        self._danger = bool(danger)
         if focused:
-            self._bg_col.rgba = (0.56, 0.13, 0.15, 0.98) if danger else C_FOCUS_BG
-            self._bd_col.rgba = C_ERROR if danger else C_CYAN
-            self._bd_line.width = 2.0
+            if self._frameless:
+                self._bg_col.rgba = (0.56, 0.13, 0.15, 0.80) if danger else self._focus_bg
+                self._bd_col.rgba = (0, 0, 0, 0)
+                self._bd_line.width = 0.01
+            else:
+                self._bg_col.rgba = (0.56, 0.13, 0.15, 0.98) if danger else self._focus_bg
+                self._bd_col.rgba = C_ERROR if danger else C_CYAN
+                self._bd_line.width = 2.0
             self._acc_col.rgba = C_ERROR if danger else C_CYAN
             self.lbl.color = (1, 1, 1, 1)
         else:
-            self._bg_col.rgba = (0.07, 0.08, 0.11, 0.95 if not self._underline else 0.0)
-            self._bd_col.rgba = (0.32, 0.36, 0.42, 0.7 if not self._underline else 0.0)
-            self._bd_line.width = 1.0
-            self._acc_col.rgba = self._default_accent
+            self._bg_col.rgba = self._idle_bg
+            if self._frameless or self._underline:
+                self._bd_col.rgba = (0, 0, 0, 0)
+                self._bd_line.width = 0.01
+            else:
+                self._bd_col.rgba = (0.32, 0.36, 0.42, 0.7)
+                self._bd_line.width = 1.0
+            self._acc_col.rgba = (0, 0, 0, 0) if (self._frameless and not self._underline) else self._default_accent
             self.lbl.color = C_WHITE
+        self._redraw()
 
     def _redraw(self, *args):
         self._bg_rect.pos, self._bg_rect.size = self.pos, self.size
-        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(7))
+        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, self._r)
         if self._underline:
             bw = min(self.width * 0.72, dp(96))
             self._acc_rect.pos = (self.center_x - bw / 2, self.y + dp(1))
@@ -2611,11 +2672,13 @@ class TVSettingField(ButtonBehavior, BoxLayout):
         self._is_password = is_password
         self._focused = False
         self._editing = False
+        self._frameless = False
+        self._r = dp(7)
         with self.canvas.before:
             self._bg_col = Color(0.07, 0.09, 0.13, 0.95)
-            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(7)])
+            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
             self._bd_col = Color(0.28, 0.33, 0.40, 0.75)
-            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(7)), width=1.0)
+            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=1.0)
         self.bind(pos=self._redraw, size=self._redraw)
 
         top = BoxLayout(size_hint_y=None, height=dp(13))
@@ -2632,7 +2695,13 @@ class TVSettingField(ButtonBehavior, BoxLayout):
 
     def _redraw(self, *args):
         self._bg_rect.pos, self._bg_rect.size = self.pos, self.size
-        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(7))
+        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, self._r)
+
+    def set_frameless(self, enabled):
+        self._frameless = bool(enabled)
+        self._r = dp(2.5 if self._frameless else 7)
+        self._bg_rect.radius = [self._r]
+        self._refresh_visual()
 
     @property
     def text(self):
@@ -2661,23 +2730,23 @@ class TVSettingField(ButtonBehavior, BoxLayout):
         shown = self._display_text()
         is_placeholder = (not self._editing and not self._value and bool(self._empty_placeholder))
         if self._focused:
-            self._bg_col.rgba = (0.11, 0.27, 0.44, 0.98)
-            self._bd_col.rgba = C_CYAN
-            self._bd_line.width = 1.9
+            self._bg_col.rgba = (0.22, 0.58, 0.86, 0.52) if self._frameless else (0.11, 0.27, 0.44, 0.98)
+            self._bd_col.rgba = (0, 0, 0, 0) if self._frameless else C_CYAN
+            self._bd_line.width = 0.01 if self._frameless else 1.9
             self.title_lbl.color = C_CYAN
             self.val_lbl.color = C_GRAY if is_placeholder else (1, 1, 1, 1)
             self.val_lbl.text = shown
         elif self._editing:
-            self._bg_col.rgba = (0.07, 0.16, 0.24, 0.96)
-            self._bd_col.rgba = C_MINT
-            self._bd_line.width = 1.6
+            self._bg_col.rgba = (0.16, 0.48, 0.42, 0.48) if self._frameless else (0.07, 0.16, 0.24, 0.96)
+            self._bd_col.rgba = (0, 0, 0, 0) if self._frameless else C_MINT
+            self._bd_line.width = 0.01 if self._frameless else 1.6
             self.title_lbl.color = C_MINT
             self.val_lbl.color = (1, 1, 1, 1)
             self.val_lbl.text = shown
         else:
-            self._bg_col.rgba = (0.065, 0.082, 0.115, 0.95)
-            self._bd_col.rgba = (0.26, 0.31, 0.38, 0.65)
-            self._bd_line.width = 1.0
+            self._bg_col.rgba = (0.145, 0.188, 0.265, 0.30) if self._frameless else (0.065, 0.082, 0.115, 0.95)
+            self._bd_col.rgba = (0, 0, 0, 0) if self._frameless else (0.26, 0.31, 0.38, 0.65)
+            self._bd_line.width = 0.01 if self._frameless else 1.0
             self.title_lbl.color = C_GRAY
             self.val_lbl.color = C_MUTED if is_placeholder else C_WHITE
             self.val_lbl.text = shown
@@ -2689,13 +2758,15 @@ class TVCheckboxField(ButtonBehavior, BoxLayout):
         super().__init__(orientation="horizontal", padding=(dp(10), dp(4)), spacing=dp(8), **kwargs)
         self._checked = bool(checked)
         self._focused = False
+        self._frameless = False
+        self._r = dp(7)
         self._on_text = on_text
         self._off_text = off_text
         with self.canvas.before:
             self._bg_col = Color(0.065, 0.082, 0.115, 0.95)
-            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(7)])
+            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
             self._bd_col = Color(0.26, 0.31, 0.38, 0.65)
-            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(7)), width=1.0)
+            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=1.0)
         self.bind(pos=self._redraw, size=self._redraw)
 
         self.box_lbl = make_label("[  ]", 14.5, C_MUTED, halign="center", bold=True,
@@ -2711,7 +2782,13 @@ class TVCheckboxField(ButtonBehavior, BoxLayout):
 
     def _redraw(self, *args):
         self._bg_rect.pos, self._bg_rect.size = self.pos, self.size
-        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(7))
+        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, self._r)
+
+    def set_frameless(self, enabled):
+        self._frameless = bool(enabled)
+        self._r = dp(2.5 if self._frameless else 7)
+        self._bg_rect.radius = [self._r]
+        self._refresh_visual()
 
     @property
     def checked(self):
@@ -2743,14 +2820,14 @@ class TVCheckboxField(ButtonBehavior, BoxLayout):
             self.state_lbl.color = C_GRAY if self._focused else C_MUTED
 
         if self._focused:
-            self._bg_col.rgba = (0.11, 0.27, 0.44, 0.98)
-            self._bd_col.rgba = C_CYAN
-            self._bd_line.width = 1.9
+            self._bg_col.rgba = (0.22, 0.58, 0.86, 0.52) if self._frameless else (0.11, 0.27, 0.44, 0.98)
+            self._bd_col.rgba = (0, 0, 0, 0) if self._frameless else C_CYAN
+            self._bd_line.width = 0.01 if self._frameless else 1.9
             self.title_lbl.color = (1, 1, 1, 1)
         else:
-            self._bg_col.rgba = (0.065, 0.082, 0.115, 0.95)
-            self._bd_col.rgba = (0.26, 0.31, 0.38, 0.65)
-            self._bd_line.width = 1.0
+            self._bg_col.rgba = (0.145, 0.188, 0.265, 0.30) if self._frameless else (0.065, 0.082, 0.115, 0.95)
+            self._bd_col.rgba = (0, 0, 0, 0) if self._frameless else (0.26, 0.31, 0.38, 0.65)
+            self._bd_line.width = 0.01 if self._frameless else 1.0
             self.title_lbl.color = C_WHITE
 
 
@@ -2965,6 +3042,8 @@ class ChannelRowWidget(ButtonBehavior, BoxLayout):
             self._line_col = Color(0, 0, 0, 0)
             self._top_line = Rectangle(pos=self.pos, size=(self.width, dp(1)))
             self._bot_line = Rectangle(pos=self.pos, size=(self.width, dp(1)))
+            self._acc_col = Color(0, 0, 0, 0)
+            self._acc_bar = RoundedRectangle(pos=self.pos, size=(dp(3.5), 0), radius=[dp(1.0)])
         self.bind(pos=self._redraw, size=self._redraw)
 
         self.num_lbl = make_label("", 14.5, halign="right", size_hint_x=None, width=dp(42), shorten=False)
@@ -2992,6 +3071,9 @@ class ChannelRowWidget(ButtonBehavior, BoxLayout):
         w = max(0, self.width - dp(8))
         self._top_line.pos, self._top_line.size = (self.x + dp(4), self.top - dp(1)), (w, dp(1))
         self._bot_line.pos, self._bot_line.size = (self.x + dp(4), self.y), (w, dp(1))
+        ah = max(0, self.height - dp(10))
+        self._acc_bar.pos = (self.x + dp(2), self.y + dp(5))
+        self._acc_bar.size = (dp(3.5), ah)
 
     def on_release(self):
         if not self.is_marker and self.current_sref:
@@ -3082,12 +3164,14 @@ class ChannelRowWidget(ButtonBehavior, BoxLayout):
         if not tm:
             return
         self._sel_rect.radius = [dp(tm.metric("radius_item", 5.0))]
+        self.progress._framed = not tm.is_frameless()
+        self.progress._redraw()
         self.num_lbl.font_size = sp(tm.font_size(14.0 if tm.layout_mode() == "compact_telemetry" else 14.5))
         self.text_lbl.font_size = sp(tm.font_size(14.0 if tm.layout_mode() == "compact_telemetry" else 15.0))
         if tm.layout_mode() == "compact_telemetry":
             self.padding = (dp(6), dp(1))
             self.spacing = dp(6)
-        elif tm.layout_mode() == "modern_ott":
+        elif tm.layout_mode() in ("modern_ott", "frameless_glass"):
             self.padding = (dp(12), dp(3))
             self.spacing = dp(10)
         else:
@@ -3104,10 +3188,16 @@ class ChannelRowWidget(ButtonBehavior, BoxLayout):
         if tm is not None:
             self._sel_col.rgba = tm.color("bg_sel") if sel else (0, 0, 0, 0)
             ac = tm.color("accent")
-            self._line_col.rgba = (ac[0], ac[1], ac[2], 0.62) if sel else (0, 0, 0, 0)
+            if tm.is_frameless():
+                self._line_col.rgba = (0, 0, 0, 0)
+                self._acc_col.rgba = ac if sel else (0, 0, 0, 0)
+            else:
+                self._line_col.rgba = (ac[0], ac[1], ac[2], 0.62) if sel else (0, 0, 0, 0)
+                self._acc_col.rgba = (0, 0, 0, 0)
         else:
             self._sel_col.rgba = C_SEL_BG if sel else (0, 0, 0, 0)
             self._line_col.rgba = (0.35, 0.72, 0.95, 0.55) if sel else (0, 0, 0, 0)
+            self._acc_col.rgba = (0, 0, 0, 0)
 
 
 class PiconTileWidget(ButtonBehavior, BoxLayout):
@@ -3230,15 +3320,19 @@ class PiconTileWidget(ButtonBehavior, BoxLayout):
 
 
 class EPGTableRow(ButtonBehavior, BoxLayout):
-    def __init__(self, idx, on_click, **kwargs):
+    def __init__(self, idx, on_click, theme=None, **kwargs):
         super().__init__(orientation="horizontal", size_hint_y=None, height=dp(34),
                          padding=(dp(10), dp(2)), spacing=dp(8), **kwargs)
-        self.idx, self.on_click = idx, on_click
+        self.idx, self.on_click, self._theme = idx, on_click, theme
+        is_fl = bool(theme and theme.is_frameless())
+        rad = dp(theme.metric("radius_item", 3.0) if is_fl else 5.0)
         with self.canvas.before:
             self._bg = Color(0, 0, 0, 0)
-            self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(5)])
-            self._ln_col = Color(0.18, 0.22, 0.28, 0.35)
+            self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[rad])
+            self._ln_col = Color(0, 0, 0, 0) if is_fl else Color(0.18, 0.22, 0.28, 0.35)
             self._ln = Rectangle(pos=self.pos, size=(self.width, dp(1)))
+            self._acc_col = Color(0, 0, 0, 0)
+            self._acc_bar = RoundedRectangle(pos=self.pos, size=(dp(3.5), 0), radius=[dp(1.0)])
         self.bind(pos=self._redraw, size=self._redraw)
 
         self.col1 = make_label("", 13.5, C_GRAY, size_hint_x=None, width=dp(80), shorten=False)
@@ -3251,11 +3345,25 @@ class EPGTableRow(ButtonBehavior, BoxLayout):
     def _redraw(self, *args):
         self._rect.pos, self._rect.size = self.pos, self.size
         self._ln.pos, self._ln.size = (self.x + dp(4), self.y), (max(0, self.width - dp(8)), dp(1))
+        ah = max(0, self.height - dp(10))
+        self._acc_bar.pos = (self.x + dp(2), self.y + dp(5))
+        self._acc_bar.size = (dp(3.5), ah)
 
     def on_release(self):
         self.on_click(self.idx)
 
     def set_selected(self, sel):
+        tm = self._theme
+        if tm and tm.is_frameless():
+            self._ln_col.rgba = (0, 0, 0, 0)
+            if sel:
+                self._bg.rgba = tm.color("bg_sel")
+                self._acc_col.rgba = tm.color("accent")
+            else:
+                self._bg.rgba = (1.0, 1.0, 1.0, 0.03 if self.idx % 2 == 0 else 0.0)
+                self._acc_col.rgba = (0, 0, 0, 0)
+            return
+        self._acc_col.rgba = (0, 0, 0, 0)
         if sel:
             self._bg.rgba, self._ln_col.rgba = (0.12, 0.24, 0.38, 0.92), (0.35, 0.72, 0.95, 0.65)
         else:
@@ -3269,7 +3377,7 @@ class BouquetModal(ModalView):
                  on_toggle_pig_mode, on_epg, on_refresh, on_settings, on_exit,
                  on_recordings=None, on_timers=None, on_cycle_skin=None,
                  on_cycle_infobar=None, on_clear_picons=None, on_clear_zzpicons=None,
-                 current_skin_name="", current_infobar_name="", open_on_left=False, **kwargs):
+                 current_skin_name="", current_infobar_name="", open_on_left=False, theme=None, **kwargs):
         pos_h = {"x": 0.015, "center_y": 0.5} if open_on_left else {"right": 0.98, "center_y": 0.5}
         w_hint = 0.54 if open_on_left else 0.58
         super().__init__(
@@ -3352,8 +3460,15 @@ class BouquetModal(ModalView):
         self.rows = []
         self.row_styles = []
 
-        frame = EnigmaFrame(bg=(0.03, 0.04, 0.06, 0.98), border=C_CYAN, radius=12, lw=1.3,
-                            orientation="vertical", padding=dp(16), spacing=dp(8))
+        self._theme = theme
+        is_fl = bool(theme and theme.is_frameless())
+        frame = EnigmaFrame(
+            bg=(0.045, 0.065, 0.105, 0.90) if is_fl else (0.03, 0.04, 0.06, 0.98),
+            border=(0, 0, 0, 0) if is_fl else C_CYAN,
+            radius=5 if is_fl else 12,
+            lw=0.0 if is_fl else 1.3,
+            orientation="vertical", padding=dp(16), spacing=dp(8),
+        )
         frame.add_widget(make_label("BUKIETY I MENU PILOTEM", 17, C_CYAN, bold=True, size_hint_y=None, height=dp(26)))
 
         self.scroll = ScrollView(bar_width=dp(4), bar_color=C_CYAN)
@@ -3393,26 +3508,37 @@ class BouquetModal(ModalView):
         return btn
 
     def _refresh(self):
+        is_fl = bool(self._theme and self._theme.is_frameless())
         for i, r in enumerate(self.rows):
             st = self.row_styles[i]
+            r._r = dp(2.5 if is_fl else 7)
+            r._bg_rect.radius = [r._r]
             if i == self.sel_idx:
                 if st is not None:
                     _, _, acc, _, bg_foc = st
-                    r._bg_col.rgba, r._bd_col.rgba, r._acc_col.rgba = bg_foc, acc, acc
-                    r._bd_line.width = 1.8
+                    r._bg_col.rgba = (bg_foc[0], bg_foc[1], bg_foc[2], 0.72) if is_fl else bg_foc
+                    r._bd_col.rgba = (0, 0, 0, 0) if is_fl else acc
+                    r._acc_col.rgba = acc
+                    r._bd_line.width = 0.01 if is_fl else 1.8
                 else:
-                    r._bg_col.rgba, r._bd_col.rgba, r._acc_col.rgba = C_FOCUS_BG, C_CYAN, C_CYAN
-                    r._bd_line.width = 1.6
+                    r._bg_col.rgba = self._theme.color("bg_focus") if is_fl else C_FOCUS_BG
+                    r._bd_col.rgba = (0, 0, 0, 0) if is_fl else C_CYAN
+                    r._acc_col.rgba = self._theme.color("accent") if is_fl else C_CYAN
+                    r._bd_line.width = 0.01 if is_fl else 1.6
                 r.lbl.color = (1, 1, 1, 1)
             else:
                 if st is not None:
                     bg_id, bd_id, acc, txt_id, _ = st
-                    r._bg_col.rgba, r._bd_col.rgba, r._acc_col.rgba = bg_id, bd_id, acc
-                    r._bd_line.width = 1.1
+                    r._bg_col.rgba = (bg_id[0], bg_id[1], bg_id[2], 0.34) if is_fl else bg_id
+                    r._bd_col.rgba = (0, 0, 0, 0) if is_fl else bd_id
+                    r._acc_col.rgba = acc
+                    r._bd_line.width = 0.01 if is_fl else 1.1
                     r.lbl.color = txt_id
                 else:
-                    r._bg_col.rgba, r._bd_col.rgba, r._acc_col.rgba = (0.06, 0.075, 0.10, 0.8), (0.2, 0.23, 0.28, 0.4), (0, 0, 0, 0)
-                    r._bd_line.width = 1.0
+                    r._bg_col.rgba = (1.0, 1.0, 1.0, 0.05) if is_fl else (0.06, 0.075, 0.10, 0.8)
+                    r._bd_col.rgba = (0, 0, 0, 0) if is_fl else (0.2, 0.23, 0.28, 0.4)
+                    r._acc_col.rgba = (0, 0, 0, 0)
+                    r._bd_line.width = 0.01 if is_fl else 1.0
                     r.lbl.color = C_GRAY
         if self.rows:
             self.scroll.scroll_to(self.rows[self.sel_idx], padding=dp(24), animate=False)
@@ -3505,7 +3631,7 @@ class SettingsScreen(Screen):
     IDX_AUTOSTART_LAST = 21
     IDX_QUICK_ZAP_BAR = 22
     IDX_LONG_OK_ACTION = 23
-    # Wygląd, skórki, Infobar i HUD (v2.8)
+    # Wygląd, skórki, Infobar i HUD (v2.9)
     IDX_SKIN = 24
     IDX_INFOBAR_STYLE = 25
     IDX_INFOBAR_PICON_MODE = 26
@@ -3514,7 +3640,7 @@ class SettingsScreen(Screen):
     IDX_USER_SKIN = 29
     IDX_USER_SKIN_SLOT = 30
     IDX_EXPORT_SKIN = 31
-    # Kopia zapasowa, cache i aktualizacje (v2.8)
+    # Kopia zapasowa, cache i aktualizacje (v2.9)
     IDX_CONFIG_SYNC = 32
     IDX_CLEAR_PICONS = 33
     IDX_CLEAR_ZZPICONS = 34
@@ -3587,10 +3713,12 @@ class SettingsScreen(Screen):
         self.pad_rows_keys = []
 
         outer = BoxLayout(orientation="vertical", padding=(dp(18), dp(10)))
+        self._theme = None
         card = EnigmaFrame(
             bg=(0.032, 0.042, 0.064, 1), border=C_CYAN, radius=14, lw=1.3,
             orientation="vertical", padding=(dp(14), dp(9)), spacing=dp(6),
         )
+        self._card = card
 
         hdr = BoxLayout(size_hint_y=None, height=dp(24), spacing=dp(12))
         hdr.add_widget(make_label(f"Konfiguracja dekodera Enigma2  (v{APP_VERSION})", 17.5, C_CYAN, bold=True, size_hint_x=0.52))
@@ -3738,15 +3866,15 @@ class SettingsScreen(Screen):
             size_hint_y=None, height=field_h,
         )
         self.skin_field = TVSettingField(
-            "Skórka wizualna (4 style)", skin_label("classic_e2"), "[OK / ◄ ►] zmień",
+            "Skórka wizualna (5 stylów)", skin_label("classic_e2"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.infobar_style_field = TVSettingField(
-            "Styl dolnego Infobaru (4 style)", infobar_style_label("auto"), "[OK / ◄ ►] zmień",
+            "Styl dolnego Infobaru (5 stylów)", infobar_style_label("auto"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.infobar_picon_mode_field = TVSettingField(
-            "Pikony w Infobarze E2TV MetrixHD", infobar_picon_mode_label("picon"), "[OK / ◄ ►] zmień",
+            "Pikony w Infobarze MetrixHD / Glass", infobar_picon_mode_label("picon"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.hud_style_field = TVSettingField(
@@ -3830,7 +3958,7 @@ class SettingsScreen(Screen):
             self.IDX_IP: ("──  DEKODER PODSTAWOWY  ──", C_CYAN),
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v2.8)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v2.9)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):
@@ -3867,6 +3995,7 @@ class SettingsScreen(Screen):
             bg=(0.022, 0.030, 0.048, 0.96), border=C_BORDER_SUB, radius=10,
             orientation="vertical", size_hint_x=0.49, padding=dp(9), spacing=dp(6),
         )
+        self._right_col = right_col
         self.pad_title = make_label("Edycja: Adres IP dekodera podstawowego", 13, C_MINT, halign="center",
                                     bold=True, size_hint_y=None, height=dp(20))
         right_col.add_widget(self.pad_title)
@@ -3904,6 +4033,24 @@ class SettingsScreen(Screen):
         self.add_widget(outer)
 
         self._rebuild_keyboard("123")
+
+    def apply_theme(self, tm):
+        self._theme = tm
+        if not tm:
+            return
+        is_fl = tm.is_frameless()
+        rad = tm.metric("radius_panel", 14.0)
+        lw = tm.metric("border_width", 1.3)
+        if is_fl:
+            self._card.apply_theme_style(bg=tm.color("bg_panel"), border=(0, 0, 0, 0), radius=rad, lw=0.0)
+            self._right_col.apply_theme_style(bg=tm.color("bg_card"), border=(0, 0, 0, 0), radius=max(2.0, rad - 1.5), lw=0.0)
+        else:
+            self._card.apply_theme_style(bg=(0.032, 0.042, 0.064, 1), border=C_CYAN, radius=14, lw=1.3)
+            self._right_col.apply_theme_style(bg=(0.022, 0.030, 0.048, 0.96), border=C_BORDER_SUB, radius=10, lw=1.0)
+        for fld in self.fields:
+            if hasattr(fld, "set_frameless"):
+                fld.set_frameless(is_fl)
+        self._refresh_focus()
 
     def _rebuild_keyboard(self, mode):
         self.kb_mode = mode if mode in self.KB_LAYOUTS else "123"
@@ -4063,46 +4210,63 @@ class SettingsScreen(Screen):
                 editing=(self.zone == "pad" and idx == self.active_edit_idx and idx in self.EDITABLE_FIELDS),
             )
 
+        is_fl = bool(self._theme and self._theme.is_frameless())
         for idx, btn, base_bg, foc_bg, acc in (
             (self.IDX_BTN_SAVE, self.save_btn, (0.08, 0.26, 0.20, 0.95), (0.14, 0.44, 0.34, 0.98), C_MINT),
             (self.IDX_BTN_CANCEL, self.cancel_btn, (0.08, 0.09, 0.12, 0.95), C_FOCUS_BG, C_MUTED),
             (self.IDX_BTN_EXIT, self.exit_btn, (0.25, 0.07, 0.08, 0.95), (0.56, 0.13, 0.15, 0.98), C_ERROR),
         ):
             focused = (self.zone == "fields" and self.field_idx == idx)
-            btn._bg_col.rgba = foc_bg if focused else base_bg
-            btn._bd_col.rgba = (acc if idx == self.IDX_BTN_EXIT else C_CYAN) if focused else (0.30, 0.35, 0.42, 0.7)
-            btn._bd_line.width = 2.0 if focused else 1.0
-            btn._acc_col.rgba = (acc if idx == self.IDX_BTN_EXIT else C_CYAN) if focused else acc
+            btn._r = dp(2.5 if is_fl else 7)
+            btn._bg_rect.radius = [btn._r]
+            if is_fl:
+                btn._bg_col.rgba = (foc_bg[0], foc_bg[1], foc_bg[2], 0.72) if focused else (base_bg[0], base_bg[1], base_bg[2], 0.42)
+                btn._bd_col.rgba = (0, 0, 0, 0)
+                btn._bd_line.width = 0.01
+            else:
+                btn._bg_col.rgba = foc_bg if focused else base_bg
+                btn._bd_col.rgba = (acc if idx == self.IDX_BTN_EXIT else C_CYAN) if focused else (0.30, 0.35, 0.42, 0.7)
+                btn._bd_line.width = 2.0 if focused else 1.0
+            btn._acc_col.rgba = (acc if idx == self.IDX_BTN_EXIT else C_CYAN) if focused else (0, 0, 0, 0) if is_fl else acc
             btn.lbl.color = (1, 1, 1, 1) if focused else C_WHITE
+            btn._redraw()
 
         for r, row_btns in enumerate(self.pad_rows_btns):
             for c, btn in enumerate(row_btns):
                 key_lbl = self.pad_rows_keys[r][c]
                 focused = (self.zone == "pad" and self.pad_r == r and self.pad_c == c)
+                btn._r = dp(2.5 if is_fl else 7)
+                btn._bg_rect.radius = [btn._r]
                 if focused:
-                    btn._bg_col.rgba = C_FOCUS_BG
-                    btn._bd_col.rgba = C_CYAN
-                    btn._bd_line.width = 2.0
+                    btn._bg_col.rgba = (0.22, 0.58, 0.86, 0.62) if is_fl else C_FOCUS_BG
+                    btn._bd_col.rgba = (0, 0, 0, 0) if is_fl else C_CYAN
+                    btn._bd_line.width = 0.01 if is_fl else 2.0
                     btn.lbl.color = (1, 1, 1, 1)
                 elif r == 0:
                     active_mode = (key_lbl == self.kb_mode)
-                    btn._bg_col.rgba = (0.09, 0.30, 0.24, 0.96) if active_mode else (0.065, 0.082, 0.115, 0.95)
-                    btn._bd_col.rgba = C_MINT if active_mode else (0.28, 0.33, 0.40, 0.65)
-                    btn._bd_line.width = 1.5 if active_mode else 1.0
+                    if is_fl:
+                        btn._bg_col.rgba = (0.14, 0.44, 0.36, 0.55) if active_mode else (0.145, 0.188, 0.265, 0.30)
+                        btn._bd_col.rgba = (0, 0, 0, 0)
+                        btn._bd_line.width = 0.01
+                    else:
+                        btn._bg_col.rgba = (0.09, 0.30, 0.24, 0.96) if active_mode else (0.065, 0.082, 0.115, 0.95)
+                        btn._bd_col.rgba = C_MINT if active_mode else (0.28, 0.33, 0.40, 0.65)
+                        btn._bd_line.width = 1.5 if active_mode else 1.0
                     btn._acc_col.rgba = C_MINT if active_mode else (0, 0, 0, 0)
                     btn.lbl.color = (1, 1, 1, 1) if active_mode else C_GRAY
                 else:
                     if key_lbl == "ZAPISZ":
-                        btn._bg_col.rgba = (0.09, 0.28, 0.22, 0.95)
+                        btn._bg_col.rgba = (0.10, 0.36, 0.28, 0.46) if is_fl else (0.09, 0.28, 0.22, 0.95)
                     elif key_lbl == "WYCZYŚĆ":
-                        btn._bg_col.rgba = (0.22, 0.09, 0.11, 0.95)
+                        btn._bg_col.rgba = (0.36, 0.12, 0.15, 0.46) if is_fl else (0.22, 0.09, 0.11, 0.95)
                     elif key_lbl in ("⌫", "SPC"):
-                        btn._bg_col.rgba = (0.12, 0.14, 0.20, 0.95)
+                        btn._bg_col.rgba = (0.18, 0.22, 0.32, 0.42) if is_fl else (0.12, 0.14, 0.20, 0.95)
                     else:
-                        btn._bg_col.rgba = (0.075, 0.095, 0.135, 0.95)
-                    btn._bd_col.rgba = (0.28, 0.33, 0.40, 0.65)
-                    btn._bd_line.width = 1.0
+                        btn._bg_col.rgba = (0.145, 0.188, 0.265, 0.32) if is_fl else (0.075, 0.095, 0.135, 0.95)
+                    btn._bd_col.rgba = (0, 0, 0, 0) if is_fl else (0.28, 0.33, 0.40, 0.65)
+                    btn._bd_line.width = 0.01 if is_fl else 1.0
                     btn.lbl.color = C_WHITE
+                btn._redraw()
 
         if self.zone == "fields":
             self._scroll_focused_field_into_view()
@@ -5165,6 +5329,7 @@ class EPGScreen(Screen):
 
         info_card = EnigmaFrame(bg=(0.02, 0.03, 0.05, 0.9), border=C_BORDER_SUB, radius=10,
                                 orientation="horizontal", padding=dp(10), spacing=dp(10), size_hint_y=0.35)
+        self._info_card = info_card
         self.left_picon = Image(allow_stretch=True, keep_ratio=True, size_hint_x=0.58, opacity=0)
         info_card.add_widget(self.left_picon)
         info_card.add_widget(make_label(
@@ -5212,7 +5377,7 @@ class EPGScreen(Screen):
 
         sep = Widget(size_hint_y=None, height=dp(1))
         with sep.canvas:
-            Color(*C_BORDER)
+            self._sep_col = Color(*C_BORDER)
             sep_r = Rectangle(pos=sep.pos, size=sep.size)
         sep.bind(pos=lambda i, v: setattr(sep_r, "pos", v), size=lambda i, v: setattr(sep_r, "size", v))
         main_card.add_widget(sep)
@@ -5249,6 +5414,7 @@ class EPGScreen(Screen):
 
         desc_box = EnigmaFrame(bg=(0.018, 0.024, 0.036, 1), border=C_BORDER_SUB, radius=8,
                                padding=(dp(10), dp(6)), size_hint_y=0.28)
+        self._desc_box = desc_box
         self.tbl_desc = make_label("", 13, C_GRAY, valign="top", shorten=False)
         desc_box.add_widget(self.tbl_desc)
         self.table_view.add_widget(desc_box)
@@ -5274,14 +5440,22 @@ class EPGScreen(Screen):
     def apply_theme(self, tm):
         if not tm:
             return
+        self._theme = tm
         ox, oy = tm.overscan()
         pad = tm.layout("panel_padding", 14.0)
         self._root_box.padding = (dp(pad + ox), dp(pad + oy))
         rad = tm.metric("radius_panel", 10.0)
         lw = tm.metric("border_width", 1.0)
+        is_fl = tm.is_frameless()
         grad = tm.panel_gradient_texture()
         self._left_box.apply_theme_style(bg=tm.color("bg_panel"), border=tm.color("border"), radius=rad, lw=lw, grad_tex=grad)
         self._main_card.apply_theme_style(bg=tm.color("bg_panel"), border=tm.color("border"), radius=rad, lw=lw, grad_tex=grad)
+        self.pig_frame.apply_theme_style(bg=(0.01, 0.015, 0.025, 1), border=tm.color("border"), radius=(max(2.0, rad - 2.0) if is_fl else max(6.0, rad - 4.0)), lw=0.0 if is_fl else lw)
+        self._info_card.apply_theme_style(bg=tm.color("bg_card"), border=tm.color("border_sub"), radius=(0.0 if is_fl else max(6.0, rad - 2.0)), lw=0.0 if is_fl else lw)
+        self._desc_box.apply_theme_style(bg=tm.color("bg_card"), border=tm.color("border_sub"), radius=(max(2.0, rad - 1.5) if is_fl else max(6.0, rad - 2.0)), lw=0.0 if is_fl else lw)
+        self._sep_col.rgba = (1.0, 1.0, 1.0, 0.08) if is_fl else tm.color("border")
+        for b in self._lbtn_widgets:
+            b.apply_theme(tm)
         self.left_ev_title.color = tm.color("accent")
         self.hdr_channel.color = tm.color("accent_secondary")
         self.hdr_time.color = tm.color("accent")
@@ -5529,7 +5703,7 @@ class EPGScreen(Screen):
             for i in range(start_i, end_i):
                 ev = events_slice[i]
                 b, d = ev.get("begin_timestamp") or 0, ev.get("duration_sec") or 0
-                row = EPGTableRow(i, self._on_table_row_click)
+                row = EPGTableRow(i, self._on_table_row_click, theme=getattr(self, "_theme", None))
                 row.col1.text = fmt_epg_date_short(b)
                 row.col2.text = f"{fmt_epg_time(b)} - {fmt_epg_time(b + d)}" if b else ""
                 row.col3.text = f"[b]{escape_markup(clean_epg_text(ev.get('title', ''), single_line=True))}[/b]"
@@ -5640,7 +5814,7 @@ class EPGScreen(Screen):
             for idx in range(start_i, end_i):
                 rec = self.multi_rows[idx]
                 ch, ev_now, ev_nxt = rec["ch"], rec["now"], rec["next"]
-                row = EPGTableRow(idx, self._on_table_row_click)
+                row = EPGTableRow(idx, self._on_table_row_click, theme=getattr(self, "_theme", None))
                 row.col1.width, row.col2.width = dp(145), dp(58)
                 row.col1.text = f"{ch['num']}. {clean_epg_text(ch['name'], single_line=True)}"
                 row.col1.color = C_MINT
@@ -6054,7 +6228,7 @@ class EnigmaChannelSelectionScreen(Screen):
         badge2.bind(on_release=lambda *a: self.open_bouquet_modal())
         top_bar.add_widget(badge2)
 
-        picon_box = EnigmaFrame(bg=(0.02, 0.025, 0.035, 1), border=C_BORDER, radius=9,
+        picon_box = EnigmaFrame(bg=(0.02, 0.025, 0.035, 1), border=C_BORDER, radius=0,
                                 padding=dp(5), size_hint_x=None, width=dp(110))
         self.picon_box = picon_box
         self.header_picon = Image(allow_stretch=True, keep_ratio=True, opacity=0)
@@ -6149,12 +6323,16 @@ class EnigmaChannelSelectionScreen(Screen):
 
         rad = tm.metric("radius_panel", 10.0)
         lw = tm.metric("border_width", 1.0)
+        is_fl = tm.is_frameless()
         grad = tm.panel_gradient_texture()
         self.left_box.apply_theme_style(bg=tm.color("bg_panel"), border=tm.color("border"), radius=rad, lw=lw, grad_tex=grad)
-        self.list_wrap.apply_theme_style(bg=tm.color("bg_list"), border=tm.color("border_sub"), radius=max(4.0, rad - 2.0), lw=lw)
-        self.badge1.apply_theme_style(bg=tm.color("bg_card"), border=tm.color("border"), radius=max(4.0, rad - 1.0), lw=lw)
-        self.picon_box.apply_theme_style(bg=tm.color("bg_card"), border=tm.color("border"), radius=max(4.0, rad - 1.0), lw=lw)
-        self.pig_frame.apply_theme_style(bg=(0.01, 0.015, 0.025, 1), border=tm.color("border"), radius=max(4.0, rad - 4.0), lw=lw)
+        self.list_wrap.apply_theme_style(bg=tm.color("bg_list"), border=tm.color("border_sub"), radius=(max(2.0, rad - 1.0) if is_fl else max(4.0, rad - 2.0)), lw=lw)
+        self.badge1.apply_theme_style(bg=tm.color("bg_card"), border=tm.color("border"), radius=(max(2.0, rad - 1.5) if is_fl else max(4.0, rad - 1.0)), lw=lw)
+        self.badge2.apply_theme(tm)
+        self.picon_box.apply_theme_style(bg=tm.color("bg_card"), border=tm.color("border"), radius=0.0, lw=lw)
+        self.pig_frame.apply_theme_style(bg=(0.01, 0.015, 0.025, 1), border=tm.color("border"), radius=(max(2.0, rad - 2.0) if is_fl else max(4.0, rad - 4.0)), lw=lw)
+        for b in self._lbtn_widgets:
+            b.apply_theme(tm)
 
         self.bouquet_lbl.color = tm.color("accent")
         self.sel_ch_lbl.color = tm.color("text_primary")
@@ -6520,6 +6698,7 @@ class EnigmaChannelSelectionScreen(Screen):
             current_skin_name=tm.status_summary() if tm else skin_label("classic_e2"),
             current_infobar_name=tm.infobar_summary() if tm else "Podstawowy (Classic E2)",
             open_on_left=(tm.layout("list_side", "right") == "left") if tm else False,
+            theme=tm,
         )
         m.bind(on_dismiss=lambda *a: setattr(self, "active_modal", None))
         self.active_modal = m
@@ -7571,6 +7750,7 @@ class EnigmaChannelSelectionScreen(Screen):
             current_idx=cur_idx,
             on_select=_on_picked,
             open_on_left=(tm.layout("list_side", "right") == "left") if tm else False,
+            theme=tm,
         )
         modal.bind(on_dismiss=lambda *a: setattr(self, "active_modal", None))
         self.active_modal = modal
@@ -8185,9 +8365,11 @@ class EnigmaTVApp(App):
             ),
             make_req_fn=make_webif_request,
             clean_text_fn=clean_epg_text,
+            picon_manager=self.picon_manager,
             name="recordings",
         )
 
+        self.theme_manager.subscribe(self.settings_screen.apply_theme)
         self.theme_manager.subscribe(self.main_screen.apply_theme)
         self.theme_manager.subscribe(self.epg_screen.apply_theme)
 

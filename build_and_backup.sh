@@ -43,8 +43,15 @@ if [[ ! -f "$VENV_ACTIVATE" ]]; then
 fi
 # shellcheck disable=SC1090
 source "$VENV_ACTIVATE"
-echo "[1/5] Sprawdzanie składni main.py i p4a_hook.py..."
-python3 -m py_compile "$APP_DIR/main.py" "$APP_DIR/p4a_hook.py"
+shopt -s nullglob
+PY_FILES=("$APP_DIR"/*.py)
+shopt -u nullglob
+if (( ${#PY_FILES[@]} == 0 )); then
+    echo "[BŁĄD] Brak plików *.py w $APP_DIR"
+    exit 1
+fi
+echo "[1/5] Sprawdzanie składni plików Pythona (${#PY_FILES[@]}): ${PY_FILES[*]##*/}"
+python3 -m py_compile "${PY_FILES[@]}"
 
 # 3. Wyklucz backup_v<VER> z buildozer.spec i .gitignore
 echo "[2/5] Aktualizacja wykluczeń ($BNAME) w buildozer.spec i .gitignore..."
@@ -97,7 +104,11 @@ echo "[4/5] Tworzenie backupu w $BDIR..."
 rm -rf "$BDIR"
 mkdir -p "$BDIR/p4a_patches"
 
-for f in main.py buildozer.spec p4a_hook.py icon.png banner.png presplash.png build_and_backup.sh; do
+for f in "${PY_FILES[@]}"; do
+    [[ -f "$f" ]] && cp -a "$f" "$BDIR/"
+done
+
+for f in buildozer.spec icon.png banner.png presplash.png build_and_backup.sh README.md; do
     [[ -f "$APP_DIR/$f" ]] && cp -a "$APP_DIR/$f" "$BDIR/"
 done
 

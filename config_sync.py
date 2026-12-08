@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v2.8 — Eksport i import ustawień + skórek użytkownika skin_userXX.json (JSON / QR / LAN).
+Enigma2 TV v2.9 — Eksport i import ustawień + skórek użytkownika skin_userXX.json (JSON / QR / LAN).
 
 Funkcje:
   - Atomowy eksport i import pełnej konfiguracji do/z pliku JSON (enigma_backup.json).
@@ -45,7 +45,7 @@ BACKUP_FILENAME = "enigma_backup.json"
 SKINS_BUNDLE_FILENAME = "enigma_skins_bundle.json"
 DEFAULT_LAN_PORT = 8765
 
-# Dozwolone klucze konfiguracji (zgodne z v2.5–v2.8)
+# Dozwolone klucze konfiguracji (zgodne z v2.5–v2.9)
 ALLOWED_CONFIG_KEYS = {
     "ip", "web_port", "stream_port", "username", "password", "stream_auth",
     "backup_ip", "backup_web_port", "backup_stream_port",
@@ -420,7 +420,7 @@ def sanitize_imported_config(raw_obj):
 class ConfigBackupManager:
     """Obsługuje zapis/odczyt pliku enigma_backup.json, paczek skin_user*.json i import po LAN."""
 
-    def __init__(self, user_data_dir="", app_version="2.8"):
+    def __init__(self, user_data_dir="", app_version="2.9"):
         self.user_data_dir = user_data_dir or ""
         self.app_version = app_version
 
@@ -575,7 +575,7 @@ _WEB_UI_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Enigma2 TV v2.8 — Backup i transfer LAN (Ustawienia + Skórki)</title>
+<title>Enigma2 TV v2.9 — Backup i transfer LAN (Ustawienia + Skórki)</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
          background: #0b101b; color: #eef3fa; margin: 0; padding: 16px; }
@@ -610,7 +610,7 @@ _WEB_UI_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="card">
-    <h1>Enigma2 TV v2.8 — Kopia i transfer przez LAN</h1>
+    <h1>Enigma2 TV v2.9 — Kopia i transfer przez LAN</h1>
     <p>Pobierz lub wgraj ustawienia aplikacji (<b>enigma_backup.json</b>) oraz własne skórki użytkownika (<b>skin_user.json</b> i sloty <b>skin_user01.json – skin_user16.json</b> z parametrami Infobaru).</p>
     <a class="btn" href="/download">Pobierz enigma_backup.json</a>
     <a class="btn btn-purple" href="/skins/download-all">Pobierz wszystkie skórki (paczka JSON)</a>
@@ -990,14 +990,16 @@ def _mk_lbl(text="", font_size=13.5, color=(0.95, 0.96, 0.98, 1), halign="left",
 
 
 class _SyncBtn(ButtonBehavior, BoxLayout):
-    def __init__(self, text, accent=(0.40, 0.78, 0.96, 1), font_size=13.5, **kwargs):
+    def __init__(self, text, accent=(0.40, 0.78, 0.96, 1), font_size=13.5, frameless=False, **kwargs):
         super().__init__(padding=(dp(12), dp(4)), **kwargs)
         self._accent = accent
+        self._frameless = bool(frameless)
+        self._r = dp(2.5 if self._frameless else 7)
         with self.canvas.before:
-            self._bg_col = Color(0.07, 0.09, 0.13, 0.95)
-            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(7)])
-            self._bd_col = Color(0.28, 0.34, 0.42, 0.70)
-            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(7)), width=1.0)
+            self._bg_col = Color(0.14, 0.18, 0.26, 0.36) if self._frameless else Color(0.07, 0.09, 0.13, 0.95)
+            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[self._r])
+            self._bd_col = Color(0, 0, 0, 0) if self._frameless else Color(0.28, 0.34, 0.42, 0.70)
+            self._bd_line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, self._r), width=0.01 if self._frameless else 1.0)
             self._acc_col = Color(*accent)
             self._acc_rect = Rectangle(pos=self.pos, size=(0, 0))
         self.bind(pos=self._redraw, size=self._redraw)
@@ -1006,20 +1008,30 @@ class _SyncBtn(ButtonBehavior, BoxLayout):
 
     def set_focus(self, focused, danger=False):
         if focused:
-            self._bg_col.rgba = (0.56, 0.13, 0.15, 0.98) if danger else (0.12, 0.34, 0.54, 0.98)
-            self._bd_col.rgba = (0.95, 0.35, 0.35, 1) if danger else self._accent
-            self._bd_line.width = 2.0
+            if self._frameless:
+                self._bg_col.rgba = (0.56, 0.13, 0.15, 0.78) if danger else (0.22, 0.58, 0.86, 0.54)
+                self._bd_col.rgba = (0, 0, 0, 0)
+                self._bd_line.width = 0.01
+            else:
+                self._bg_col.rgba = (0.56, 0.13, 0.15, 0.98) if danger else (0.12, 0.34, 0.54, 0.98)
+                self._bd_col.rgba = (0.95, 0.35, 0.35, 1) if danger else self._accent
+                self._bd_line.width = 2.0
             self.lbl.color = (1, 1, 1, 1)
         else:
-            self._bg_col.rgba = (0.07, 0.09, 0.13, 0.95)
-            self._bd_col.rgba = (0.28, 0.34, 0.42, 0.65)
-            self._bd_line.width = 1.0
+            if self._frameless:
+                self._bg_col.rgba = (0.14, 0.18, 0.26, 0.34)
+                self._bd_col.rgba = (0, 0, 0, 0)
+                self._bd_line.width = 0.01
+            else:
+                self._bg_col.rgba = (0.07, 0.09, 0.13, 0.95)
+                self._bd_col.rgba = (0.28, 0.34, 0.42, 0.65)
+                self._bd_line.width = 1.0
             self.lbl.color = (0.92, 0.95, 0.98, 1)
 
     def _redraw(self, *args):
         self._bg_rect.pos = self.pos
         self._bg_rect.size = self.size
-        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(7))
+        self._bd_line.rounded_rectangle = (self.x, self.y, self.width, self.height, self._r)
         self._acc_rect.pos = (self.x + dp(3), self.y + dp(5))
         self._acc_rect.size = (dp(3), max(0, self.height - dp(10)))
 
@@ -1063,17 +1075,19 @@ class ConfigBackupModal(ModalView):
         self.pad_c = 0
         self.pad_btns = []
 
+        is_fl = bool(theme and theme.is_frameless())
+        self._frameless = is_fl
         acc = theme.color("accent") if theme else (0.40, 0.78, 0.96, 1)
         acc2 = theme.color("accent_secondary") if theme else (0.34, 0.80, 0.62, 1)
-        bg = theme.color("bg_card") if theme else (0.030, 0.038, 0.056, 0.99)
+        bg = (0.045, 0.065, 0.105, 0.92) if is_fl else (theme.color("bg_card") if theme else (0.030, 0.038, 0.056, 0.99))
         rad = dp(theme.metric("radius_panel", 14.0) if theme else 14.0)
 
         frame = BoxLayout(orientation="vertical", padding=(dp(20), dp(14)), spacing=dp(8))
         with frame.canvas.before:
             Color(*bg)
             self._f_rect = RoundedRectangle(pos=frame.pos, size=frame.size, radius=[rad])
-            Color(*acc)
-            self._f_line = Line(rounded_rectangle=(frame.x, frame.y, frame.width, frame.height, rad), width=1.6)
+            Color(0, 0, 0, 0) if is_fl else Color(*acc)
+            self._f_line = Line(rounded_rectangle=(frame.x, frame.y, frame.width, frame.height, rad), width=0.01 if is_fl else 1.6)
         frame.bind(pos=self._redraw_frame, size=self._redraw_frame)
         self._frame = frame
         self._f_rad = rad
@@ -1086,11 +1100,11 @@ class ConfigBackupModal(ModalView):
         body = BoxLayout(orientation="horizontal", spacing=dp(16))
 
         left = BoxLayout(orientation="vertical", size_hint_x=0.52, spacing=dp(8))
-        self.btn_export = _SyncBtn("1. Eksportuj ustawienia do pliku JSON", accent=acc2, size_hint_y=None, height=dp(44))
-        self.btn_import = _SyncBtn("2. Importuj ustawienia z pliku JSON", accent=acc, size_hint_y=None, height=dp(44))
-        self.btn_lan = _SyncBtn("3. Serwer LAN + Kod QR (Ustawienia i Skórki)", accent=(0.94, 0.78, 0.20, 1), size_hint_y=None, height=dp(44))
-        self.btn_pull = _SyncBtn("4. Pobierz ustawienia i skórki z innego TV (IP)", accent=(0.76, 0.56, 1.0, 1), size_hint_y=None, height=dp(44))
-        self.btn_close = _SyncBtn("Zamknij", accent=(0.60, 0.65, 0.72, 1), size_hint_y=None, height=dp(42))
+        self.btn_export = _SyncBtn("1. Eksportuj ustawienia do pliku JSON", accent=acc2, frameless=is_fl, size_hint_y=None, height=dp(44))
+        self.btn_import = _SyncBtn("2. Importuj ustawienia z pliku JSON", accent=acc, frameless=is_fl, size_hint_y=None, height=dp(44))
+        self.btn_lan = _SyncBtn("3. Serwer LAN + Kod QR (Ustawienia i Skórki)", accent=(0.94, 0.78, 0.20, 1), frameless=is_fl, size_hint_y=None, height=dp(44))
+        self.btn_pull = _SyncBtn("4. Pobierz ustawienia i skórki z innego TV (IP)", accent=(0.76, 0.56, 1.0, 1), frameless=is_fl, size_hint_y=None, height=dp(44))
+        self.btn_close = _SyncBtn("Zamknij", accent=(0.60, 0.65, 0.72, 1), frameless=is_fl, size_hint_y=None, height=dp(42))
 
         self.btn_export.bind(on_release=lambda *a: self._do_export_file())
         self.btn_import.bind(on_release=lambda *a: self._do_import_file())
@@ -1166,7 +1180,7 @@ class ConfigBackupModal(ModalView):
             rb = []
             for c, kl in enumerate(row_keys):
                 fs = 12 if len(kl) > 2 else 16
-                btn = _SyncBtn(kl, accent=acc2 if kl == "POBIERZ" else acc, font_size=fs)
+                btn = _SyncBtn(kl, accent=acc2 if kl == "POBIERZ" else acc, font_size=fs, frameless=self._frameless)
                 btn.padding = (dp(2), dp(2))
                 btn.bind(on_release=lambda *a, rr=r, cc=c: self._on_pad_key(rr, cc))
                 grid.add_widget(btn)

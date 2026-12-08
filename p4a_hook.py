@@ -469,7 +469,9 @@ public class TvVlcController {
     private static TextView topHudText;
     private static volatile String skinInfobarStyle = "classic";
     private static volatile String skinInfobarPiconType = "picon";
+    private static volatile boolean skinFrameless = false;
     private static volatile boolean skinHudMatchMetrix = false;
+    private static volatile boolean skinHudMatchGlass = false;
     private static volatile float skinIbRadiusDp = -1f;
     private static volatile float skinIbMarginXDp = -1f;
     private static volatile float skinIbMarginBottomDp = -1f;
@@ -981,7 +983,7 @@ public class TvVlcController {
 
         qzPiconWrap = new FrameLayout(a);
         qzPiconWrap.setBackground(makeRoundedBg(
-                Color.argb(180, 14, 20, 32), Color.argb(110, 90, 115, 140), 1, dp(a, 6)));
+                Color.argb(180, 14, 20, 32), Color.argb(110, 90, 115, 140), 1, 0f));
         qzPiconWrap.setPadding(dp(a, 4), dp(a, 3), dp(a, 4), dp(a, 3));
         qzPicon = new ImageView(a);
         qzPicon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -1121,6 +1123,7 @@ public class TvVlcController {
 
     private static float resolveInfobarMarginXDp() {
         if (skinIbMarginXDp >= 0f) return skinIbMarginXDp;
+        if ("glass".equals(skinInfobarStyle)) return 22f;
         if ("metrix".equals(skinInfobarStyle)) return 18f;
         if ("zzpicon".equals(skinInfobarStyle)) return 22f;
         if ("modern".equals(skinInfobarStyle)) return 36f;
@@ -1129,6 +1132,7 @@ public class TvVlcController {
 
     private static float resolveInfobarMarginBottomDp() {
         if (skinIbMarginBottomDp >= 0f) return skinIbMarginBottomDp;
+        if ("glass".equals(skinInfobarStyle)) return 16f;
         if ("metrix".equals(skinInfobarStyle)) return 14f;
         if ("modern".equals(skinInfobarStyle)) return 24f;
         return 18f;
@@ -1136,6 +1140,7 @@ public class TvVlcController {
 
     private static float resolveInfobarRadiusDp() {
         if (skinIbRadiusDp >= 0f) return skinIbRadiusDp;
+        if ("glass".equals(skinInfobarStyle)) return 5.0f;
         if ("metrix".equals(skinInfobarStyle)) return 2f;
         if ("compact".equals(skinInfobarStyle)) return 6f;
         return Math.max(2f, skinRadiusDp);
@@ -1360,9 +1365,10 @@ public class TvVlcController {
         }
         tv.setText(text);
         tv.setTextColor(txtCol);
-        float rad = (a != null) ? dp(a, 2f) : 2f;
-        int stPx = (a != null) ? Math.max(1, dp(a, 0.9f)) : 1;
-        tv.setBackground(makeRoundedBg(fillCol, borderCol, borderCol == 0 ? 0 : stPx, rad));
+        boolean glassChips = "glass".equals(skinInfobarStyle);
+        float rad = (a != null) ? dp(a, glassChips ? 1.8f : 2f) : (glassChips ? 2f : 2f);
+        int stPx = (glassChips || borderCol == 0) ? 0 : ((a != null) ? Math.max(1, dp(a, 0.9f)) : 1);
+        tv.setBackground(makeRoundedBg(fillCol, stPx == 0 ? 0 : borderCol, stPx, rad));
         tv.setVisibility(View.VISIBLE);
     }
 
@@ -1373,21 +1379,27 @@ public class TvVlcController {
         boolean isPicon = "picon".equals(skinInfobarStyle);
         boolean isZZPicon = "zzpicon".equals(skinInfobarStyle);
         boolean isMetrix = "metrix".equals(skinInfobarStyle);
-        boolean metrixUsesZZ = isMetrix && "zzpicon".equals(skinInfobarPiconType);
+        boolean isGlass = "glass".equals(skinInfobarStyle);
+        boolean isModernBar = isMetrix || isGlass;
+        boolean usesZZ = isZZPicon || (isModernBar && "zzpicon".equals(skinInfobarPiconType));
         boolean hudMetrix = isMetrix && skinHudMatchMetrix;
+        boolean hudGlass = (isGlass || skinFrameless || skinHudMatchGlass) && !hudMetrix;
+        boolean framelessOsd = isGlass || skinFrameless;
 
         if (infobar != null) {
             float rad = resolveInfobarRadiusDp();
-            int strokePx = Math.max(1, dp(a, isMetrix ? 1.0f : (isModern ? 1.0f : 1.2f)));
+            int strokePx = isGlass ? 0 : Math.max(1, dp(a, isMetrix ? 1.0f : (isModern ? 1.0f : 1.2f)));
             int bgCol = colInfobarBg;
-            int bdCol = isMetrix
-                    ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
-                    : colInfobarBorder;
+            int bdCol = isGlass
+                    ? 0
+                    : (isMetrix
+                        ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
+                        : colInfobarBorder);
             infobar.setBackground(makeRoundedBg(bgCol, bdCol, strokePx, dp(a, rad)));
 
-            int padH = dp(a, isCompact ? 14f : (isMetrix ? 18f : (isModern ? 20f : 16f)));
-            int padTop = dp(a, isMetrix ? 0f : (isCompact ? 7f : (isModern ? 13f : 10f)));
-            int padBot = dp(a, isCompact ? 6f : (isMetrix ? 9f : (isModern ? 11f : 8f)));
+            int padH = dp(a, isCompact ? 14f : (isGlass ? 20f : (isMetrix ? 18f : (isModern ? 20f : 16f))));
+            int padTop = dp(a, isMetrix ? 0f : (isGlass ? 11f : (isCompact ? 7f : (isModern ? 13f : 10f))));
+            int padBot = dp(a, isCompact ? 6f : (isGlass ? 10f : (isMetrix ? 9f : (isModern ? 11f : 8f))));
             infobar.setPadding(padH, padTop, padH, padBot);
 
             FrameLayout.LayoutParams ibLp = (FrameLayout.LayoutParams) infobar.getLayoutParams();
@@ -1418,26 +1430,27 @@ public class TvVlcController {
             if (ibChannel != null) {
                 ibChannel.setTextColor(colAccent);
                 ibChannel.setTextSize(TypedValue.COMPLEX_UNIT_SP,
-                        (isMetrix ? 21.0f : (isCompact ? 17.5f : 20.0f)) * skinFontScale);
+                        (isModernBar ? 28.0f : (isCompact ? 17.5f : 20.0f)) * skinFontScale);
+                ibChannel.setPadding(0, 0, isModernBar ? dp(a, 12f) : 0, 0);
             }
             if (ibClock != null) {
                 ibClock.setTextColor(colTextPrimary);
                 ibClock.setTextSize(TypedValue.COMPLEX_UNIT_SP,
-                        (isMetrix ? 23.5f : 16.5f) * skinFontScale);
+                        (isModernBar ? 23.5f : 16.5f) * skinFontScale);
                 ibClock.setVisibility((badgeClock && skinIbShowClock) ? View.VISIBLE : View.GONE);
             }
             if (ibClockSub != null) {
                 ibClockSub.setTextColor(colTextSecondary);
                 ibClockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f * skinFontScale);
-                ibClockSub.setVisibility((isMetrix && badgeClock && skinIbShowClock) ? View.VISIBLE : View.GONE);
+                ibClockSub.setVisibility((isModernBar && badgeClock && skinIbShowClock) ? View.VISIBLE : View.GONE);
             }
             if (ibLiveBadge != null) {
-                ibLiveBadge.setVisibility((isMetrix && skinIbShowBadgesBar) ? View.GONE : View.VISIBLE);
+                ibLiveBadge.setVisibility((isModernBar && skinIbShowBadgesBar) ? View.GONE : View.VISIBLE);
             }
             if (ibNowTime != null) ibNowTime.setTextColor(colAccent);
             if (ibNowTitle != null) {
                 ibNowTitle.setTextColor(colTextPrimary);
-                ibNowTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, (isMetrix ? 16.5f : 16.0f) * skinFontScale);
+                ibNowTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, (isModernBar ? 16.5f : 16.0f) * skinFontScale);
             }
             if (ibNowRem != null) ibNowRem.setTextColor(colAccent);
             if (ibNextTime != null) ibNextTime.setTextColor(colTextSecondary);
@@ -1445,33 +1458,37 @@ public class TvVlcController {
             if (ibNextDur != null) ibNextDur.setTextColor(colTextMuted);
             if (ibProgBarView != null) {
                 ibProgBarView.setBackground(makeRoundedBg(
-                        Color.argb(180, 28, 36, 48),
-                        isMetrix ? Color.argb(70, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)) : Color.argb(100, 100, 120, 140),
-                        1,
-                        dp(a, isMetrix ? 1f : 3f)));
+                        isGlass ? Color.argb(54, 255, 255, 255) : Color.argb(180, 28, 36, 48),
+                        isGlass ? 0 : (isMetrix ? Color.argb(70, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)) : Color.argb(100, 100, 120, 140)),
+                        isGlass ? 0 : 1,
+                        dp(a, (isMetrix || isGlass) ? 1f : 3f)));
             }
             if (ibStreamInfo != null) {
                 ibStreamInfo.setTextColor(colTextSecondary);
                 ibStreamInfo.setMaxLines(isCompact ? 1 : 2);
-                ibStreamInfo.setVisibility((isMetrix && skinIbShowBadgesBar) ? View.GONE : View.VISIBLE);
+                ibStreamInfo.setVisibility((isModernBar && skinIbShowBadgesBar) ? View.GONE : View.VISIBLE);
             }
             if (ibMetrixBadgesBar != null) {
-                ibMetrixBadgesBar.setVisibility((isMetrix && skinIbShowBadgesBar) ? View.VISIBLE : View.GONE);
+                ibMetrixBadgesBar.setVisibility((isModernBar && skinIbShowBadgesBar) ? View.VISIBLE : View.GONE);
             }
             if (ibHint != null) {
                 ibHint.setTextColor(colTextMuted);
                 ibHint.setVisibility((isCompact || !skinIbShowHint) ? View.GONE : View.VISIBLE);
             }
             if (ibSep1View != null) {
-                ibSep1View.setBackgroundColor(isMetrix
-                        ? Color.argb(75, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
-                        : colInfobarBorder);
+                ibSep1View.setBackgroundColor(isGlass
+                        ? Color.argb(28, 255, 255, 255)
+                        : (isMetrix
+                            ? Color.argb(75, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
+                            : colInfobarBorder));
                 ibSep1View.setVisibility(isCompact ? View.GONE : View.VISIBLE);
             }
             if (ibSep2View != null) {
-                ibSep2View.setBackgroundColor(isMetrix
-                        ? Color.argb(65, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
-                        : Color.argb(70, 120, 145, 170));
+                ibSep2View.setBackgroundColor(isGlass
+                        ? Color.argb(22, 255, 255, 255)
+                        : (isMetrix
+                            ? Color.argb(65, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
+                            : Color.argb(70, 120, 145, 170)));
             }
             if (ibNextRowView != null) {
                 ibNextRowView.setVisibility((isCompact || vodMode || !skinIbShowNextEpg) ? View.GONE : View.VISIBLE);
@@ -1483,11 +1500,11 @@ public class TvVlcController {
                         plp.width = dp(a, 212f);
                         plp.height = dp(a, 90f);
                         plp.rightMargin = dp(a, 16f);
-                    } else if (metrixUsesZZ) {
+                    } else if (usesZZ) {
                         plp.width = dp(a, 204f);
                         plp.height = dp(a, 87f);
                         plp.rightMargin = dp(a, 16f);
-                    } else if (isMetrix) {
+                    } else if (isModernBar) {
                         plp.width = dp(a, 132f);
                         plp.height = dp(a, 78f);
                         plp.rightMargin = dp(a, 16f);
@@ -1507,29 +1524,32 @@ public class TvVlcController {
                     ibPiconWrap.setLayoutParams(plp);
                 }
                 ibPiconWrap.setBackground(makeRoundedBg(
-                        isMetrix ? Color.argb(150, 10, 16, 26) : Color.argb(190, 14, 20, 32),
-                        isMetrix ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)) : Color.argb(120, 90, 115, 140),
-                        1,
-                        dp(a, isMetrix ? 2f : 8f)));
+                        isGlass ? Color.argb(24, 255, 255, 255) : (isMetrix ? Color.argb(150, 10, 16, 26) : Color.argb(190, 14, 20, 32)),
+                        isGlass ? 0 : (isMetrix ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)) : Color.argb(120, 90, 115, 140)),
+                        isGlass ? 0 : 1,
+                        0f));
                 ibPiconWrap.setPadding(
-                        dp(a, (isZZPicon || metrixUsesZZ) ? 4f : 6f),
-                        dp(a, (isZZPicon || metrixUsesZZ) ? 3f : 5f),
-                        dp(a, (isZZPicon || metrixUsesZZ) ? 4f : 6f),
-                        dp(a, (isZZPicon || metrixUsesZZ) ? 3f : 5f));
+                        dp(a, usesZZ ? 4f : 6f),
+                        dp(a, usesZZ ? 3f : 5f),
+                        dp(a, usesZZ ? 4f : 6f),
+                        dp(a, usesZZ ? 3f : 5f));
                 if (!badgePicon || isCompact) {
                     ibPiconWrap.setVisibility(View.GONE);
                 }
             }
         }
         if (topHudBar != null) {
-            float hudRad = hudMetrix ? resolveInfobarRadiusDp() : Math.min(12f, skinRadiusDp);
+            float hudRad = hudMetrix ? resolveInfobarRadiusDp() : (hudGlass ? 3.5f : Math.min(12f, skinRadiusDp));
             int hudBgCol = hudMetrix ? colInfobarBg : colHudBg;
-            int hudBdCol = hudMetrix
-                    ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
-                    : colInfobarBorder;
-            topHudBar.setBackground(makeRoundedBg(hudBgCol, hudBdCol, Math.max(1, dp(a, 1.0f)), dp(a, hudRad)));
-            int hPadH = dp(a, hudMetrix ? 18f : 16f);
-            topHudBar.setPadding(hPadH, hudMetrix ? 0 : dp(a, 6f), hPadH, dp(a, 6f));
+            int hudBdCol = hudGlass
+                    ? 0
+                    : (hudMetrix
+                        ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
+                        : colInfobarBorder);
+            int hudStroke = hudGlass ? 0 : Math.max(1, dp(a, 1.0f));
+            topHudBar.setBackground(makeRoundedBg(hudBgCol, hudBdCol, hudStroke, dp(a, hudRad)));
+            int hPadH = dp(a, (hudMetrix || hudGlass) ? 18f : 16f);
+            topHudBar.setPadding(hPadH, hudMetrix ? 0 : dp(a, hudGlass ? 8f : 6f), hPadH, dp(a, hudGlass ? 8f : 6f));
             if (topHudAccentBar != null) {
                 if (hudMetrix) {
                     topHudAccentBar.setBackgroundColor(colAccent);
@@ -1563,7 +1583,17 @@ public class TvVlcController {
         }
         if (quickZapBar != null) {
             quickZapBar.setBackground(makeRoundedBg(
-                    colInfobarBg, colInfobarBorder, Math.max(1, dp(a, 1.2f)), dp(a, Math.max(8f, skinRadiusDp))));
+                    colInfobarBg,
+                    framelessOsd ? 0 : colInfobarBorder,
+                    framelessOsd ? 0 : Math.max(1, dp(a, 1.2f)),
+                    dp(a, framelessOsd ? 4.0f : Math.max(8f, skinRadiusDp))));
+            if (qzPiconWrap != null) {
+                qzPiconWrap.setBackground(makeRoundedBg(
+                        framelessOsd ? Color.argb(24, 255, 255, 255) : Color.argb(180, 14, 20, 32),
+                        framelessOsd ? 0 : Color.argb(110, 90, 115, 140),
+                        framelessOsd ? 0 : 1,
+                        0f));
+            }
             FrameLayout.LayoutParams qzLp = (FrameLayout.LayoutParams) quickZapBar.getLayoutParams();
             if (qzLp != null) {
                 qzLp.bottomMargin = dp(a, 22f + skinOverscanYDp);
@@ -1574,12 +1604,22 @@ public class TvVlcController {
             if (qzRem != null) qzRem.setTextColor(colTextSecondary);
         }
         if (trackPanel != null) {
+            int tpBg = framelessOsd ? Color.argb(205, 8, 12, 20) : colInfobarBg;
             trackPanel.setBackground(makeRoundedBg(
-                    colInfobarBg, colAccent, Math.max(2, dp(a, 1.5f)), dp(a, Math.max(6f, skinRadiusDp))));
+                    tpBg,
+                    framelessOsd ? 0 : colAccent,
+                    framelessOsd ? 0 : Math.max(2, dp(a, 1.5f)),
+                    dp(a, framelessOsd ? 5.0f : Math.max(6f, skinRadiusDp))));
+            if (trackTitleView != null) {
+                trackTitleView.setTextColor(colAccent);
+            }
         }
         if (topPill != null) {
             topPill.setBackground(makeRoundedBg(
-                    colInfobarBg, colAccentSec, Math.max(2, dp(a, 1.2f)), dp(a, Math.min(14f, Math.max(6f, skinRadiusDp)))));
+                    framelessOsd ? Color.argb(202, 8, 13, 22) : colInfobarBg,
+                    framelessOsd ? 0 : colAccentSec,
+                    framelessOsd ? 0 : Math.max(2, dp(a, 1.2f)),
+                    dp(a, framelessOsd ? 3.5f : Math.min(14f, Math.max(6f, skinRadiusDp)))));
             FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) topPill.getLayoutParams();
             if (plp != null) {
                 plp.topMargin = dp(a, (shouldShowTopHud() ? 48f : 24f) + skinOverscanYDp);
@@ -1592,9 +1632,11 @@ public class TvVlcController {
         if (skinJson == null || skinJson.trim().isEmpty()) return;
         try {
             JSONObject obj = new JSONObject(skinJson);
+            skinFrameless = obj.optBoolean("frameless", false);
             skinInfobarStyle = obj.optString("infobar_style", "classic");
             skinInfobarPiconType = obj.optString("infobar_picon_type", "picon");
             skinHudMatchMetrix = obj.optBoolean("hud_match_metrix", "metrix".equals(skinInfobarStyle));
+            skinHudMatchGlass = obj.optBoolean("hud_match_glass", "glass".equals(skinInfobarStyle) || skinFrameless);
             JSONObject ibObj = obj.optJSONObject("infobar");
             if (ibObj != null) {
                 skinIbRadiusDp = (float) ibObj.optDouble("radius_dp", -1.0);
@@ -1606,6 +1648,8 @@ public class TvVlcController {
                 skinIbShowBadgesBar = ibObj.optBoolean("show_badges_bar", true);
                 skinIbShowHint = ibObj.optBoolean("show_hint", true);
                 skinHudMatchMetrix = ibObj.optBoolean("hud_match_style", true) && "metrix".equals(skinInfobarStyle);
+                skinHudMatchGlass = ibObj.optBoolean("hud_match_style", true)
+                        && ("glass".equals(skinInfobarStyle) || skinFrameless) && !skinHudMatchMetrix;
             } else {
                 skinIbRadiusDp = -1f;
                 skinIbMarginXDp = -1f;
@@ -2158,7 +2202,7 @@ public class TvVlcController {
                 Color.argb(190, 14, 20, 32),
                 Color.argb(120, 90, 115, 140),
                 1,
-                dp(a, 8)
+                0f
         ));
         ibPiconWrap.setPadding(dp(a, 6), dp(a, 5), dp(a, 6), dp(a, 5));
 
@@ -2435,6 +2479,7 @@ public class TvVlcController {
 
         buildInfobarUi(activity, content);
         buildTrackMenuUi(activity, content);
+        applySkinStyleUi(activity);
     }
 
     private static IMedia.Track[] getFreshTracks(IMedia m) {
@@ -2697,7 +2742,23 @@ public class TvVlcController {
         tabAudioBtn.setText("AUDIO (" + audioRealCount + ")");
         tabSubBtn.setText("NAPISY (" + subRealCount + ")");
 
-        if (trackTab == 0) {
+        boolean framelessTrack = skinFrameless || "glass".equals(skinInfobarStyle);
+        if (framelessTrack) {
+            int activeAudioFill = Color.argb(82, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent));
+            int activeSubFill = Color.argb(82, Color.red(colAccentSec), Color.green(colAccentSec), Color.blue(colAccentSec));
+            int idleFill = Color.argb(26, 255, 255, 255);
+            if (trackTab == 0) {
+                tabAudioBtn.setBackground(makeRoundedBg(activeAudioFill, 0, 0, dp(a, 3)));
+                tabAudioBtn.setTextColor(Color.WHITE);
+                tabSubBtn.setBackground(makeRoundedBg(idleFill, 0, 0, dp(a, 3)));
+                tabSubBtn.setTextColor(Color.rgb(175, 190, 208));
+            } else {
+                tabSubBtn.setBackground(makeRoundedBg(activeSubFill, 0, 0, dp(a, 3)));
+                tabSubBtn.setTextColor(Color.WHITE);
+                tabAudioBtn.setBackground(makeRoundedBg(idleFill, 0, 0, dp(a, 3)));
+                tabAudioBtn.setTextColor(Color.rgb(175, 190, 208));
+            }
+        } else if (trackTab == 0) {
             tabAudioBtn.setBackground(makeRoundedBg(Color.rgb(24, 92, 148), Color.rgb(102, 206, 250), Math.max(2, dp(a, 1.3f)), dp(a, 8)));
             tabAudioBtn.setTextColor(Color.WHITE);
             tabSubBtn.setBackground(makeRoundedBg(Color.argb(180, 20, 26, 38), Color.argb(110, 80, 96, 118), 1, dp(a, 8)));
@@ -2737,10 +2798,25 @@ public class TvVlcController {
         int accColor = (trackTab == 0) ? Color.rgb(102, 206, 250) : Color.rgb(76, 224, 138);
         int focBg = (trackTab == 0) ? Color.rgb(28, 86, 138) : Color.rgb(24, 104, 78);
 
+        boolean framelessTrack = skinFrameless || "glass".equals(skinInfobarStyle);
+        int glassAcc = (trackTab == 0) ? colAccent : colAccentSec;
         for (int i = 0; i < trackRowViews.size() && i < list.size(); i++) {
             TextView row = trackRowViews.get(i);
             TrackItem item = list.get(i);
-            if (i == trackSelIdx) {
+            if (framelessTrack) {
+                if (i == trackSelIdx) {
+                    int gfoc = Color.argb(86, Color.red(glassAcc), Color.green(glassAcc), Color.blue(glassAcc));
+                    row.setBackground(makeRoundedBg(gfoc, 0, 0, dp(a, 3)));
+                    row.setTextColor(Color.WHITE);
+                } else if (item.active) {
+                    int gact = Color.argb(38, Color.red(glassAcc), Color.green(glassAcc), Color.blue(glassAcc));
+                    row.setBackground(makeRoundedBg(gact, 0, 0, dp(a, 3)));
+                    row.setTextColor(glassAcc);
+                } else {
+                    row.setBackground(makeRoundedBg(Color.argb(18, 255, 255, 255), 0, 0, dp(a, 3)));
+                    row.setTextColor(item.selectable ? Color.rgb(214, 224, 236) : Color.rgb(138, 150, 166));
+                }
+            } else if (i == trackSelIdx) {
                 row.setBackground(makeRoundedBg(focBg, accColor, Math.max(2, dp(a, 1.5f)), dp(a, 8)));
                 row.setTextColor(Color.WHITE);
             } else if (item.active) {
@@ -2765,6 +2841,15 @@ public class TvVlcController {
 
     private static void showTopPillUi(String msg, int durationMs) {
         if (topPill == null || msg == null || msg.isEmpty()) return;
+        Activity aPill = getActivity();
+        if (aPill != null) {
+            boolean flPill = skinFrameless || "glass".equals(skinInfobarStyle);
+            topPill.setBackground(makeRoundedBg(
+                    flPill ? Color.argb(202, 8, 13, 22) : colInfobarBg,
+                    flPill ? 0 : colAccentSec,
+                    flPill ? 0 : Math.max(2, dp(aPill, 1.2f)),
+                    dp(aPill, flPill ? 3.5f : Math.min(14f, Math.max(6f, skinRadiusDp)))));
+        }
         topPill.setText(msg);
         topPill.setVisibility(View.VISIBLE);
         topPill.bringToFront();
@@ -2813,6 +2898,7 @@ public class TvVlcController {
                             break;
                         }
                     }
+                    applySkinStyleUi(activity);
                     renderTrackMenuUi(activity);
                     trackPanel.setVisibility(View.VISIBLE);
                     trackPanel.bringToFront();
@@ -2878,6 +2964,7 @@ public class TvVlcController {
                             break;
                         }
                     }
+                    applySkinStyleUi(activity);
                     renderTrackMenuUi(activity);
                     trackPanel.setVisibility(View.VISIBLE);
                     trackPanel.bringToFront();
@@ -3240,7 +3327,7 @@ public class TvVlcController {
         Calendar cal = Calendar.getInstance();
         String dName = PL_DAYS_SHORT[cal.get(Calendar.DAY_OF_WEEK)];
         String mName = PL_MONTHS_SHORT[cal.get(Calendar.MONTH)];
-        boolean isMetrixNow = "metrix".equals(skinInfobarStyle);
+        boolean isMetrixNow = "metrix".equals(skinInfobarStyle) || "glass".equals(skinInfobarStyle);
         if (ibClock != null) {
             if (isMetrixNow) {
                 ibClock.setText(String.format(Locale.ROOT, "%02d:%02d:%02d",
@@ -3257,22 +3344,23 @@ public class TvVlcController {
         }
 
         if (ibLiveBadge != null) {
+            float liveRad = (skinFrameless || "glass".equals(skinInfobarStyle)) ? 2.5f : 8f;
             String st = lastStatus != null ? lastStatus : "";
             if (st.contains("BŁĄD")) {
                 ibLiveBadge.setText("BŁĄD");
-                ibLiveBadge.setBackground(makeRoundedBg(colError, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colError, 0, 0, liveRad));
             } else if (pausedState) {
                 ibLiveBadge.setText("PAUZA");
-                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, liveRad));
             } else if (st.contains("Bufor") || st.contains("Łączenie")) {
                 ibLiveBadge.setText("BUFOR");
-                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, liveRad));
             } else if (vodMode) {
                 ibLiveBadge.setText("REC");
-                ibLiveBadge.setBackground(makeRoundedBg(colAccent, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colAccent, 0, 0, liveRad));
             } else {
                 ibLiveBadge.setText("LIVE");
-                ibLiveBadge.setBackground(makeRoundedBg(colLiveDot, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colLiveDot, 0, 0, liveRad));
             }
         }
 
@@ -3334,7 +3422,7 @@ public class TvVlcController {
         if (ibStreamInfo != null) {
             ibStreamInfo.setText(diagText);
         }
-        boolean showMetrixBadges = "metrix".equals(skinInfobarStyle) && skinIbShowBadgesBar;
+        boolean showMetrixBadges = ("metrix".equals(skinInfobarStyle) || "glass".equals(skinInfobarStyle)) && skinIbShowBadgesBar;
         if (ibDeintBadge != null) {
             if (!showMetrixBadges && isConvertingTo50p()) {
                 String tag = deinterlaceShortTag();
@@ -3356,10 +3444,11 @@ public class TvVlcController {
             else if (vodMode) { stBadge = "REC"; stBg = colAccent; stFg = Color.rgb(8, 18, 28); }
             setMetrixChip(aRef, mxBadgeStatus, stBadge, stBg, 0, stFg, true);
 
-            int chipDark = Color.argb(190, 18, 28, 42);
-            int chipAccBg = Color.argb(65, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent));
-            int chipSecBg = Color.argb(60, Color.red(colAccentSec), Color.green(colAccentSec), Color.blue(colAccentSec));
-            int chipSlateBd = Color.argb(115, 118, 146, 178);
+            boolean isGlassNow = "glass".equals(skinInfobarStyle);
+            int chipDark = isGlassNow ? Color.argb(30, 255, 255, 255) : Color.argb(190, 18, 28, 42);
+            int chipAccBg = Color.argb(isGlassNow ? 58 : 65, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent));
+            int chipSecBg = Color.argb(isGlassNow ? 54 : 60, Color.red(colAccentSec), Color.green(colAccentSec), Color.blue(colAccentSec));
+            int chipSlateBd = isGlassNow ? 0 : Color.argb(115, 118, 146, 178);
 
             setMetrixChip(aRef, mxBadgeRes, lastResBadge, chipAccBg, colAccent, colTextPrimary, badgeResolution && !lastResBadge.isEmpty());
             setMetrixChip(aRef, mxBadgeAspect, lastAspectBadge, chipDark, chipSlateBd, colTextSecondary, badgeResolution && !lastAspectBadge.isEmpty());
@@ -4275,7 +4364,9 @@ public class TvExoController {
     private static TextView topHudText;
     private static volatile String skinInfobarStyle = "classic";
     private static volatile String skinInfobarPiconType = "picon";
+    private static volatile boolean skinFrameless = false;
     private static volatile boolean skinHudMatchMetrix = false;
+    private static volatile boolean skinHudMatchGlass = false;
     private static volatile float skinIbRadiusDp = -1f;
     private static volatile float skinIbMarginXDp = -1f;
     private static volatile float skinIbMarginBottomDp = -1f;
@@ -4987,7 +5078,7 @@ public class TvExoController {
 
         qzPiconWrap = new FrameLayout(a);
         qzPiconWrap.setBackground(makeRoundedBg(
-                Color.argb(180, 14, 20, 32), Color.argb(110, 90, 115, 140), 1, dp(a, 6)));
+                Color.argb(180, 14, 20, 32), Color.argb(110, 90, 115, 140), 1, 0f));
         qzPiconWrap.setPadding(dp(a, 4), dp(a, 3), dp(a, 4), dp(a, 3));
         qzPicon = new ImageView(a);
         qzPicon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -5127,6 +5218,7 @@ public class TvExoController {
 
     private static float resolveInfobarMarginXDp() {
         if (skinIbMarginXDp >= 0f) return skinIbMarginXDp;
+        if ("glass".equals(skinInfobarStyle)) return 22f;
         if ("metrix".equals(skinInfobarStyle)) return 18f;
         if ("zzpicon".equals(skinInfobarStyle)) return 22f;
         if ("modern".equals(skinInfobarStyle)) return 36f;
@@ -5135,6 +5227,7 @@ public class TvExoController {
 
     private static float resolveInfobarMarginBottomDp() {
         if (skinIbMarginBottomDp >= 0f) return skinIbMarginBottomDp;
+        if ("glass".equals(skinInfobarStyle)) return 16f;
         if ("metrix".equals(skinInfobarStyle)) return 14f;
         if ("modern".equals(skinInfobarStyle)) return 24f;
         return 18f;
@@ -5142,6 +5235,7 @@ public class TvExoController {
 
     private static float resolveInfobarRadiusDp() {
         if (skinIbRadiusDp >= 0f) return skinIbRadiusDp;
+        if ("glass".equals(skinInfobarStyle)) return 5.0f;
         if ("metrix".equals(skinInfobarStyle)) return 2f;
         if ("compact".equals(skinInfobarStyle)) return 6f;
         return Math.max(2f, skinRadiusDp);
@@ -5361,9 +5455,10 @@ public class TvExoController {
         }
         tv.setText(text);
         tv.setTextColor(txtCol);
-        float rad = (a != null) ? dp(a, 2f) : 2f;
-        int stPx = (a != null) ? Math.max(1, dp(a, 0.9f)) : 1;
-        tv.setBackground(makeRoundedBg(fillCol, borderCol, borderCol == 0 ? 0 : stPx, rad));
+        boolean glassChips = "glass".equals(skinInfobarStyle);
+        float rad = (a != null) ? dp(a, glassChips ? 1.8f : 2f) : (glassChips ? 2f : 2f);
+        int stPx = (glassChips || borderCol == 0) ? 0 : ((a != null) ? Math.max(1, dp(a, 0.9f)) : 1);
+        tv.setBackground(makeRoundedBg(fillCol, stPx == 0 ? 0 : borderCol, stPx, rad));
         tv.setVisibility(View.VISIBLE);
     }
 
@@ -5374,21 +5469,27 @@ public class TvExoController {
         boolean isPicon = "picon".equals(skinInfobarStyle);
         boolean isZZPicon = "zzpicon".equals(skinInfobarStyle);
         boolean isMetrix = "metrix".equals(skinInfobarStyle);
-        boolean metrixUsesZZ = isMetrix && "zzpicon".equals(skinInfobarPiconType);
+        boolean isGlass = "glass".equals(skinInfobarStyle);
+        boolean isModernBar = isMetrix || isGlass;
+        boolean usesZZ = isZZPicon || (isModernBar && "zzpicon".equals(skinInfobarPiconType));
         boolean hudMetrix = isMetrix && skinHudMatchMetrix;
+        boolean hudGlass = (isGlass || skinFrameless || skinHudMatchGlass) && !hudMetrix;
+        boolean framelessOsd = isGlass || skinFrameless;
 
         if (infobar != null) {
             float rad = resolveInfobarRadiusDp();
-            int strokePx = Math.max(1, dp(a, isMetrix ? 1.0f : (isModern ? 1.0f : 1.2f)));
+            int strokePx = isGlass ? 0 : Math.max(1, dp(a, isMetrix ? 1.0f : (isModern ? 1.0f : 1.2f)));
             int bgCol = colInfobarBg;
-            int bdCol = isMetrix
-                    ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
-                    : colInfobarBorder;
+            int bdCol = isGlass
+                    ? 0
+                    : (isMetrix
+                        ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
+                        : colInfobarBorder);
             infobar.setBackground(makeRoundedBg(bgCol, bdCol, strokePx, dp(a, rad)));
 
-            int padH = dp(a, isCompact ? 14f : (isMetrix ? 18f : (isModern ? 20f : 16f)));
-            int padTop = dp(a, isMetrix ? 0f : (isCompact ? 7f : (isModern ? 13f : 10f)));
-            int padBot = dp(a, isCompact ? 6f : (isMetrix ? 9f : (isModern ? 11f : 8f)));
+            int padH = dp(a, isCompact ? 14f : (isGlass ? 20f : (isMetrix ? 18f : (isModern ? 20f : 16f))));
+            int padTop = dp(a, isMetrix ? 0f : (isGlass ? 11f : (isCompact ? 7f : (isModern ? 13f : 10f))));
+            int padBot = dp(a, isCompact ? 6f : (isGlass ? 10f : (isMetrix ? 9f : (isModern ? 11f : 8f))));
             infobar.setPadding(padH, padTop, padH, padBot);
 
             FrameLayout.LayoutParams ibLp = (FrameLayout.LayoutParams) infobar.getLayoutParams();
@@ -5419,26 +5520,27 @@ public class TvExoController {
             if (ibChannel != null) {
                 ibChannel.setTextColor(colAccent);
                 ibChannel.setTextSize(TypedValue.COMPLEX_UNIT_SP,
-                        (isMetrix ? 21.0f : (isCompact ? 17.5f : 20.0f)) * skinFontScale);
+                        (isModernBar ? 28.0f : (isCompact ? 17.5f : 20.0f)) * skinFontScale);
+                ibChannel.setPadding(0, 0, isModernBar ? dp(a, 12f) : 0, 0);
             }
             if (ibClock != null) {
                 ibClock.setTextColor(colTextPrimary);
                 ibClock.setTextSize(TypedValue.COMPLEX_UNIT_SP,
-                        (isMetrix ? 23.5f : 16.5f) * skinFontScale);
+                        (isModernBar ? 23.5f : 16.5f) * skinFontScale);
                 ibClock.setVisibility((badgeClock && skinIbShowClock) ? View.VISIBLE : View.GONE);
             }
             if (ibClockSub != null) {
                 ibClockSub.setTextColor(colTextSecondary);
                 ibClockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f * skinFontScale);
-                ibClockSub.setVisibility((isMetrix && badgeClock && skinIbShowClock) ? View.VISIBLE : View.GONE);
+                ibClockSub.setVisibility((isModernBar && badgeClock && skinIbShowClock) ? View.VISIBLE : View.GONE);
             }
             if (ibLiveBadge != null) {
-                ibLiveBadge.setVisibility((isMetrix && skinIbShowBadgesBar) ? View.GONE : View.VISIBLE);
+                ibLiveBadge.setVisibility((isModernBar && skinIbShowBadgesBar) ? View.GONE : View.VISIBLE);
             }
             if (ibNowTime != null) ibNowTime.setTextColor(colAccent);
             if (ibNowTitle != null) {
                 ibNowTitle.setTextColor(colTextPrimary);
-                ibNowTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, (isMetrix ? 16.5f : 16.0f) * skinFontScale);
+                ibNowTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, (isModernBar ? 16.5f : 16.0f) * skinFontScale);
             }
             if (ibNowRem != null) ibNowRem.setTextColor(colAccent);
             if (ibNextTime != null) ibNextTime.setTextColor(colTextSecondary);
@@ -5446,33 +5548,37 @@ public class TvExoController {
             if (ibNextDur != null) ibNextDur.setTextColor(colTextMuted);
             if (ibProgBarView != null) {
                 ibProgBarView.setBackground(makeRoundedBg(
-                        Color.argb(180, 28, 36, 48),
-                        isMetrix ? Color.argb(70, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)) : Color.argb(100, 100, 120, 140),
-                        1,
-                        dp(a, isMetrix ? 1f : 3f)));
+                        isGlass ? Color.argb(54, 255, 255, 255) : Color.argb(180, 28, 36, 48),
+                        isGlass ? 0 : (isMetrix ? Color.argb(70, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)) : Color.argb(100, 100, 120, 140)),
+                        isGlass ? 0 : 1,
+                        dp(a, (isMetrix || isGlass) ? 1f : 3f)));
             }
             if (ibStreamInfo != null) {
                 ibStreamInfo.setTextColor(colTextSecondary);
                 ibStreamInfo.setMaxLines(isCompact ? 1 : 2);
-                ibStreamInfo.setVisibility((isMetrix && skinIbShowBadgesBar) ? View.GONE : View.VISIBLE);
+                ibStreamInfo.setVisibility((isModernBar && skinIbShowBadgesBar) ? View.GONE : View.VISIBLE);
             }
             if (ibMetrixBadgesBar != null) {
-                ibMetrixBadgesBar.setVisibility((isMetrix && skinIbShowBadgesBar) ? View.VISIBLE : View.GONE);
+                ibMetrixBadgesBar.setVisibility((isModernBar && skinIbShowBadgesBar) ? View.VISIBLE : View.GONE);
             }
             if (ibHint != null) {
                 ibHint.setTextColor(colTextMuted);
                 ibHint.setVisibility((isCompact || !skinIbShowHint) ? View.GONE : View.VISIBLE);
             }
             if (ibSep1View != null) {
-                ibSep1View.setBackgroundColor(isMetrix
-                        ? Color.argb(75, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
-                        : colInfobarBorder);
+                ibSep1View.setBackgroundColor(isGlass
+                        ? Color.argb(28, 255, 255, 255)
+                        : (isMetrix
+                            ? Color.argb(75, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
+                            : colInfobarBorder));
                 ibSep1View.setVisibility(isCompact ? View.GONE : View.VISIBLE);
             }
             if (ibSep2View != null) {
-                ibSep2View.setBackgroundColor(isMetrix
-                        ? Color.argb(65, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
-                        : Color.argb(70, 120, 145, 170));
+                ibSep2View.setBackgroundColor(isGlass
+                        ? Color.argb(22, 255, 255, 255)
+                        : (isMetrix
+                            ? Color.argb(65, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
+                            : Color.argb(70, 120, 145, 170)));
             }
             if (ibNextRowView != null) {
                 ibNextRowView.setVisibility((isCompact || vodMode || !skinIbShowNextEpg) ? View.GONE : View.VISIBLE);
@@ -5484,11 +5590,11 @@ public class TvExoController {
                         plp.width = dp(a, 212f);
                         plp.height = dp(a, 90f);
                         plp.rightMargin = dp(a, 16f);
-                    } else if (metrixUsesZZ) {
+                    } else if (usesZZ) {
                         plp.width = dp(a, 204f);
                         plp.height = dp(a, 87f);
                         plp.rightMargin = dp(a, 16f);
-                    } else if (isMetrix) {
+                    } else if (isModernBar) {
                         plp.width = dp(a, 132f);
                         plp.height = dp(a, 78f);
                         plp.rightMargin = dp(a, 16f);
@@ -5508,29 +5614,32 @@ public class TvExoController {
                     ibPiconWrap.setLayoutParams(plp);
                 }
                 ibPiconWrap.setBackground(makeRoundedBg(
-                        isMetrix ? Color.argb(150, 10, 16, 26) : Color.argb(190, 14, 20, 32),
-                        isMetrix ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)) : Color.argb(120, 90, 115, 140),
-                        1,
-                        dp(a, isMetrix ? 2f : 8f)));
+                        isGlass ? Color.argb(24, 255, 255, 255) : (isMetrix ? Color.argb(150, 10, 16, 26) : Color.argb(190, 14, 20, 32)),
+                        isGlass ? 0 : (isMetrix ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)) : Color.argb(120, 90, 115, 140)),
+                        isGlass ? 0 : 1,
+                        0f));
                 ibPiconWrap.setPadding(
-                        dp(a, (isZZPicon || metrixUsesZZ) ? 4f : 6f),
-                        dp(a, (isZZPicon || metrixUsesZZ) ? 3f : 5f),
-                        dp(a, (isZZPicon || metrixUsesZZ) ? 4f : 6f),
-                        dp(a, (isZZPicon || metrixUsesZZ) ? 3f : 5f));
+                        dp(a, usesZZ ? 4f : 6f),
+                        dp(a, usesZZ ? 3f : 5f),
+                        dp(a, usesZZ ? 4f : 6f),
+                        dp(a, usesZZ ? 3f : 5f));
                 if (!badgePicon || isCompact) {
                     ibPiconWrap.setVisibility(View.GONE);
                 }
             }
         }
         if (topHudBar != null) {
-            float hudRad = hudMetrix ? resolveInfobarRadiusDp() : Math.min(12f, skinRadiusDp);
+            float hudRad = hudMetrix ? resolveInfobarRadiusDp() : (hudGlass ? 3.5f : Math.min(12f, skinRadiusDp));
             int hudBgCol = hudMetrix ? colInfobarBg : colHudBg;
-            int hudBdCol = hudMetrix
-                    ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
-                    : colInfobarBorder;
-            topHudBar.setBackground(makeRoundedBg(hudBgCol, hudBdCol, Math.max(1, dp(a, 1.0f)), dp(a, hudRad)));
-            int hPadH = dp(a, hudMetrix ? 18f : 16f);
-            topHudBar.setPadding(hPadH, hudMetrix ? 0 : dp(a, 6f), hPadH, dp(a, 6f));
+            int hudBdCol = hudGlass
+                    ? 0
+                    : (hudMetrix
+                        ? Color.argb(95, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent))
+                        : colInfobarBorder);
+            int hudStroke = hudGlass ? 0 : Math.max(1, dp(a, 1.0f));
+            topHudBar.setBackground(makeRoundedBg(hudBgCol, hudBdCol, hudStroke, dp(a, hudRad)));
+            int hPadH = dp(a, (hudMetrix || hudGlass) ? 18f : 16f);
+            topHudBar.setPadding(hPadH, hudMetrix ? 0 : dp(a, hudGlass ? 8f : 6f), hPadH, dp(a, hudGlass ? 8f : 6f));
             if (topHudAccentBar != null) {
                 if (hudMetrix) {
                     topHudAccentBar.setBackgroundColor(colAccent);
@@ -5564,7 +5673,17 @@ public class TvExoController {
         }
         if (quickZapBar != null) {
             quickZapBar.setBackground(makeRoundedBg(
-                    colInfobarBg, colInfobarBorder, Math.max(1, dp(a, 1.2f)), dp(a, Math.max(8f, skinRadiusDp))));
+                    colInfobarBg,
+                    framelessOsd ? 0 : colInfobarBorder,
+                    framelessOsd ? 0 : Math.max(1, dp(a, 1.2f)),
+                    dp(a, framelessOsd ? 4.0f : Math.max(8f, skinRadiusDp))));
+            if (qzPiconWrap != null) {
+                qzPiconWrap.setBackground(makeRoundedBg(
+                        framelessOsd ? Color.argb(24, 255, 255, 255) : Color.argb(180, 14, 20, 32),
+                        framelessOsd ? 0 : Color.argb(110, 90, 115, 140),
+                        framelessOsd ? 0 : 1,
+                        0f));
+            }
             FrameLayout.LayoutParams qzLp = (FrameLayout.LayoutParams) quickZapBar.getLayoutParams();
             if (qzLp != null) {
                 qzLp.bottomMargin = dp(a, 22f + skinOverscanYDp);
@@ -5575,12 +5694,22 @@ public class TvExoController {
             if (qzRem != null) qzRem.setTextColor(colTextSecondary);
         }
         if (trackPanel != null) {
+            int tpBg = framelessOsd ? Color.argb(205, 8, 12, 20) : colInfobarBg;
             trackPanel.setBackground(makeRoundedBg(
-                    colInfobarBg, colAccent, Math.max(2, dp(a, 1.5f)), dp(a, Math.max(6f, skinRadiusDp))));
+                    tpBg,
+                    framelessOsd ? 0 : colAccent,
+                    framelessOsd ? 0 : Math.max(2, dp(a, 1.5f)),
+                    dp(a, framelessOsd ? 5.0f : Math.max(6f, skinRadiusDp))));
+            if (trackTitleView != null) {
+                trackTitleView.setTextColor(colAccent);
+            }
         }
         if (topPill != null) {
             topPill.setBackground(makeRoundedBg(
-                    colInfobarBg, colAccentSec, Math.max(2, dp(a, 1.2f)), dp(a, Math.min(14f, Math.max(6f, skinRadiusDp)))));
+                    framelessOsd ? Color.argb(202, 8, 13, 22) : colInfobarBg,
+                    framelessOsd ? 0 : colAccentSec,
+                    framelessOsd ? 0 : Math.max(2, dp(a, 1.2f)),
+                    dp(a, framelessOsd ? 3.5f : Math.min(14f, Math.max(6f, skinRadiusDp)))));
             FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) topPill.getLayoutParams();
             if (plp != null) {
                 plp.topMargin = dp(a, (shouldShowTopHud() ? 48f : 24f) + skinOverscanYDp);
@@ -5593,9 +5722,11 @@ public class TvExoController {
         if (skinJson == null || skinJson.trim().isEmpty()) return;
         try {
             JSONObject obj = new JSONObject(skinJson);
+            skinFrameless = obj.optBoolean("frameless", false);
             skinInfobarStyle = obj.optString("infobar_style", "classic");
             skinInfobarPiconType = obj.optString("infobar_picon_type", "picon");
             skinHudMatchMetrix = obj.optBoolean("hud_match_metrix", "metrix".equals(skinInfobarStyle));
+            skinHudMatchGlass = obj.optBoolean("hud_match_glass", "glass".equals(skinInfobarStyle) || skinFrameless);
             JSONObject ibObj = obj.optJSONObject("infobar");
             if (ibObj != null) {
                 skinIbRadiusDp = (float) ibObj.optDouble("radius_dp", -1.0);
@@ -5607,6 +5738,8 @@ public class TvExoController {
                 skinIbShowBadgesBar = ibObj.optBoolean("show_badges_bar", true);
                 skinIbShowHint = ibObj.optBoolean("show_hint", true);
                 skinHudMatchMetrix = ibObj.optBoolean("hud_match_style", true) && "metrix".equals(skinInfobarStyle);
+                skinHudMatchGlass = ibObj.optBoolean("hud_match_style", true)
+                        && ("glass".equals(skinInfobarStyle) || skinFrameless) && !skinHudMatchMetrix;
             } else {
                 skinIbRadiusDp = -1f;
                 skinIbMarginXDp = -1f;
@@ -6125,7 +6258,7 @@ public class TvExoController {
                 Color.argb(190, 14, 20, 32),
                 Color.argb(120, 90, 115, 140),
                 1,
-                dp(a, 8)
+                0f
         ));
         ibPiconWrap.setPadding(dp(a, 6), dp(a, 5), dp(a, 6), dp(a, 5));
 
@@ -6382,6 +6515,7 @@ public class TvExoController {
 
         buildInfobarUi(activity, content);
         buildTrackMenuUi(activity, content);
+        applySkinStyleUi(activity);
     }
 
     private static void releaseExoPlayerUi() {
@@ -6952,7 +7086,23 @@ public class TvExoController {
         tabAudioBtn.setText("AUDIO (" + audioRealCount + ")");
         tabSubBtn.setText("NAPISY (" + subRealCount + ")");
 
-        if (trackTab == 0) {
+        boolean framelessTrack = skinFrameless || "glass".equals(skinInfobarStyle);
+        if (framelessTrack) {
+            int activeAudioFill = Color.argb(82, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent));
+            int activeSubFill = Color.argb(82, Color.red(colAccentSec), Color.green(colAccentSec), Color.blue(colAccentSec));
+            int idleFill = Color.argb(26, 255, 255, 255);
+            if (trackTab == 0) {
+                tabAudioBtn.setBackground(makeRoundedBg(activeAudioFill, 0, 0, dp(a, 3)));
+                tabAudioBtn.setTextColor(Color.WHITE);
+                tabSubBtn.setBackground(makeRoundedBg(idleFill, 0, 0, dp(a, 3)));
+                tabSubBtn.setTextColor(Color.rgb(175, 190, 208));
+            } else {
+                tabSubBtn.setBackground(makeRoundedBg(activeSubFill, 0, 0, dp(a, 3)));
+                tabSubBtn.setTextColor(Color.WHITE);
+                tabAudioBtn.setBackground(makeRoundedBg(idleFill, 0, 0, dp(a, 3)));
+                tabAudioBtn.setTextColor(Color.rgb(175, 190, 208));
+            }
+        } else if (trackTab == 0) {
             tabAudioBtn.setBackground(makeRoundedBg(Color.rgb(24, 92, 148), Color.rgb(102, 206, 250), Math.max(2, dp(a, 1.3f)), dp(a, 8)));
             tabAudioBtn.setTextColor(Color.WHITE);
             tabSubBtn.setBackground(makeRoundedBg(Color.argb(180, 20, 26, 38), Color.argb(110, 80, 96, 118), 1, dp(a, 8)));
@@ -6992,10 +7142,25 @@ public class TvExoController {
         int accColor = (trackTab == 0) ? Color.rgb(102, 206, 250) : Color.rgb(76, 224, 138);
         int focBg = (trackTab == 0) ? Color.rgb(28, 86, 138) : Color.rgb(24, 104, 78);
 
+        boolean framelessTrack = skinFrameless || "glass".equals(skinInfobarStyle);
+        int glassAcc = (trackTab == 0) ? colAccent : colAccentSec;
         for (int i = 0; i < trackRowViews.size() && i < list.size(); i++) {
             TextView row = trackRowViews.get(i);
             TrackItem item = list.get(i);
-            if (i == trackSelIdx) {
+            if (framelessTrack) {
+                if (i == trackSelIdx) {
+                    int gfoc = Color.argb(86, Color.red(glassAcc), Color.green(glassAcc), Color.blue(glassAcc));
+                    row.setBackground(makeRoundedBg(gfoc, 0, 0, dp(a, 3)));
+                    row.setTextColor(Color.WHITE);
+                } else if (item.active) {
+                    int gact = Color.argb(38, Color.red(glassAcc), Color.green(glassAcc), Color.blue(glassAcc));
+                    row.setBackground(makeRoundedBg(gact, 0, 0, dp(a, 3)));
+                    row.setTextColor(glassAcc);
+                } else {
+                    row.setBackground(makeRoundedBg(Color.argb(18, 255, 255, 255), 0, 0, dp(a, 3)));
+                    row.setTextColor(item.selectable ? Color.rgb(214, 224, 236) : Color.rgb(138, 150, 166));
+                }
+            } else if (i == trackSelIdx) {
                 row.setBackground(makeRoundedBg(focBg, accColor, Math.max(2, dp(a, 1.5f)), dp(a, 8)));
                 row.setTextColor(Color.WHITE);
             } else if (item.active) {
@@ -7020,6 +7185,15 @@ public class TvExoController {
 
     private static void showTopPillUi(String msg, int durationMs) {
         if (topPill == null || msg == null || msg.isEmpty()) return;
+        Activity aPill = getActivity();
+        if (aPill != null) {
+            boolean flPill = skinFrameless || "glass".equals(skinInfobarStyle);
+            topPill.setBackground(makeRoundedBg(
+                    flPill ? Color.argb(202, 8, 13, 22) : colInfobarBg,
+                    flPill ? 0 : colAccentSec,
+                    flPill ? 0 : Math.max(2, dp(aPill, 1.2f)),
+                    dp(aPill, flPill ? 3.5f : Math.min(14f, Math.max(6f, skinRadiusDp)))));
+        }
         topPill.setText(msg);
         topPill.setVisibility(View.VISIBLE);
         topPill.bringToFront();
@@ -7068,6 +7242,7 @@ public class TvExoController {
                             break;
                         }
                     }
+                    applySkinStyleUi(activity);
                     renderTrackMenuUi(activity);
                     trackPanel.setVisibility(View.VISIBLE);
                     trackPanel.bringToFront();
@@ -7133,6 +7308,7 @@ public class TvExoController {
                             break;
                         }
                     }
+                    applySkinStyleUi(activity);
                     renderTrackMenuUi(activity);
                     trackPanel.setVisibility(View.VISIBLE);
                     trackPanel.bringToFront();
@@ -7510,7 +7686,7 @@ public class TvExoController {
         Calendar cal = Calendar.getInstance();
         String dName = PL_DAYS_SHORT[cal.get(Calendar.DAY_OF_WEEK)];
         String mName = PL_MONTHS_SHORT[cal.get(Calendar.MONTH)];
-        boolean isMetrixNow = "metrix".equals(skinInfobarStyle);
+        boolean isMetrixNow = "metrix".equals(skinInfobarStyle) || "glass".equals(skinInfobarStyle);
         if (ibClock != null) {
             if (isMetrixNow) {
                 ibClock.setText(String.format(Locale.ROOT, "%02d:%02d:%02d",
@@ -7527,22 +7703,23 @@ public class TvExoController {
         }
 
         if (ibLiveBadge != null) {
+            float liveRad = (skinFrameless || "glass".equals(skinInfobarStyle)) ? 2.5f : 8f;
             String st = lastStatus != null ? lastStatus : "";
             if (st.contains("BŁĄD")) {
                 ibLiveBadge.setText("BŁĄD");
-                ibLiveBadge.setBackground(makeRoundedBg(colError, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colError, 0, 0, liveRad));
             } else if (pausedState) {
                 ibLiveBadge.setText("PAUZA");
-                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, liveRad));
             } else if (st.contains("Bufor") || st.contains("Łączenie")) {
                 ibLiveBadge.setText("BUFOR");
-                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, liveRad));
             } else if (vodMode) {
                 ibLiveBadge.setText("REC");
-                ibLiveBadge.setBackground(makeRoundedBg(colAccent, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colAccent, 0, 0, liveRad));
             } else {
                 ibLiveBadge.setText("LIVE");
-                ibLiveBadge.setBackground(makeRoundedBg(colLiveDot, 0, 0, 8));
+                ibLiveBadge.setBackground(makeRoundedBg(colLiveDot, 0, 0, liveRad));
             }
         }
 
@@ -7604,7 +7781,7 @@ public class TvExoController {
         if (ibStreamInfo != null) {
             ibStreamInfo.setText(diagText);
         }
-        boolean showMetrixBadges = "metrix".equals(skinInfobarStyle) && skinIbShowBadgesBar;
+        boolean showMetrixBadges = ("metrix".equals(skinInfobarStyle) || "glass".equals(skinInfobarStyle)) && skinIbShowBadgesBar;
         if (ibEngineBadge != null) {
             if (!showMetrixBadges && inFullscreen) {
                 ibEngineBadge.setText(streamTunneled ? "EXO TUNNELED" : "EXO HW");
@@ -7625,10 +7802,11 @@ public class TvExoController {
             else if (vodMode) { stBadge = "REC"; stBg = colAccent; stFg = Color.rgb(8, 18, 28); }
             setMetrixChip(aRef, mxBadgeStatus, stBadge, stBg, 0, stFg, true);
 
-            int chipDark = Color.argb(190, 18, 28, 42);
-            int chipAccBg = Color.argb(65, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent));
-            int chipSecBg = Color.argb(60, Color.red(colAccentSec), Color.green(colAccentSec), Color.blue(colAccentSec));
-            int chipSlateBd = Color.argb(115, 118, 146, 178);
+            boolean isGlassNow = "glass".equals(skinInfobarStyle);
+            int chipDark = isGlassNow ? Color.argb(30, 255, 255, 255) : Color.argb(190, 18, 28, 42);
+            int chipAccBg = Color.argb(isGlassNow ? 58 : 65, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent));
+            int chipSecBg = Color.argb(isGlassNow ? 54 : 60, Color.red(colAccentSec), Color.green(colAccentSec), Color.blue(colAccentSec));
+            int chipSlateBd = isGlassNow ? 0 : Color.argb(115, 118, 146, 178);
 
             setMetrixChip(aRef, mxBadgeRes, lastResBadge, chipAccBg, colAccent, colTextPrimary, badgeResolution && !lastResBadge.isEmpty());
             setMetrixChip(aRef, mxBadgeAspect, lastAspectBadge, chipDark, chipSlateBd, colTextSecondary, badgeResolution && !lastAspectBadge.isEmpty());
@@ -8393,7 +8571,7 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.8 (Skórki + HUD + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.9 (Skórki + HUD + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
 
 
 def _write_tv_exo_controller(dist_dir):
@@ -8401,7 +8579,7 @@ def _write_tv_exo_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvExoController.java"
     target.write_text(TV_EXO_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.8 (HW + Tunneled + Skórki + HUD + AFR 50Hz + VOD/Nagrania): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.9 (HW + Tunneled + Skórki + HUD + AFR 50Hz + VOD/Nagrania): {target}")
 
 
 def _slim_gradle(dist_dir):
