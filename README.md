@@ -7,7 +7,7 @@
 [![Last Commit](https://img.shields.io/github/last-commit/Payti/EnigmaTVApp?style=flat-square&label=Last%20Commit)](https://github.com/Payti/EnigmaTVApp/commits/main)
 [![License: All Rights Reserved](https://img.shields.io/badge/license-All%20Rights%20Reserved-red?style=flat-square)](#licencja-i-prawa-autorskie)
 
-Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera. Odtwarzanie realizują dwa natywne silniki do wyboru w Ustawieniach: **LibVLC 3.6.0** oraz **ExoPlayer (AndroidX Media3 — tryb HW i Tunneled)** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu (**AFR 50/60 Hz**). Aplikacja obsługuje kanały **SD / HD / Full HD / 4K UHD** (w tym **HDR** i **Dolby Atmos** z natywną sygnalizacją na ekranie TV / Boxa), streamy IPTV z bukietów, **5 wbudowanych skórek wizualnych** (w tym nową bezramkową **`Frameless Glass`** + własne pliki `skin_user.json` oraz `skin_user01–16.json`), **5 niezależnych stylów dolnego Infobaru** (w tym **`E2TV ZZPicon`**, **`E2TV MetrixHD`** i **`E2TV Frameless Glass`** z obsługą panoramicznych **zzpikon `400×170`**), **Pełny i Mini HUD z sygnałem SAT i wykresem bitrate 120 s**, **przeglądarkę nagrań (HDD/NAS) z pikonami i menedżerem timerów** oraz **eksport i import ustawień i skórek (JSON / QR / LAN)**.
+Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera. Odtwarzanie realizują dwa natywne silniki do wyboru w Ustawieniach: **LibVLC 3.6.0** oraz **ExoPlayer (AndroidX Media3 — tryb HW i Tunneled)** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu (**AFR 50/60 Hz**). Aplikacja obsługuje kanały **SD / HD / Full HD / 4K UHD** (w tym **HDR** i **Dolby Atmos** z natywną sygnalizacją na ekranie TV / Boxa), streamy IPTV z bukietów, **5 wbudowanych skórek wizualnych** (w tym bezramkową **`Frameless Glass`** + własne pliki `skin_user.json` oraz `skin_user01–16.json`), **6 niezależnych stylów dolnego Infobaru** (w tym **`E2TV ZZPicon`**, **`E2TV BIG Picon`**, **`E2TV MetrixHD`** i **`E2TV Frameless Glass`** z obsługą pikon `220×132`, panoramicznych **zzpikon `400×170`** oraz **BIG pikon `400×240`**), **Pełny i Mini HUD z sygnałem SAT, parametrami transpondera, statusem FTA/CA, pingiem dekoderów i wykresem bitrate 120 s**, **przeglądarkę nagrań (HDD/NAS) z pikonami i menedżerem timerów** oraz **eksport i import ustawień i skórek (JSON / QR / LAN)**.
 
 Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
@@ -85,21 +85,17 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v2.9
+## Co nowego w v3.0
 
-* **Nowa 5. skórka wizualna `Frameless Glass` (całkowicie bezramkowy interfejs w całej aplikacji):**
-  * Spójny, półprzezroczysty wygląd bez konturowych ramek (`border_width = 0.0`) obejmujący **listę kanałów**, **EPG**, **Nagrania (HDD/NAS) i Timery**, **Ustawienia**, wszystkie okna dialogowe (`Bukiety`, `Audio/Napisy`, `Timery`, `Backup LAN/QR`, komunikaty) oraz natywne nakładki wideo.
-  * Subtelne, niewielkie zaokrąglenia (`5 dp` panele, `2.5–3 dp` wiersze i przyciski) oraz pionowy pasek akcentu po lewej stronie wybranego elementu na listach.
-  * **Prostokątne obwódki pikon i zzpikon (`radius = 0`)** w Infobarze, Quick-Zap, nagłówku listy kanałów i EPG — prostokątne logotypy stacji wyświetlają się czysto, bez przycinania i zaokrąglonych narożników.
-* **Nowy 5. styl dolnego Infobaru `E2TV Frameless Glass` + dopasowane nakładki OSD (LibVLC i ExoPlayer Media3):**
-  * Bezramkowy Infobar o wyważonej przezroczystości (~78% krycia) z powiększoną nazwą kanału (`28 sp`), dwuliniowym zegarem (`HH:MM:SS` + data), wyborem **pikon (`220×132`)** lub **panoramicznych zzpikon (`400×170`)**, płaskim paskiem postępu i dolnym paskiem bezramkowych odznak telemetrii.
-  * Automatyczne, bezramkowe dopasowanie **obu wariantów HUD** (*Pełny HUD* z SNR i wykresem 120 s oraz *Mini HUD*, ~76% krycia), **mini-paska Quick-Zap**, natywnego menu **AUDIO i NAPISY** oraz górnych komunikatów powiadomień (np. włączania/wyłączania HUD).
-* **Pikony stacji w przeglądarce Nagrań (HDD/NAS) i Timerów:**
-  * Zachowanie 1:1 pozycji pikon na liście kanałów, w EPG i Infobarze oraz dodanie wyświetlania pikon stacji bezpośrednio przy wierszach nagrań i zaplanowanych timerów.
-* **Rozszerzona walidacja `skin_user*.json`:**
-  * Odblokowane parametry dla bezramkowych i półprzezroczystych motywów użytkownika: `border_width` od `0.0`, `panel_alpha` od `0.12`, `infobar_alpha` / `infobar.alpha` od `0.25`, `base_skin: "frameless_glass"` oraz `infobar.style: "glass"`.
-* **Aktualizacja OTA (`versionCode = 1024290`):**
-  * Podbity `android.numeric_version = 1024290` zapewnia bezproblemową aktualizację z pilota nad wszystkimi poprzednimi wydaniami (`v1.4`–`v2.8`).
+* **Rozbudowany Pełny HUD — parametry transpondera, status `FTA` / `CA` oraz ping dekoderów:**
+  * **Parametry techniczne kanału z `lamedb` / `lamedb5`:** wyświetlanie dostawcy, standardu (`DVB-S2` / `DVB-S` / `DVB-C` / `DVB-T2`), pozycji orbitalnej (np. `13.0E`), częstotliwości, polaryzacji, SR, FEC, modulacji i roll-off bezpośrednio w linii `SAT:`.
+  * **Precyzyjna detekcja `| FTA |` i `| CA: CAID (czas ECM) |` z żywego strumienia MPEG-TS (PMT):** analiza tablicy PMT w czasie rzeczywistym (w ExoPlayer Media3 w locie bez dodatkowych połączeń, w LibVLC z pamięcią podręczną) całkowicie eliminuje błędne wskazania ze starych wpisów w `lamedb`. Dopasowanie `/tmp/ecm*.info` po parze `(CAID, ECM_PID)` zapobiega mieszaniu informacji CA z drugiego tunera.
+  * **Kaskadowy odczyt sygnału SAT i czytelne statusy tunera:** automatyczne wsparcie `/api/tunersignal` → `/api/signal` → `/web/signal` (w tym starsze obrazy OpenATV 6.4) oraz wyraźne komunikaty **`SAT: Standby`** (dekoder w czuwaniu) i **`SAT: Inny kanał na TV`** (gdy na wyjściu HDMI dekodera odtwarzany jest inny kanał niż w aplikacji).
+  * **Ping dekoderów w czasie rzeczywistym:** w linii zdrowia strumienia wyświetlane są opóźnienia TCP (`ms`) oraz status `OFFLINE` dla dekodera podstawowego (`PODST`) i zapasowego (`ZAPAS`), odpytywane równolegle z telemetrią sygnału.
+* **Nowy 6. styl dolnego Infobaru — `E2TV BIG Picon (400×240)` + osobny cache:**
+  * Obsługa dużych pikon `400×240` w nowym stylu Infobaru oraz jako opcja wyboru w **`E2TV MetrixHD`** i **`E2TV Frameless Glass`**, z własną ścieżką katalogu w Ustawieniach, presetami i niezależnym czyszczeniem pamięci podręcznej (`bigpicons_cache`).
+* **Konfigurowalny czas wyświetlania Infobaru:**
+  * Nowe pole w Ustawieniach (**Czas wyświetlania infobara**) pozwalające ustawić czas automatycznego ukrywania dolnego paska (domyślnie lub wybrane interwały / bez autoukrywania) oraz możliwość nadpisania go w `skin_user*.json`.
 
 ---
 
@@ -191,13 +187,18 @@ Po wgraniu pliku przez ADB:
 ```
 
 - Dostępne wartości `base_skin`: `"classic_e2"`, `"modern_ott"`, `"compact_telemetry"`, `"picon_wall"`, `"frameless_glass"`.
-- Dostępne wartości `infobar.style`: `"auto"`, `"classic"`, `"compact"`, `"zzpicon"`, `"metrix"`, `"glass"`.
-- Dostępne wartości `infobar.picon_type`: `"picon"` (`220×132`), `"zzpicon"` (`400×170`).
+- Dostępne wartości `infobar.style`: `"auto"`, `"classic"`, `"compact"`, `"zzpicon"`, `"bigpicon"`, `"metrix"`, `"glass"`.
+- Dostępne wartości `infobar.picon_type`: `"picon"` (`220×132`), `"zzpicon"` (`400×170`), `"bigpicon"` (`400×240`).
 - Dostępne wartości `top_hud`: `"auto"`, `"off"`, `"on"`, `"mini"`, `"full"`.
 - Kolory można podawać w formacie `#RRGGBB` lub `#RRGGBBAA` (z kanałem przezroczystości).
 
 <details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v2.8)</strong></summary>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v2.9)</strong></summary>
+
+### v2.9
+* **Nowa 5. skórka wizualna `Frameless Glass`:** całkowicie bezramkowy, półprzezroczysty interfejs (`border_width = 0.0`) w całej aplikacji (lista kanałów, EPG, Nagrania i Timery, Ustawienia, okna dialogowe i nakładki OSD) oraz prostokątne obwódki pikon i zzpikon (`radius = 0`).
+* **Nowy styl dolnego Infobaru `E2TV Frameless Glass`** z dopasowanymi bezramkowymi nakładkami OSD (Pełny/Mini HUD, Quick-Zap, Audio/Napisy, powiadomienia) w obu silnikach (LibVLC i ExoPlayer Media3).
+* **Pikony stacji w przeglądarce Nagrań (HDD/NAS) i Timerów** oraz rozszerzona walidacja `skin_user*.json` dla motywów bezramkowych.
 
 ### v2.8
 * **4 niezależne style dolnego Infobaru (spójne w LibVLC i ExoPlayer Media3):** `Podstawowy (Classic E2)`, `Minimalny (Compact)`, `E2TV ZZPicon (400×170)` oraz `E2TV MetrixHD (Flat OSD)` z wyborem pikon `220×132` lub zzpikon `400×170`, dolnym paskiem kolorowych odznak telemetrii i dopasowanym HUD.
@@ -267,8 +268,8 @@ Po wgraniu pliku przez ADB:
 ## Najważniejsze funkcje
 
 - **Dwuwarstwowy system skórek (5 stylów + własne `skin_user01–16.json`)** — natychmiastowe przełączanie między **`Classic E2 FHD`**, **`Modern OTT`**, **`Compact / Telemetry`**, **`Picon Wall`** oraz bezramkową **`Frameless Glass`** bez utraty płynności (60 FPS), z obsługą do 16 własnych plików motywów użytkownika (`skin_user.json` oraz `skin_user01–16.json`).
-- **5 niezależnych stylów Infobaru i obsługa ZZPikon (`400×170`)** — wybór między **`Podstawowy (Classic E2)`**, **`Minimalny (Compact)`**, **`E2TV ZZPicon (400×170)`**, **`E2TV MetrixHD (Flat OSD)`** oraz **`E2TV Frameless Glass`** (z pikonami `220×132` lub zzpikonami `400×170` w prostokątnej oprawie, zegarem `HH:MM:SS` z datą, paskiem odznak technicznych i dopasowanym HUD), z osobnym katalogiem i pamięcią podręczną `zzpicons_cache`.
-- **Pełny i Mini HUD z sygnałem SAT i wykresem bitrate 120 s** — wybór stylu nakładki (*Pełny HUD* o szerokości dolnego Infobaru z odznakami `HDR`/`ATMOS`, buforem w `ms`, `Drop`, sygnałem `SNR`/`AGC`/`BER` z `/api/signal` i wykresem 120 s, albo kompaktowy *Mini HUD*) oraz szybkie włączanie i wyłączanie pilotem (`długie OK` / `INFO` / `h`).
+- **6 niezależnych stylów Infobaru i obsługa ZZPikon (`400×170`) oraz BIG Pikon (`400×240`)** — wybór między **`Podstawowy (Classic E2)`**, **`Minimalny (Compact)`**, **`E2TV ZZPicon (400×170)`**, **`E2TV BIG Picon (400×240)`**, **`E2TV MetrixHD (Flat OSD)`** oraz **`E2TV Frameless Glass`** (z pikonami `220×132`, zzpikonami `400×170` lub BIG pikonami `400×240` w prostokątnej oprawie, zegarem `HH:MM:SS` z datą, paskiem odznak technicznych, konfigurowalnym czasem wyświetlania i dopasowanym HUD), z osobnymi katalogami i pamięcią podręczną (`picons_cache`, `zzpicons_cache`, `bigpicons_cache`).
+- **Pełny i Mini HUD z sygnałem SAT, transponderem, FTA/CA, pingiem i wykresem bitrate 120 s** — wybór stylu nakładki (*Pełny HUD* o szerokości dolnego Infobaru z odznakami `HDR`/`ATMOS`, buforem w `ms`, `Drop`, pingiem dekoderów `PODST`/`ZAPAS`, sygnałem `SNR`/`AGC`/`BER` z kaskadą OpenWebif, parametrami transpondera z `lamedb`, żywą detekcją `| FTA |` / `| CA: ... |` z PMT + ECM oraz wykresem 120 s, albo kompaktowy *Mini HUD*) oraz szybkie włączanie i wyłączanie pilotem (`długie OK` / `INFO` / `h`).
 - **Kontrola tunera, szybki zapping i Recall** — opcjonalne zapowanie tunera przed streamem (`/api/zap` dla odbiorników 1-głowicowych), autostart ostatniego kanału na pełnym ekranie, dyskretny mini-infobar przy przełączaniu `CH±`, zapping numeryczny (`1`–`9`), powrót na poprzedni kanał (`0` / `LAST_CH`) oraz konfigurowalna akcja długiego przytrzymania `OK`.
 - **Eksport i import ustawień i skórek (JSON / Kod QR / Serwer LAN)** — kopia zapasowa do pliku `enigma_backup.json`, tymczasowy serwer WWW z kodem QR do pobierania i wgrywania ustawień oraz skórek `skin_user01–16.json` (i paczek `enigma_skins_bundle.json`) z telefonu/PC oraz bezpośrednie klonowanie konfiguracji i skórek między telewizorami/boxami w sieci LAN.
 - **Przeglądarka nagrań (HDD / NAS) i Menedżer Timerów** — przeglądanie katalogów i wolnego miejsca na dysku dekodera, wyświetlanie pikon stacji przy nagraniach i timerach, odtwarzanie nagrań z zapamiętywaniem pozycji wznowienia, pauza i przewijanie (`±30 s` / `±5 min`), zarządzanie timerami, planowanie nagrań REC/ZAP z marginesami z poziomu EPG oraz szybkie przełączanie widoku między dekoderem podstawowym i zapasowym.
@@ -277,7 +278,7 @@ Po wgraniu pliku przez ADB:
 - **Płynne odtwarzanie na `SurfaceView` i Auto Frame Rate (AFR 50/60 Hz)** — bezpośredni tor wideo do sprzętowego kompozytora `SurfaceFlinger` (VSync), tryby `Wyłączony` / `Auto (50/60/24 Hz)` / `Wymuś 50 Hz (SAT/Sport)` z obsługą `Display.Mode` (np. Mi Box 4K) oraz `Surface.setFrameRate()` na Android TV 11+ (np. Philips TV).
 - **Konwersja 25i → 50p (deinterlace) z ochroną 4K UHD** — cztery tryby do wyboru w Ustawieniach dla LibVLC (*Wyłączony*, *50p Yadif 2x*, *50p Linear*, *50p Bob*) zwiększające płynność kanałów z przeplotem (`1080i`), z automatycznym zachowaniem pełnego trybu `HW` dla kanałów 4K UHD.
 - **Trzy tryby sterowania pilotem** — *Android (domyślny)*, *Enigma2 (jak w dekoderze)* oraz *Własne (konfiguracja klawiszy)* z uczeniem przycisków pilota i zapisem ustawień.
-- **Dekoder zapasowy (Failover) z własną konfiguracją** — opcjonalny drugi tuner Enigma2 z niezależnymi portami (`OpenWebif`, `strumień`) i danymi logowania (`HTTP Basic Auth` + autoryzacja strumienia). Przy błędzie startu, zerwaniu strumienia w trakcie oglądania lub braku odpowiedzi dekodera podstawowego aplikacja automatycznie przełącza strumień (pełny ekran i PIP), ładowanie bukietów, pikon/zzpikon oraz pełny przewodnik EPG na dekoder zapasowy.
+- **Dekoder zapasowy (Failover) z własną konfiguracją** — opcjonalny drugi tuner Enigma2 z niezależnymi portami (`OpenWebif`, `strumień`) i danymi logowania (`HTTP Basic Auth` + autoryzacja strumienia). Przy błędzie startu, zerwaniu strumienia w trakcie oglądania lub braku odpowiedzi dekodera podstawowego aplikacja automatycznie przełącza strumień (pełny ekran i PIP), ładowanie bukietów, pikon/zzpikon/BIG pikon oraz pełny przewodnik EPG na dekoder zapasowy.
 
 > [!IMPORTANT]
 > **Warunek działania dekodera zapasowego:** listy kanałów i bukiety na obu dekoderach (podstawowym i zapasowym) muszą być identyczne.
@@ -285,10 +286,10 @@ Po wgraniu pliku przez ADB:
 - **Dwa tryby podglądu PIP (PIG) na liście kanałów:**
   - *Enigma2 (ostatni oglądany)* — po uruchomieniu odtwarza ostatni oglądany kanał, a przeglądanie listy i bukietów nie przerywa podglądu.
   - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po ok. 1 s postoju na wybranym kanale.
-- **Infobar w stylu Enigma2 (`OK`)** — pikona `220×132` lub zzpikona `400×170`, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, weryfikowany na bieżąco FPS, realne odświeżanie `@Hz`, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bieżący bitrate (`Mbps` / `0.0 Mbps`), zgubione klatki (`Drop`) oraz tryb dekodowania (`HW` / `DEINT 50p` / `EXO HW` / `EXO TUNNELED`).
+- **Infobar w stylu Enigma2 (`OK`)** — pikona `220×132`, zzpikona `400×170` lub BIG pikona `400×240`, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, weryfikowany na bieżąco FPS, realne odświeżanie `@Hz`, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bieżący bitrate (`Mbps` / `0.0 Mbps`), zgubione klatki (`Drop`) oraz tryb dekodowania (`HW` / `DEINT 50p` / `EXO HW` / `EXO TUNNELED`).
 - **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub i Teletext oraz możliwością ich wyłączenia.
 - **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, okresowe odświeżanie `now/next`, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne planowanie timerów nagrywania.
-- **Zarządzanie cache pikon/zzpikon i bezpieczne aktualizacje OTA z GitHuba** — osobne czyszczenie pamięci podręcznej pikon i zzpikon z poziomu Ustawień i menu oraz sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 i instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
+- **Zarządzanie cache pikon i bezpieczne aktualizacje OTA z GitHuba** — osobne czyszczenie pamięci podręcznej pikon, zzpikon i BIG pikon z poziomu Ustawień i menu oraz sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 i instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
 
 ---
 
@@ -301,7 +302,7 @@ Po wgraniu pliku przez ADB:
 | **Lista kanałów** | `▲` / `▼` | Zmiana kanału (w `Picon Wall`: wiersz w górę/dół) |
 | | `►` / `CH-` / `CH+` | Przewijanie stroną (w `Picon Wall`: `◄`/`►` między kafelkami) |
 | | `OK` | Odtwarzanie na pełnym ekranie |
-| | `◄` (pojedyncze) / **Czerwony** | Menu bukietów, Nagrania, Timery, zmiana skórki i Infobaru, cache pikon/zzpikon i PIP |
+| | `◄` (pojedyncze) / **Czerwony** | Menu bukietów, Nagrania, Timery, zmiana skórki i Infobaru, cache pikon i PIP |
 | | **`2× ◄` (szybko)** | Fokus na dolny pasek **`EPG` / `MENU` / `EXIT`** |
 | | **Zielony** | Odśwież listę bukietów z dekodera |
 | | **Żółty** | Podgląd PIP wybranego kanału |
@@ -414,14 +415,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.9-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.0-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-2.9-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.0-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -434,7 +435,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-2.9-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.0-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
@@ -450,7 +451,7 @@ Po zainstalowaniu wersji **v1.4 lub nowszej** nie trzeba już używać komputera
 2. Jeśli na GitHubie jest nowsze wydanie, potwierdź pobranie i poczekaj, aż pasek postępu dojdzie do `100%`.
 3. **Jednorazowe uprawnienie (przy pierwszej aktualizacji):** Android TV poprosi o zgodę na instalowanie aplikacji z nieznanych źródeł. Wybierz **Ustawienia** (lub ręcznie: *Ustawienia → Aplikacje → Specjalny dostęp do aplikacji → Instalowanie nieznanych aplikacji*), włącz przełącznik dla **Enigma2 TV** i wróć do instalatora.
 4. W systemowym oknie instalatora Android TV zatwierdź **Zainstaluj** (lub **Aktualizuj**).
-5. Po zakończeniu uruchom aplikację ponownie — cała konfiguracja (`enigma_config.json`) i pamięć podręczna pikon (`picons_cache`, `zzpicons_cache`) zostaną zachowane, a tymczasowy plik `update.apk` usunie się automatycznie przy starcie nowej wersji.
+5. Po zakończeniu uruchom aplikację ponownie — cała konfiguracja (`enigma_config.json`) i pamięć podręczna pikon (`picons_cache`, `zzpicons_cache`, `bigpicons_cache`) zostaną zachowane, a tymczasowy plik `update.apk` usunie się automatycznie przy starcie nowej wersji.
 
 > [!NOTE]
 > Aplikację ze starszej wersji (poniżej v1.4) należy zaktualizować przez ADB. Od wersji v1.4 wszystkie kolejne wydania instalują się już automatycznie przez OTA bez odinstalowywania.

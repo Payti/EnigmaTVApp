@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v2.9 — Dwuwarstwowy system skórek (ThemeManager), 4 style Infobaru + skin_userXX.json (01–16).
+Enigma2 TV v3.0 — Dwuwarstwowy system skórek (ThemeManager), 4 style Infobaru + skin_userXX.json (01–16).
 
 Warstwa 1 (Theme Tokens):
     Palety kolorów RGBA, zaokrąglenia, przezroczystość, skala czcionek, overscan,
@@ -40,15 +40,32 @@ INFOBAR_STYLES = [
     ("classic", "Podstawowy (Classic E2)"),
     ("compact", "Minimalny (Compact)"),
     ("zzpicon", "E2TV ZZPicon (400×170)"),
+    ("bigpicon", "E2TV BIG Picon (400×240)"),
     ("metrix", "E2TV MetrixHD (Flat OSD)"),
     ("glass", "E2TV Frameless Glass (bezramkowy)"),
 ]
 
-INFOBAR_QUICK_CYCLE = ["classic", "compact", "zzpicon", "metrix", "glass"]
+INFOBAR_QUICK_CYCLE = ["classic", "compact", "zzpicon", "bigpicon", "metrix", "glass"]
 
 INFOBAR_PICON_MODES = [
     ("picon", "Pikony standardowe (220×132)"),
     ("zzpicon", "ZZPikony panoramiczne (400×170)"),
+    ("bigpicon", "BIG pikony (400×240)"),
+]
+
+INFOBAR_TIMEOUTS = [
+    ("default", "Domyślny"),
+    ("5", "5 sekund"),
+    ("6", "6 sekund"),
+    ("7", "7 sekund"),
+    ("8", "8 sekund"),
+    ("9", "9 sekund"),
+    ("10", "10 sekund"),
+    ("12", "12 sekund"),
+    ("15", "15 sekund"),
+    ("20", "20 sekund"),
+    ("30", "30 sekund"),
+    ("infinite", "Nieskończony"),
 ]
 
 AFR_MODES = [
@@ -91,8 +108,9 @@ DEFAULT_BADGES = {
 }
 
 DEFAULT_INFOBAR_CONFIG = {
-    "style": "auto",           # "auto" | "classic" | "compact" | "zzpicon" | "metrix"
-    "picon_type": "picon",     # "picon" (220x132) | "zzpicon" (400x170) — dla MetrixHD
+    "style": "auto",           # "auto" | "classic" | "compact" | "zzpicon" | "bigpicon" | "metrix" | "glass"
+    "picon_type": "picon",     # "picon" (220x132) | "zzpicon" (400x170) | "bigpicon" (400x240)
+    "timeout": "default",      # "default" (6s) | "5".."30" | "infinite"
     "radius": -1.0,            # -1 = domyślne zaokrąglenie stylu (MetrixHD = 2 dp)
     "alpha": -1.0,             # -1 = dziedziczy infobar_alpha
     "margin_x": -1.0,          # -1 = domyślny margines boczny stylu
@@ -134,6 +152,8 @@ def normalize_infobar_style(val):
         return "compact"
     if s in ("zz", "zzpicons", "400x170", "e2tv zzpicon", "e2tv_zzpicon"):
         return "zzpicon"
+    if s in ("big", "bigpicon", "bigpicons", "400x240", "e2tv big picon", "e2tv_bigpicon"):
+        return "bigpicon"
     if s in ("metrixhd", "metrix_hd", "flat", "e2tv metrixhd", "e2tv_metrixhd"):
         return "metrix"
     if s in ("glass", "frameless", "frameless_glass", "frameless glass", "e2tv glass", "e2tv_glass", "e2tv frameless glass"):
@@ -156,6 +176,8 @@ def normalize_infobar_picon_mode(val):
     s = str(val or "").strip().lower()
     if s in ("zzpicon", "zzpicons", "zz", "400x170"):
         return "zzpicon"
+    if s in ("bigpicon", "bigpicons", "big", "400x240"):
+        return "bigpicon"
     return "picon"
 
 
@@ -165,6 +187,48 @@ def infobar_picon_mode_label(mode_key):
         if k == mk:
             return lbl
     return INFOBAR_PICON_MODES[0][1]
+
+
+def normalize_infobar_timeout(val):
+    if val is None:
+        return "default"
+    s = str(val).strip().lower()
+    if not s or s in ("default", "domyślny", "domyslny", "auto"):
+        return "default"
+    if s in ("infinite", "inf", "0", "0s", "nieskończony", "nieskonczony", "never", "always"):
+        return "infinite"
+    m = re.match(r"^(\d+)", s)
+    if m:
+        num = m.group(1)
+        for k, _ in INFOBAR_TIMEOUTS:
+            if k == num:
+                return k
+    return "default"
+
+
+def infobar_timeout_label(timeout_key):
+    tk = normalize_infobar_timeout(timeout_key)
+    for k, lbl in INFOBAR_TIMEOUTS:
+        if k == tk:
+            return lbl
+    return INFOBAR_TIMEOUTS[0][1]
+
+
+def infobar_timeout_to_ms(timeout_key):
+    tk = normalize_infobar_timeout(timeout_key)
+    if tk == "default":
+        return 6000
+    if tk == "infinite":
+        return 0
+    try:
+        return max(1000, int(tk) * 1000)
+    except Exception:
+        return 6000
+
+
+def infobar_timeout_to_sec(timeout_key):
+    ms = infobar_timeout_to_ms(timeout_key)
+    return 0.0 if ms <= 0 else (ms / 1000.0)
 
 
 def normalize_afr_mode(val):
@@ -673,6 +737,7 @@ class ThemeManager:
         self.hud_style_override = "full"
         self.infobar_style_override = "auto"
         self.infobar_picon_mode_override = "picon"
+        self.infobar_timeout_override = "default"
         self.active_skin = copy.deepcopy(BUILTIN_SKINS["classic_e2"])
         self.user_skin_path = ""
         self.user_skin_loaded = False
@@ -891,21 +956,25 @@ class ThemeManager:
         if isinstance(raw_ib, dict):
             if "style" in raw_ib:
                 st_raw = str(raw_ib["style"]).strip().lower()
-                if st_raw in ("auto", "classic", "modern", "compact", "picon", "zzpicon", "metrix", "metrixhd", "glass", "frameless", "frameless_glass"):
+                if st_raw in ("auto", "classic", "modern", "compact", "picon", "zzpicon", "bigpicon", "big", "metrix", "metrixhd", "glass", "frameless", "frameless_glass"):
                     if st_raw == "metrixhd":
                         out["infobar"]["style"] = "metrix"
                     elif st_raw in ("frameless", "frameless_glass"):
                         out["infobar"]["style"] = "glass"
+                    elif st_raw == "big":
+                        out["infobar"]["style"] = "bigpicon"
                     else:
                         out["infobar"]["style"] = st_raw
                 else:
                     warnings.append(f"Nieznany styl 'infobar.style': {st_raw!r}")
             if "picon_type" in raw_ib:
                 pt_raw = str(raw_ib["picon_type"]).strip().lower()
-                if pt_raw in ("picon", "zzpicon"):
-                    out["infobar"]["picon_type"] = pt_raw
+                if pt_raw in ("picon", "zzpicon", "bigpicon", "big", "400x240", "400x170"):
+                    out["infobar"]["picon_type"] = normalize_infobar_picon_mode(pt_raw)
                 else:
-                    warnings.append(f"Nieznany typ 'infobar.picon_type': {pt_raw!r} (dozwolone: picon, zzpicon)")
+                    warnings.append(f"Nieznany typ 'infobar.picon_type': {pt_raw!r} (dozwolone: picon, zzpicon, bigpicon)")
+            if "timeout" in raw_ib:
+                out["infobar"]["timeout"] = normalize_infobar_timeout(raw_ib["timeout"])
             ib_num_ranges = {
                 "radius": (-1.0, 28.0),
                 "alpha": (-1.0, 1.0),
@@ -942,7 +1011,7 @@ class ThemeManager:
 
     def apply(self, skin_id=None, use_user_skin=None, hud_mode=None,
               hud_style=None, user_skin_slot=None,
-              infobar_style=None, infobar_picon_mode=None, extra_user_path=""):
+              infobar_style=None, infobar_picon_mode=None, infobar_timeout=None, extra_user_path=""):
         """Ładuje wybraną skórkę + opcjonalny skin_userXX.json i powiadamia subskrybentów."""
         if skin_id is not None:
             self.skin_id = normalize_skin_id(skin_id)
@@ -958,6 +1027,8 @@ class ThemeManager:
             self.infobar_style_override = normalize_infobar_style(infobar_style)
         if infobar_picon_mode is not None:
             self.infobar_picon_mode_override = normalize_infobar_picon_mode(infobar_picon_mode)
+        if infobar_timeout is not None:
+            self.infobar_timeout_override = normalize_infobar_timeout(infobar_timeout)
 
         base = copy.deepcopy(BUILTIN_SKINS[self.skin_id])
         self.user_skin_path = ""
@@ -999,8 +1070,9 @@ class ThemeManager:
         ib_cfg.update(skin.get("infobar") or {})
         ib_cfg["style"] = self.effective_infobar_style()
         ib_cfg["picon_type"] = self.effective_infobar_picon_type()
+        ib_cfg["timeout"] = self.effective_infobar_timeout_key()
         return {
-            "_info": f"Enigma2 TV v2.9 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
+            "_info": f"Enigma2 TV v3.0 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
             "base_skin": skin["id"],
             "name": f"{skin['name']} ({use_slot if use_slot != 'default' else 'User'})",
             "radius_panel": skin["metrics"]["radius_panel"],
@@ -1108,23 +1180,42 @@ class ThemeManager:
         return str(self.layout("infobar_style", "classic") or "classic")
 
     def effective_infobar_picon_type(self):
-        """Zwraca 'zzpicon' (400×170) albo 'picon' (220×132) dla aktywnego Infobaru."""
+        """Zwraca 'zzpicon' (400×170), 'bigpicon' (400×240) albo 'picon' (220×132) dla aktywnego Infobaru."""
         eff_style = self.effective_infobar_style()
         if eff_style == "zzpicon":
             return "zzpicon"
+        if eff_style == "bigpicon":
+            return "bigpicon"
         if eff_style in ("metrix", "glass"):
             if self.user_skin_loaded:
                 skin_pt = str(self.infobar_cfg("picon_type", "") or "").strip().lower()
-                if skin_pt in ("picon", "zzpicon"):
-                    # Jeśli użytkownik jawnie przełączył ustawienie na zzpicon, respektuj wybór
-                    if self.infobar_picon_mode_override == "zzpicon":
-                        return "zzpicon"
+                if skin_pt in ("picon", "zzpicon", "bigpicon"):
+                    if self.infobar_picon_mode_override in ("zzpicon", "bigpicon"):
+                        return self.infobar_picon_mode_override
                     return skin_pt
             return normalize_infobar_picon_mode(self.infobar_picon_mode_override)
         return "picon"
 
     def effective_infobar_uses_zzpicon(self):
         return self.effective_infobar_picon_type() == "zzpicon"
+
+    def effective_infobar_uses_bigpicon(self):
+        return self.effective_infobar_picon_type() == "bigpicon"
+
+    def effective_infobar_timeout_key(self):
+        if self.infobar_timeout_override != "default":
+            return self.infobar_timeout_override
+        if self.user_skin_loaded:
+            skin_to = normalize_infobar_timeout(self.infobar_cfg("timeout", "default"))
+            if skin_to != "default":
+                return skin_to
+        return "default"
+
+    def effective_infobar_timeout_ms(self):
+        return infobar_timeout_to_ms(self.effective_infobar_timeout_key())
+
+    def effective_infobar_timeout_sec(self):
+        return infobar_timeout_to_sec(self.effective_infobar_timeout_key())
 
     def effective_hud_matches_metrix(self):
         return bool(self.effective_infobar_style() == "metrix" and self.infobar_cfg("hud_match_style", True))
@@ -1192,12 +1283,14 @@ class ThemeManager:
 
     def infobar_summary(self):
         st = self.effective_infobar_style()
+        pt_code = self.effective_infobar_picon_type()
+        pt = "BIG Picon" if pt_code == "bigpicon" else ("ZZPicon" if pt_code == "zzpicon" else "Picon")
         if st == "glass":
-            pt = "ZZPicon" if self.effective_infobar_uses_zzpicon() else "Picon"
             return f"Frameless Glass ({pt})"
         if st == "metrix":
-            pt = "ZZPicon" if self.effective_infobar_uses_zzpicon() else "Picon"
             return f"E2TV MetrixHD ({pt})"
+        if st == "bigpicon":
+            return "E2TV BIG Picon (400×240)"
         if st == "zzpicon":
             return "E2TV ZZPicon (400×170)"
         if st == "compact":
@@ -1223,11 +1316,14 @@ class ThemeManager:
         ib_mx = float(self.infobar_cfg("margin_x", -1.0))
         ib_mb = float(self.infobar_cfg("margin_bottom", -1.0))
 
+        eff_ib_timeout_ms = self.effective_infobar_timeout_ms()
+
         payload = {
             "skin_id": self.active_skin["id"],
             "frameless": bool(self.is_frameless() or eff_ib_style == "glass"),
             "infobar_style": eff_ib_style,
             "infobar_picon_type": eff_picon_type,
+            "infobar_timeout_ms": int(eff_ib_timeout_ms),
             "hud_match_metrix": bool(self.effective_hud_matches_metrix()),
             "hud_match_glass": bool(self.effective_hud_matches_glass()),
             "hud_level": int(hud_lvl),
@@ -1240,6 +1336,7 @@ class ThemeManager:
             "infobar": {
                 "style": eff_ib_style,
                 "picon_type": eff_picon_type,
+                "timeout_ms": int(eff_ib_timeout_ms),
                 "radius_dp": ib_rad,
                 "alpha": final_ib_alpha,
                 "margin_x_dp": ib_mx,

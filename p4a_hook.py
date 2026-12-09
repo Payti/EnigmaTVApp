@@ -214,7 +214,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
@@ -469,6 +472,7 @@ public class TvVlcController {
     private static TextView topHudText;
     private static volatile String skinInfobarStyle = "classic";
     private static volatile String skinInfobarPiconType = "picon";
+    private static volatile long skinInfobarTimeoutMs = 6000L;
     private static volatile boolean skinFrameless = false;
     private static volatile boolean skinHudMatchMetrix = false;
     private static volatile boolean skinHudMatchGlass = false;
@@ -532,7 +536,13 @@ public class TvVlcController {
     private static volatile int sigAgcPct = -1;
     private static volatile int sigBer = -1;
     private static volatile String sigTunerInfo = "";
+    private static volatile String sigChannelTech = "";
+    private static volatile String sigCaInfo = "";
     private static volatile boolean sigHasData = false;
+    private static volatile String pingPrimaryIp = "";
+    private static volatile int pingPrimaryMs = -2;
+    private static volatile String pingBackupIp = "";
+    private static volatile int pingBackupMs = -2;
 
     private static volatile String lastHdrTag = "";
     private static volatile String lastAtmosTag = "";
@@ -792,6 +802,10 @@ public class TvVlcController {
         return playbackGen;
     }
 
+    public static String getStreamPmtInfo() {
+        return "";
+    }
+
     public static boolean isActive() {
         return active;
     }
@@ -883,12 +897,21 @@ public class TvVlcController {
 
     public static void updateSignalInfo(final int snrPct, final String snrDb,
                                         final int agcPct, final int ber, final String tunerInfo) {
+        updateSignalInfo(snrPct, snrDb, agcPct, ber, tunerInfo, "", "");
+    }
+
+    public static void updateSignalInfo(final int snrPct, final String snrDb,
+                                        final int agcPct, final int ber, final String tunerInfo,
+                                        final String channelTechInfo, final String caInfo) {
         sigSnrPct = snrPct;
         sigSnrDb = (snrDb != null) ? snrDb.trim() : "";
         sigAgcPct = agcPct;
         sigBer = ber;
         sigTunerInfo = (tunerInfo != null) ? tunerInfo.trim() : "";
-        sigHasData = (snrPct >= 0 || !sigSnrDb.isEmpty() || agcPct >= 0);
+        sigChannelTech = (channelTechInfo != null) ? channelTechInfo.trim() : "";
+        sigCaInfo = (caInfo != null) ? caInfo.trim() : "";
+        sigHasData = (snrPct >= 0 || !sigSnrDb.isEmpty() || agcPct >= 0
+                || !sigTunerInfo.isEmpty() || !sigChannelTech.isEmpty() || !sigCaInfo.isEmpty());
         final Activity activity = getActivity();
         if (activity != null && topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && getEffectiveHudLevel() == 2) {
             activity.runOnUiThread(new Runnable() {
@@ -906,7 +929,72 @@ public class TvVlcController {
         sigAgcPct = -1;
         sigBer = -1;
         sigTunerInfo = "";
+        sigChannelTech = "";
+        sigCaInfo = "";
         sigHasData = false;
+    }
+
+    public static void updateDecoderPing(final String primaryIp, final int primaryMs,
+                                         final String backupIp, final int backupMs) {
+        pingPrimaryIp = (primaryIp != null) ? primaryIp.trim() : "";
+        pingPrimaryMs = primaryMs;
+        pingBackupIp = (backupIp != null) ? backupIp.trim() : "";
+        pingBackupMs = backupMs;
+        final Activity activity = getActivity();
+        if (activity != null && topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && getEffectiveHudLevel() == 2) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    refreshTopHudUi();
+                }
+            });
+        }
+    }
+
+    public static void clearDecoderPing() {
+        pingPrimaryIp = "";
+        pingPrimaryMs = -2;
+        pingBackupIp = "";
+        pingBackupMs = -2;
+    }
+
+    private static void appendDecoderPingSpan(SpannableStringBuilder ssb, String label, String ip, int ms) {
+        if (ip == null || ip.isEmpty()) return;
+        String suffix;
+        int col;
+        if (ms >= 0) {
+            suffix = ms + " ms";
+            col = (ms < 30) ? colLiveDot : (ms <= 120 ? colWarning : colError);
+        } else if (ms == -1) {
+            suffix = "OFFLINE";
+            col = colError;
+        } else {
+            suffix = "...";
+            col = colTextMuted;
+        }
+        int start = ssb.length();
+        ssb.append("● ").append(label).append(": ").append(ip).append(" (").append(suffix).append(")");
+        ssb.setSpan(new ForegroundColorSpan(col), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    private static void appendAllDecoderPings(SpannableStringBuilder ssb) {
+        String pIp = pingPrimaryIp;
+        String bIp = pingBackupIp;
+        if ((pIp == null || pIp.isEmpty()) && (bIp == null || bIp.isEmpty())) {
+            return;
+        }
+        ssb.append("   |   ");
+        boolean added = false;
+        if (pIp != null && !pIp.isEmpty()) {
+            appendDecoderPingSpan(ssb, "PODST", pIp, pingPrimaryMs);
+            added = true;
+        }
+        if (bIp != null && !bIp.isEmpty()) {
+            if (added) {
+                ssb.append("  •  ");
+            }
+            appendDecoderPingSpan(ssb, "ZAPAS", bIp, pingBackupMs);
+        }
     }
 
     private static void buildTopHudUi(Activity a, FrameLayout content) {
@@ -934,14 +1022,18 @@ public class TvVlcController {
         topHudBar.addView(topHudText, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        topHudHealthText = makeTv(a, 11.2f, colTextSecondary, true);
+        topHudHealthText = makeTv(a, 10.8f, colTextSecondary, true);
+        topHudHealthText.setSingleLine(false);
+        topHudHealthText.setMaxLines(2);
         topHudHealthText.setVisibility(View.GONE);
         LinearLayout.LayoutParams hlLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlLp.topMargin = dp(a, 2);
         topHudBar.addView(topHudHealthText, hlLp);
 
-        topHudSignalText = makeTv(a, 11.2f, colLiveDot, true);
+        topHudSignalText = makeTv(a, 10.6f, colLiveDot, true);
+        topHudSignalText.setSingleLine(false);
+        topHudSignalText.setMaxLines(2);
         topHudSignalText.setVisibility(View.GONE);
         LinearLayout.LayoutParams sgLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1126,6 +1218,7 @@ public class TvVlcController {
         if ("glass".equals(skinInfobarStyle)) return 22f;
         if ("metrix".equals(skinInfobarStyle)) return 18f;
         if ("zzpicon".equals(skinInfobarStyle)) return 22f;
+        if ("bigpicon".equals(skinInfobarStyle)) return 22f;
         if ("modern".equals(skinInfobarStyle)) return 36f;
         return 28f;
     }
@@ -1207,26 +1300,74 @@ public class TvVlcController {
         }
         if (topHudSignalText != null) {
             if (badgeSignal && !vodMode && sigHasData) {
-                StringBuilder ssb = new StringBuilder("SAT: ");
-                if (!sigSnrDb.isEmpty() && sigSnrPct >= 0) {
-                    ssb.append("SNR ").append(sigSnrDb).append(" (").append(sigSnrPct).append("%)");
-                } else if (!sigSnrDb.isEmpty()) {
-                    ssb.append("SNR ").append(sigSnrDb);
-                } else if (sigSnrPct >= 0) {
-                    ssb.append("SNR ").append(sigSnrPct).append("%");
+                SpannableStringBuilder ssb = new SpannableStringBuilder();
+                boolean hasSigMetrics = (sigSnrPct >= 0 || !sigSnrDb.isEmpty() || sigAgcPct >= 0);
+                int sigCol = (sigSnrPct >= 70 || (sigSnrPct < 0 && hasSigMetrics))
+                        ? colLiveDot
+                        : (sigSnrPct >= 45 ? colWarning : colError);
+
+                int prefixStart = ssb.length();
+                ssb.append("SAT: ");
+                if (hasSigMetrics) {
+                    boolean firstMetric = true;
+                    if (!sigSnrDb.isEmpty() && sigSnrPct >= 0) {
+                        ssb.append("SNR ").append(sigSnrDb).append(" (").append(String.valueOf(sigSnrPct)).append("%)");
+                        firstMetric = false;
+                    } else if (!sigSnrDb.isEmpty()) {
+                        ssb.append("SNR ").append(sigSnrDb);
+                        firstMetric = false;
+                    } else if (sigSnrPct >= 0) {
+                        ssb.append("SNR ").append(String.valueOf(sigSnrPct)).append("%");
+                        firstMetric = false;
+                    }
+                    if (sigAgcPct >= 0) {
+                        if (!firstMetric) ssb.append(" • ");
+                        ssb.append("AGC ").append(String.valueOf(sigAgcPct)).append("%");
+                        firstMetric = false;
+                    }
+                    if (sigBer >= 0) {
+                        if (!firstMetric) ssb.append(" • ");
+                        ssb.append("BER ").append(String.valueOf(sigBer));
+                        firstMetric = false;
+                    }
+                    if (!sigTunerInfo.isEmpty()) {
+                        if (!firstMetric) ssb.append(" • ");
+                        ssb.append(sigTunerInfo);
+                    }
+                    ssb.setSpan(new ForegroundColorSpan(sigCol), prefixStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } else {
+                    ssb.setSpan(new ForegroundColorSpan(colAccent), prefixStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    if (!sigTunerInfo.isEmpty()) {
+                        int stStart = ssb.length();
+                        ssb.append(sigTunerInfo);
+                        ssb.setSpan(new ForegroundColorSpan(colWarning), stStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
                 }
-                if (sigAgcPct >= 0) {
-                    ssb.append("  •  AGC ").append(sigAgcPct).append("%");
+
+                boolean hasLeftPart = hasSigMetrics || !sigTunerInfo.isEmpty();
+                if (!sigChannelTech.isEmpty()) {
+                    if (hasLeftPart) {
+                        int sepStart = ssb.length();
+                        ssb.append(" • ");
+                        ssb.setSpan(new ForegroundColorSpan(colTextMuted), sepStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                    int techStart = ssb.length();
+                    ssb.append(sigChannelTech);
+                    ssb.setSpan(new ForegroundColorSpan(colTextPrimary), techStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
-                if (sigBer >= 0) {
-                    ssb.append("  •  BER ").append(sigBer);
+
+                if (!sigCaInfo.isEmpty()) {
+                    if (hasLeftPart || !sigChannelTech.isEmpty()) {
+                        ssb.append("  ");
+                    }
+                    int caStart = ssb.length();
+                    ssb.append(sigCaInfo);
+                    int caCol = sigCaInfo.contains("FTA") ? colAccentSec : colAccent;
+                    ssb.setSpan(new ForegroundColorSpan(caCol), caStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
-                if (!sigTunerInfo.isEmpty()) {
-                    ssb.append("  •  ").append(sigTunerInfo);
-                }
-                topHudSignalText.setText(ssb.toString());
-                int sigCol = (sigSnrPct >= 70) ? colLiveDot : (sigSnrPct >= 45 ? colWarning : colError);
-                topHudSignalText.setTextColor(sigCol);
+
+                topHudSignalText.setText(ssb);
+                topHudSignalText.setTextColor(colTextSecondary);
                 topHudSignalText.setVisibility(View.VISIBLE);
             } else {
                 topHudSignalText.setVisibility(View.GONE);
@@ -1316,8 +1457,8 @@ public class TvVlcController {
         return sb.length() > 0 ? sb.toString() : (ibSourceTag + "  •  Łączenie...");
     }
 
-    private static String buildStreamHealthLine() {
-        StringBuilder sb = new StringBuilder("ZDROWIE: ");
+    private static CharSequence buildStreamHealthLine() {
+        SpannableStringBuilder sb = new SpannableStringBuilder("ZDROWIE: ");
         if (lastBitrateMbps >= 1.0f) {
             sb.append(String.format(Locale.US, "%.1f Mbps", lastBitrateMbps));
         } else if (lastBitrateMbps >= 0.05f) {
@@ -1326,18 +1467,19 @@ public class TvVlcController {
             sb.append("0.0 Mbps");
         }
         if (badgeDrop) {
-            sb.append("  •  Drop: ").append(lastVlcLostPics);
+            sb.append(" • Drop: ").append(String.valueOf(lastVlcLostPics));
         }
         if (badgeBuffer) {
             int estBufMs = Math.round(lastCacheMs * (Math.max(0, Math.min(100, lastBufferingPct)) / 100.0f));
-            sb.append("  •  Bufor: ").append(estBufMs).append(" ms");
+            sb.append(" • Bufor: ").append(String.valueOf(estBufMs)).append(" ms");
         }
         String decMode = isConvertingTo50p()
-                ? ("SW + DEINT 50p (" + deinterlaceShortTag() + ")")
-                : (streamDeintPipeline ? "SW (LibVLC)" : "HW (LibVLC)");
-        sb.append("  •  Dekoder: ").append(decMode);
-        sb.append("  •  ").append(ibSourceTag);
-        return sb.toString();
+                ? ("SW+50p(" + deinterlaceShortTag() + ")")
+                : (streamDeintPipeline ? "SW (VLC)" : "HW (VLC)");
+        sb.append(" • ").append(decMode);
+        sb.append(" • ").append(ibSourceTag);
+        appendAllDecoderPings(sb);
+        return sb;
     }
 
     private static TextView makeMetrixChip(Activity a, LinearLayout parent, String initText) {
@@ -1378,10 +1520,12 @@ public class TvVlcController {
         boolean isModern = "modern".equals(skinInfobarStyle);
         boolean isPicon = "picon".equals(skinInfobarStyle);
         boolean isZZPicon = "zzpicon".equals(skinInfobarStyle);
+        boolean isBigPicon = "bigpicon".equals(skinInfobarStyle);
         boolean isMetrix = "metrix".equals(skinInfobarStyle);
         boolean isGlass = "glass".equals(skinInfobarStyle);
         boolean isModernBar = isMetrix || isGlass;
         boolean usesZZ = isZZPicon || (isModernBar && "zzpicon".equals(skinInfobarPiconType));
+        boolean usesBig = isBigPicon || (isModernBar && "bigpicon".equals(skinInfobarPiconType));
         boolean hudMetrix = isMetrix && skinHudMatchMetrix;
         boolean hudGlass = (isGlass || skinFrameless || skinHudMatchGlass) && !hudMetrix;
         boolean framelessOsd = isGlass || skinFrameless;
@@ -1496,7 +1640,15 @@ public class TvVlcController {
             if (ibPiconWrap != null) {
                 LinearLayout.LayoutParams plp = (LinearLayout.LayoutParams) ibPiconWrap.getLayoutParams();
                 if (plp != null) {
-                    if (isZZPicon) {
+                    if (isBigPicon) {
+                        plp.width = dp(a, 180f);
+                        plp.height = dp(a, 108f);
+                        plp.rightMargin = dp(a, 16f);
+                    } else if (usesBig) {
+                        plp.width = dp(a, 176f);
+                        plp.height = dp(a, 106f);
+                        plp.rightMargin = dp(a, 16f);
+                    } else if (isZZPicon) {
                         plp.width = dp(a, 212f);
                         plp.height = dp(a, 90f);
                         plp.rightMargin = dp(a, 16f);
@@ -1529,10 +1681,10 @@ public class TvVlcController {
                         isGlass ? 0 : 1,
                         0f));
                 ibPiconWrap.setPadding(
-                        dp(a, usesZZ ? 4f : 6f),
-                        dp(a, usesZZ ? 3f : 5f),
-                        dp(a, usesZZ ? 4f : 6f),
-                        dp(a, usesZZ ? 3f : 5f));
+                        dp(a, usesBig ? 3f : (usesZZ ? 4f : 6f)),
+                        dp(a, usesBig ? 2f : (usesZZ ? 3f : 5f)),
+                        dp(a, usesBig ? 3f : (usesZZ ? 4f : 6f)),
+                        dp(a, usesBig ? 2f : (usesZZ ? 3f : 5f)));
                 if (!badgePicon || isCompact) {
                     ibPiconWrap.setVisibility(View.GONE);
                 }
@@ -1574,7 +1726,10 @@ public class TvVlcController {
             }
             if (topHudHealthText != null) {
                 topHudHealthText.setTextColor(colTextSecondary);
-                topHudHealthText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f * skinFontScale);
+                topHudHealthText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f * skinFontScale);
+            }
+            if (topHudSignalText != null) {
+                topHudSignalText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f * skinFontScale);
             }
             if (topHudGraph != null) {
                 topHudGraph.setAccentColor(colAccent);
@@ -1635,6 +1790,7 @@ public class TvVlcController {
             skinFrameless = obj.optBoolean("frameless", false);
             skinInfobarStyle = obj.optString("infobar_style", "classic");
             skinInfobarPiconType = obj.optString("infobar_picon_type", "picon");
+            skinInfobarTimeoutMs = Math.max(0L, obj.optLong("infobar_timeout_ms", 6000L));
             skinHudMatchMetrix = obj.optBoolean("hud_match_metrix", "metrix".equals(skinInfobarStyle));
             skinHudMatchGlass = obj.optBoolean("hud_match_glass", "glass".equals(skinInfobarStyle) || skinFrameless);
             JSONObject ibObj = obj.optJSONObject("infobar");
@@ -1647,6 +1803,9 @@ public class TvVlcController {
                 skinIbShowNextEpg = ibObj.optBoolean("show_next_epg", true);
                 skinIbShowBadgesBar = ibObj.optBoolean("show_badges_bar", true);
                 skinIbShowHint = ibObj.optBoolean("show_hint", true);
+                if (ibObj.has("timeout_ms")) {
+                    skinInfobarTimeoutMs = Math.max(0L, ibObj.optLong("timeout_ms", skinInfobarTimeoutMs));
+                }
                 skinHudMatchMetrix = ibObj.optBoolean("hud_match_style", true) && "metrix".equals(skinInfobarStyle);
                 skinHudMatchGlass = ibObj.optBoolean("hud_match_style", true)
                         && ("glass".equals(skinInfobarStyle) || skinFrameless) && !skinHudMatchMetrix;
@@ -3874,7 +4033,9 @@ public class TvVlcController {
                     uiHandler.removeCallbacks(hideInfobarRunnable);
                     uiHandler.removeCallbacks(infobarTickRunnable);
                     uiHandler.postDelayed(infobarTickRunnable, 500L);
-                    uiHandler.postDelayed(hideInfobarRunnable, 6000L);
+                    if (skinInfobarTimeoutMs > 0L) {
+                        uiHandler.postDelayed(hideInfobarRunnable, skinInfobarTimeoutMs);
+                    }
                 }
             }
         });
@@ -4074,7 +4235,10 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -4129,6 +4293,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -4143,6 +4308,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 public class TvExoController {
     private static final String TAG = "TvExoController";
@@ -4364,6 +4530,7 @@ public class TvExoController {
     private static TextView topHudText;
     private static volatile String skinInfobarStyle = "classic";
     private static volatile String skinInfobarPiconType = "picon";
+    private static volatile long skinInfobarTimeoutMs = 6000L;
     private static volatile boolean skinFrameless = false;
     private static volatile boolean skinHudMatchMetrix = false;
     private static volatile boolean skinHudMatchGlass = false;
@@ -4427,7 +4594,14 @@ public class TvExoController {
     private static volatile int sigAgcPct = -1;
     private static volatile int sigBer = -1;
     private static volatile String sigTunerInfo = "";
+    private static volatile String sigChannelTech = "";
+    private static volatile String sigCaInfo = "";
+    private static volatile String streamPmtInfo = "";
     private static volatile boolean sigHasData = false;
+    private static volatile String pingPrimaryIp = "";
+    private static volatile int pingPrimaryMs = -2;
+    private static volatile String pingBackupIp = "";
+    private static volatile int pingBackupMs = -2;
 
     private static volatile String lastHdrTag = "";
     private static volatile String lastAtmosTag = "";
@@ -4610,6 +4784,282 @@ public class TvExoController {
                 brBucketBytes[idx] = 0L;
             }
             brBucketBytes[idx] += (long) bytes;
+        }
+    }
+
+    private static int extractTargetSidFromUri(Uri uri) {
+        if (uri == null) return -1;
+        String path = uri.getPath();
+        if (path == null) return -1;
+        if (path.startsWith("/")) path = path.substring(1);
+        String[] parts = path.split(":");
+        if (parts.length >= 7) {
+            try {
+                return Integer.parseInt(parts[3].trim(), 16);
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static class PmtSnifferDataSource implements DataSource {
+        private final DataSource inner;
+        private final int gen;
+        private int targetSid = -1;
+        private boolean done = false;
+        private int bytesScanned = 0;
+        private static final int MAX_SCAN_BYTES = 650000;
+
+        private final byte[] carry = new byte[188];
+        private int carryLen = 0;
+
+        private byte[] patBuf = null;
+        private int patLen = 0;
+        private int patFilled = 0;
+        private final Map<Integer, Integer> pmtPids = new HashMap<Integer, Integer>();
+        private int targetPmtPid = -1;
+
+        private byte[] pmtBuf = null;
+        private int pmtLen = 0;
+        private int pmtFilled = 0;
+        private int activePmtPid = -1;
+
+        PmtSnifferDataSource(DataSource inner, int gen) {
+            this.inner = inner;
+            this.gen = gen;
+        }
+
+        private void resetState(Uri uri) {
+            targetSid = extractTargetSidFromUri(uri);
+            done = false;
+            bytesScanned = 0;
+            carryLen = 0;
+            patBuf = null;
+            patLen = 0;
+            patFilled = 0;
+            pmtPids.clear();
+            targetPmtPid = -1;
+            pmtBuf = null;
+            pmtLen = 0;
+            pmtFilled = 0;
+            activePmtPid = -1;
+        }
+
+        @Override
+        public void addTransferListener(TransferListener transferListener) {
+            inner.addTransferListener(transferListener);
+        }
+
+        @Override
+        public long open(DataSpec dataSpec) throws IOException {
+            if (gen == playbackGen && dataSpec != null) {
+                resetState(dataSpec.uri);
+            }
+            return inner.open(dataSpec);
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int n = inner.read(buffer, offset, length);
+            if (n > 0 && !done && gen == playbackGen) {
+                try {
+                    feedBytes(buffer, offset, n);
+                } catch (Throwable ignored) {
+                    done = true;
+                }
+            }
+            return n;
+        }
+
+        @Override
+        public Uri getUri() {
+            return inner.getUri();
+        }
+
+        @Override
+        public Map<String, List<String>> getResponseHeaders() {
+            return inner.getResponseHeaders();
+        }
+
+        @Override
+        public void close() throws IOException {
+            inner.close();
+        }
+
+        private void feedBytes(byte[] buf, int off, int len) {
+            bytesScanned += len;
+            int pos = off;
+            int end = off + len;
+
+            if (carryLen > 0) {
+                int need = 188 - carryLen;
+                if (len < need) {
+                    System.arraycopy(buf, off, carry, carryLen, len);
+                    carryLen += len;
+                    return;
+                }
+                System.arraycopy(buf, off, carry, carryLen, need);
+                carryLen = 0;
+                if ((carry[0] & 0xFF) == 0x47) {
+                    processTsPacket(carry, 0);
+                    pos = off + need;
+                } else {
+                    pos = off;
+                }
+            }
+
+            while (!done && pos + 188 <= end) {
+                if ((buf[pos] & 0xFF) != 0x47) {
+                    pos++;
+                    continue;
+                }
+                if (pos + 376 <= end && (buf[pos + 188] & 0xFF) != 0x47) {
+                    pos++;
+                    continue;
+                }
+                processTsPacket(buf, pos);
+                pos += 188;
+            }
+
+            if (!done && pos < end) {
+                int rem = end - pos;
+                if (rem > 0 && rem < 188 && (buf[pos] & 0xFF) == 0x47) {
+                    System.arraycopy(buf, pos, carry, 0, rem);
+                    carryLen = rem;
+                }
+            }
+            if (!done && bytesScanned >= MAX_SCAN_BYTES) {
+                done = true;
+            }
+        }
+
+        private void processTsPacket(byte[] pkt, int p) {
+            int pid = ((pkt[p + 1] & 0x1F) << 8) | (pkt[p + 2] & 0xFF);
+            boolean pusi = (pkt[p + 1] & 0x40) != 0;
+            int afc = (pkt[p + 3] >> 4) & 3;
+            if ((afc & 1) == 0) return;
+            int payOff = p + 4;
+            if ((afc & 2) != 0) {
+                int afLen = pkt[p + 4] & 0xFF;
+                payOff = p + 5 + afLen;
+            }
+            int pktEnd = p + 188;
+            if (payOff >= pktEnd) return;
+
+            if (pid == 0 && pmtPids.isEmpty()) {
+                if (pusi) {
+                    int ptr = pkt[payOff] & 0xFF;
+                    int s = payOff + 1 + ptr;
+                    if (s + 3 <= pktEnd && (pkt[s] & 0xFF) == 0x00) {
+                        patLen = 3 + (((pkt[s + 1] & 0x0F) << 8) | (pkt[s + 2] & 0xFF));
+                        if (patLen >= 12 && patLen <= 4096) {
+                            patBuf = new byte[patLen];
+                            int take = Math.min(patLen, pktEnd - s);
+                            System.arraycopy(pkt, s, patBuf, 0, take);
+                            patFilled = take;
+                        }
+                    }
+                } else if (patBuf != null && patFilled < patLen) {
+                    int take = Math.min(patLen - patFilled, pktEnd - payOff);
+                    System.arraycopy(pkt, payOff, patBuf, patFilled, take);
+                    patFilled += take;
+                }
+                if (patBuf != null && patFilled >= patLen) {
+                    parsePat(patBuf, patLen);
+                    patBuf = null;
+                    patLen = 0;
+                    patFilled = 0;
+                }
+                return;
+            }
+
+            if (pmtPids.isEmpty()) return;
+            boolean pidMatches = (targetPmtPid >= 0) ? (pid == targetPmtPid) : pmtPids.containsKey(pid);
+            if (!pidMatches) return;
+
+            if (pusi) {
+                int ptr = pkt[payOff] & 0xFF;
+                int s = payOff + 1 + ptr;
+                if (s + 3 <= pktEnd && (pkt[s] & 0xFF) == 0x02) {
+                    pmtLen = 3 + (((pkt[s + 1] & 0x0F) << 8) | (pkt[s + 2] & 0xFF));
+                    if (pmtLen >= 16 && pmtLen <= 4096) {
+                        pmtBuf = new byte[pmtLen];
+                        activePmtPid = pid;
+                        int take = Math.min(pmtLen, pktEnd - s);
+                        System.arraycopy(pkt, s, pmtBuf, 0, take);
+                        pmtFilled = take;
+                    }
+                }
+            } else if (pmtBuf != null && pid == activePmtPid && pmtFilled < pmtLen) {
+                int take = Math.min(pmtLen - pmtFilled, pktEnd - payOff);
+                System.arraycopy(pkt, payOff, pmtBuf, pmtFilled, take);
+                pmtFilled += take;
+            }
+
+            if (pmtBuf != null && pmtFilled >= pmtLen) {
+                parsePmtAndFinish(pmtBuf, pmtLen);
+                pmtBuf = null;
+                pmtLen = 0;
+                pmtFilled = 0;
+            }
+        }
+
+        private void parsePat(byte[] s, int len) {
+            int limit = len - 4;
+            for (int i = 8; i + 4 <= limit; i += 4) {
+                int prog = ((s[i] & 0xFF) << 8) | (s[i + 1] & 0xFF);
+                int ppid = ((s[i + 2] & 0x1F) << 8) | (s[i + 3] & 0xFF);
+                if (prog != 0 && ppid > 0) {
+                    pmtPids.put(ppid, prog);
+                    if (targetSid > 0 && prog == targetSid) {
+                        targetPmtPid = ppid;
+                    }
+                }
+            }
+        }
+
+        private void scanCaDescriptors(byte[] d, int start, int end, Set<String> out) {
+            int j = start;
+            while (j + 2 <= end) {
+                int tag = d[j] & 0xFF;
+                int dlen = d[j + 1] & 0xFF;
+                if (j + 2 + dlen > end) break;
+                if (tag == 0x09 && dlen >= 4) {
+                    int caid = ((d[j + 2] & 0xFF) << 8) | (d[j + 3] & 0xFF);
+                    int ecmpid = ((d[j + 4] & 0x1F) << 8) | (d[j + 5] & 0xFF);
+                    out.add(String.format(Locale.ROOT, "%04X:%04X", caid, ecmpid));
+                }
+                j += 2 + dlen;
+            }
+        }
+
+        private void parsePmtAndFinish(byte[] s, int len) {
+            int progInfoLen = ((s[10] & 0x0F) << 8) | (s[11] & 0xFF);
+            int limit = len - 4;
+            if (12 + progInfoLen > limit) return;
+            TreeSet<String> caPairs = new TreeSet<String>();
+            scanCaDescriptors(s, 12, 12 + progInfoLen, caPairs);
+            int i = 12 + progInfoLen;
+            while (i + 5 <= limit) {
+                int esInfoLen = ((s[i + 3] & 0x0F) << 8) | (s[i + 4] & 0xFF);
+                int esEnd = Math.min(limit, i + 5 + esInfoLen);
+                scanCaDescriptors(s, i + 5, esEnd, caPairs);
+                i = i + 5 + esInfoLen;
+            }
+            if (gen == playbackGen) {
+                if (caPairs.isEmpty()) {
+                    streamPmtInfo = "FTA";
+                } else {
+                    StringBuilder sb = new StringBuilder();
+                    for (String item : caPairs) {
+                        if (sb.length() > 0) sb.append(",");
+                        sb.append(item);
+                    }
+                    streamPmtInfo = sb.toString();
+                }
+                Log.i(TAG, "Live PMT detected (sid=" + targetSid + "): " + streamPmtInfo);
+            }
+            done = true;
         }
     }
 
@@ -4883,6 +5333,10 @@ public class TvExoController {
         return playbackGen;
     }
 
+    public static String getStreamPmtInfo() {
+        return streamPmtInfo == null ? "" : streamPmtInfo;
+    }
+
     public static boolean isActive() {
         return active;
     }
@@ -4978,12 +5432,21 @@ public class TvExoController {
 
     public static void updateSignalInfo(final int snrPct, final String snrDb,
                                         final int agcPct, final int ber, final String tunerInfo) {
+        updateSignalInfo(snrPct, snrDb, agcPct, ber, tunerInfo, "", "");
+    }
+
+    public static void updateSignalInfo(final int snrPct, final String snrDb,
+                                        final int agcPct, final int ber, final String tunerInfo,
+                                        final String channelTechInfo, final String caInfo) {
         sigSnrPct = snrPct;
         sigSnrDb = (snrDb != null) ? snrDb.trim() : "";
         sigAgcPct = agcPct;
         sigBer = ber;
         sigTunerInfo = (tunerInfo != null) ? tunerInfo.trim() : "";
-        sigHasData = (snrPct >= 0 || !sigSnrDb.isEmpty() || agcPct >= 0);
+        sigChannelTech = (channelTechInfo != null) ? channelTechInfo.trim() : "";
+        sigCaInfo = (caInfo != null) ? caInfo.trim() : "";
+        sigHasData = (snrPct >= 0 || !sigSnrDb.isEmpty() || agcPct >= 0
+                || !sigTunerInfo.isEmpty() || !sigChannelTech.isEmpty() || !sigCaInfo.isEmpty());
         final Activity activity = getActivity();
         if (activity != null && topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && getEffectiveHudLevel() == 2) {
             activity.runOnUiThread(new Runnable() {
@@ -5001,7 +5464,73 @@ public class TvExoController {
         sigAgcPct = -1;
         sigBer = -1;
         sigTunerInfo = "";
+        sigChannelTech = "";
+        sigCaInfo = "";
+        streamPmtInfo = "";
         sigHasData = false;
+    }
+
+    public static void updateDecoderPing(final String primaryIp, final int primaryMs,
+                                         final String backupIp, final int backupMs) {
+        pingPrimaryIp = (primaryIp != null) ? primaryIp.trim() : "";
+        pingPrimaryMs = primaryMs;
+        pingBackupIp = (backupIp != null) ? backupIp.trim() : "";
+        pingBackupMs = backupMs;
+        final Activity activity = getActivity();
+        if (activity != null && topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && getEffectiveHudLevel() == 2) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    refreshTopHudUi();
+                }
+            });
+        }
+    }
+
+    public static void clearDecoderPing() {
+        pingPrimaryIp = "";
+        pingPrimaryMs = -2;
+        pingBackupIp = "";
+        pingBackupMs = -2;
+    }
+
+    private static void appendDecoderPingSpan(SpannableStringBuilder ssb, String label, String ip, int ms) {
+        if (ip == null || ip.isEmpty()) return;
+        String suffix;
+        int col;
+        if (ms >= 0) {
+            suffix = ms + " ms";
+            col = (ms < 30) ? colLiveDot : (ms <= 120 ? colWarning : colError);
+        } else if (ms == -1) {
+            suffix = "OFFLINE";
+            col = colError;
+        } else {
+            suffix = "...";
+            col = colTextMuted;
+        }
+        int start = ssb.length();
+        ssb.append("● ").append(label).append(": ").append(ip).append(" (").append(suffix).append(")");
+        ssb.setSpan(new ForegroundColorSpan(col), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    private static void appendAllDecoderPings(SpannableStringBuilder ssb) {
+        String pIp = pingPrimaryIp;
+        String bIp = pingBackupIp;
+        if ((pIp == null || pIp.isEmpty()) && (bIp == null || bIp.isEmpty())) {
+            return;
+        }
+        ssb.append("   |   ");
+        boolean added = false;
+        if (pIp != null && !pIp.isEmpty()) {
+            appendDecoderPingSpan(ssb, "PODST", pIp, pingPrimaryMs);
+            added = true;
+        }
+        if (bIp != null && !bIp.isEmpty()) {
+            if (added) {
+                ssb.append("  •  ");
+            }
+            appendDecoderPingSpan(ssb, "ZAPAS", bIp, pingBackupMs);
+        }
     }
 
     private static void buildTopHudUi(Activity a, FrameLayout content) {
@@ -5029,14 +5558,18 @@ public class TvExoController {
         topHudBar.addView(topHudText, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        topHudHealthText = makeTv(a, 11.2f, colTextSecondary, true);
+        topHudHealthText = makeTv(a, 10.8f, colTextSecondary, true);
+        topHudHealthText.setSingleLine(false);
+        topHudHealthText.setMaxLines(2);
         topHudHealthText.setVisibility(View.GONE);
         LinearLayout.LayoutParams hlLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlLp.topMargin = dp(a, 2);
         topHudBar.addView(topHudHealthText, hlLp);
 
-        topHudSignalText = makeTv(a, 11.2f, colLiveDot, true);
+        topHudSignalText = makeTv(a, 10.6f, colLiveDot, true);
+        topHudSignalText.setSingleLine(false);
+        topHudSignalText.setMaxLines(2);
         topHudSignalText.setVisibility(View.GONE);
         LinearLayout.LayoutParams sgLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5221,6 +5754,7 @@ public class TvExoController {
         if ("glass".equals(skinInfobarStyle)) return 22f;
         if ("metrix".equals(skinInfobarStyle)) return 18f;
         if ("zzpicon".equals(skinInfobarStyle)) return 22f;
+        if ("bigpicon".equals(skinInfobarStyle)) return 22f;
         if ("modern".equals(skinInfobarStyle)) return 36f;
         return 28f;
     }
@@ -5302,26 +5836,74 @@ public class TvExoController {
         }
         if (topHudSignalText != null) {
             if (badgeSignal && !vodMode && sigHasData) {
-                StringBuilder ssb = new StringBuilder("SAT: ");
-                if (!sigSnrDb.isEmpty() && sigSnrPct >= 0) {
-                    ssb.append("SNR ").append(sigSnrDb).append(" (").append(sigSnrPct).append("%)");
-                } else if (!sigSnrDb.isEmpty()) {
-                    ssb.append("SNR ").append(sigSnrDb);
-                } else if (sigSnrPct >= 0) {
-                    ssb.append("SNR ").append(sigSnrPct).append("%");
+                SpannableStringBuilder ssb = new SpannableStringBuilder();
+                boolean hasSigMetrics = (sigSnrPct >= 0 || !sigSnrDb.isEmpty() || sigAgcPct >= 0);
+                int sigCol = (sigSnrPct >= 70 || (sigSnrPct < 0 && hasSigMetrics))
+                        ? colLiveDot
+                        : (sigSnrPct >= 45 ? colWarning : colError);
+
+                int prefixStart = ssb.length();
+                ssb.append("SAT: ");
+                if (hasSigMetrics) {
+                    boolean firstMetric = true;
+                    if (!sigSnrDb.isEmpty() && sigSnrPct >= 0) {
+                        ssb.append("SNR ").append(sigSnrDb).append(" (").append(String.valueOf(sigSnrPct)).append("%)");
+                        firstMetric = false;
+                    } else if (!sigSnrDb.isEmpty()) {
+                        ssb.append("SNR ").append(sigSnrDb);
+                        firstMetric = false;
+                    } else if (sigSnrPct >= 0) {
+                        ssb.append("SNR ").append(String.valueOf(sigSnrPct)).append("%");
+                        firstMetric = false;
+                    }
+                    if (sigAgcPct >= 0) {
+                        if (!firstMetric) ssb.append(" • ");
+                        ssb.append("AGC ").append(String.valueOf(sigAgcPct)).append("%");
+                        firstMetric = false;
+                    }
+                    if (sigBer >= 0) {
+                        if (!firstMetric) ssb.append(" • ");
+                        ssb.append("BER ").append(String.valueOf(sigBer));
+                        firstMetric = false;
+                    }
+                    if (!sigTunerInfo.isEmpty()) {
+                        if (!firstMetric) ssb.append(" • ");
+                        ssb.append(sigTunerInfo);
+                    }
+                    ssb.setSpan(new ForegroundColorSpan(sigCol), prefixStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } else {
+                    ssb.setSpan(new ForegroundColorSpan(colAccent), prefixStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    if (!sigTunerInfo.isEmpty()) {
+                        int stStart = ssb.length();
+                        ssb.append(sigTunerInfo);
+                        ssb.setSpan(new ForegroundColorSpan(colWarning), stStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
                 }
-                if (sigAgcPct >= 0) {
-                    ssb.append("  •  AGC ").append(sigAgcPct).append("%");
+
+                boolean hasLeftPart = hasSigMetrics || !sigTunerInfo.isEmpty();
+                if (!sigChannelTech.isEmpty()) {
+                    if (hasLeftPart) {
+                        int sepStart = ssb.length();
+                        ssb.append(" • ");
+                        ssb.setSpan(new ForegroundColorSpan(colTextMuted), sepStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                    int techStart = ssb.length();
+                    ssb.append(sigChannelTech);
+                    ssb.setSpan(new ForegroundColorSpan(colTextPrimary), techStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
-                if (sigBer >= 0) {
-                    ssb.append("  •  BER ").append(sigBer);
+
+                if (!sigCaInfo.isEmpty()) {
+                    if (hasLeftPart || !sigChannelTech.isEmpty()) {
+                        ssb.append("  ");
+                    }
+                    int caStart = ssb.length();
+                    ssb.append(sigCaInfo);
+                    int caCol = sigCaInfo.contains("FTA") ? colAccentSec : colAccent;
+                    ssb.setSpan(new ForegroundColorSpan(caCol), caStart, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
-                if (!sigTunerInfo.isEmpty()) {
-                    ssb.append("  •  ").append(sigTunerInfo);
-                }
-                topHudSignalText.setText(ssb.toString());
-                int sigCol = (sigSnrPct >= 70) ? colLiveDot : (sigSnrPct >= 45 ? colWarning : colError);
-                topHudSignalText.setTextColor(sigCol);
+
+                topHudSignalText.setText(ssb);
+                topHudSignalText.setTextColor(colTextSecondary);
                 topHudSignalText.setVisibility(View.VISIBLE);
             } else {
                 topHudSignalText.setVisibility(View.GONE);
@@ -5403,10 +5985,10 @@ public class TvExoController {
         return sb.length() > 0 ? sb.toString() : (ibSourceTag + "  •  Łączenie (Media3)...");
     }
 
-    private static String buildStreamHealthLine() {
+    private static CharSequence buildStreamHealthLine() {
         float mbps = sampleMeasuredBitrateMbps();
         lastBitrateMbps = mbps;
-        StringBuilder sb = new StringBuilder("ZDROWIE: ");
+        SpannableStringBuilder sb = new SpannableStringBuilder("ZDROWIE: ");
         if (mbps >= 1.0f) {
             sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
         } else if (mbps >= 0.05f) {
@@ -5415,19 +5997,20 @@ public class TvExoController {
             sb.append("0.0 Mbps");
         }
         if (badgeDrop) {
-            sb.append("  •  Drop: ").append(getCurrentDroppedVideoFrames());
+            sb.append(" • Drop: ").append(String.valueOf(getCurrentDroppedVideoFrames()));
         }
         if (badgeBuffer) {
-            sb.append("  •  Bufor: ").append(getBufferedDurationMs()).append(" ms");
+            sb.append(" • Bufor: ").append(String.valueOf(getBufferedDurationMs())).append(" ms");
         }
         String lowDec = activeVideoDecoder != null ? activeVideoDecoder.toLowerCase(Locale.ROOT) : "";
         boolean isSw = lowDec.contains("google") || lowDec.contains("swcodec") || lowDec.contains("c2.android") || lowDec.contains("ffmpeg");
         String decShort = shortDecoderTag(activeVideoDecoder);
-        sb.append("  •  Dekoder: ").append(isSw ? "SW" : "HW").append(" (")
-                .append(streamTunneled ? "EXO TUNNELED" : "EXO");
+        sb.append(" • ").append(isSw ? "SW" : "HW").append("(")
+                .append(streamTunneled ? "EXO TUN" : "EXO");
         if (!decShort.isEmpty()) sb.append("/").append(decShort);
-        sb.append(")  •  ").append(ibSourceTag);
-        return sb.toString();
+        sb.append(") • ").append(ibSourceTag);
+        appendAllDecoderPings(sb);
+        return sb;
     }
 
     private static TextView makeMetrixChip(Activity a, LinearLayout parent, String initText) {
@@ -5468,10 +6051,12 @@ public class TvExoController {
         boolean isModern = "modern".equals(skinInfobarStyle);
         boolean isPicon = "picon".equals(skinInfobarStyle);
         boolean isZZPicon = "zzpicon".equals(skinInfobarStyle);
+        boolean isBigPicon = "bigpicon".equals(skinInfobarStyle);
         boolean isMetrix = "metrix".equals(skinInfobarStyle);
         boolean isGlass = "glass".equals(skinInfobarStyle);
         boolean isModernBar = isMetrix || isGlass;
         boolean usesZZ = isZZPicon || (isModernBar && "zzpicon".equals(skinInfobarPiconType));
+        boolean usesBig = isBigPicon || (isModernBar && "bigpicon".equals(skinInfobarPiconType));
         boolean hudMetrix = isMetrix && skinHudMatchMetrix;
         boolean hudGlass = (isGlass || skinFrameless || skinHudMatchGlass) && !hudMetrix;
         boolean framelessOsd = isGlass || skinFrameless;
@@ -5586,7 +6171,15 @@ public class TvExoController {
             if (ibPiconWrap != null) {
                 LinearLayout.LayoutParams plp = (LinearLayout.LayoutParams) ibPiconWrap.getLayoutParams();
                 if (plp != null) {
-                    if (isZZPicon) {
+                    if (isBigPicon) {
+                        plp.width = dp(a, 180f);
+                        plp.height = dp(a, 108f);
+                        plp.rightMargin = dp(a, 16f);
+                    } else if (usesBig) {
+                        plp.width = dp(a, 176f);
+                        plp.height = dp(a, 106f);
+                        plp.rightMargin = dp(a, 16f);
+                    } else if (isZZPicon) {
                         plp.width = dp(a, 212f);
                         plp.height = dp(a, 90f);
                         plp.rightMargin = dp(a, 16f);
@@ -5619,10 +6212,10 @@ public class TvExoController {
                         isGlass ? 0 : 1,
                         0f));
                 ibPiconWrap.setPadding(
-                        dp(a, usesZZ ? 4f : 6f),
-                        dp(a, usesZZ ? 3f : 5f),
-                        dp(a, usesZZ ? 4f : 6f),
-                        dp(a, usesZZ ? 3f : 5f));
+                        dp(a, usesBig ? 3f : (usesZZ ? 4f : 6f)),
+                        dp(a, usesBig ? 2f : (usesZZ ? 3f : 5f)),
+                        dp(a, usesBig ? 3f : (usesZZ ? 4f : 6f)),
+                        dp(a, usesBig ? 2f : (usesZZ ? 3f : 5f)));
                 if (!badgePicon || isCompact) {
                     ibPiconWrap.setVisibility(View.GONE);
                 }
@@ -5664,7 +6257,10 @@ public class TvExoController {
             }
             if (topHudHealthText != null) {
                 topHudHealthText.setTextColor(colTextSecondary);
-                topHudHealthText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f * skinFontScale);
+                topHudHealthText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f * skinFontScale);
+            }
+            if (topHudSignalText != null) {
+                topHudSignalText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f * skinFontScale);
             }
             if (topHudGraph != null) {
                 topHudGraph.setAccentColor(colAccent);
@@ -5725,6 +6321,7 @@ public class TvExoController {
             skinFrameless = obj.optBoolean("frameless", false);
             skinInfobarStyle = obj.optString("infobar_style", "classic");
             skinInfobarPiconType = obj.optString("infobar_picon_type", "picon");
+            skinInfobarTimeoutMs = Math.max(0L, obj.optLong("infobar_timeout_ms", 6000L));
             skinHudMatchMetrix = obj.optBoolean("hud_match_metrix", "metrix".equals(skinInfobarStyle));
             skinHudMatchGlass = obj.optBoolean("hud_match_glass", "glass".equals(skinInfobarStyle) || skinFrameless);
             JSONObject ibObj = obj.optJSONObject("infobar");
@@ -5737,6 +6334,9 @@ public class TvExoController {
                 skinIbShowNextEpg = ibObj.optBoolean("show_next_epg", true);
                 skinIbShowBadgesBar = ibObj.optBoolean("show_badges_bar", true);
                 skinIbShowHint = ibObj.optBoolean("show_hint", true);
+                if (ibObj.has("timeout_ms")) {
+                    skinInfobarTimeoutMs = Math.max(0L, ibObj.optLong("timeout_ms", skinInfobarTimeoutMs));
+                }
                 skinHudMatchMetrix = ibObj.optBoolean("hud_match_style", true) && "metrix".equals(skinInfobarStyle);
                 skinHudMatchGlass = ibObj.optBoolean("hud_match_style", true)
                         && ("glass".equals(skinInfobarStyle) || skinFrameless) && !skinHudMatchMetrix;
@@ -6627,6 +7227,9 @@ public class TvExoController {
             public DataSource createDataSource() {
                 DefaultHttpDataSource ds = httpFactory.createDataSource();
                 trackActiveHttpSource(ds);
+                if (isDirectEnigmaDvb) {
+                    return new PmtSnifferDataSource(ds, gen);
+                }
                 return ds;
             }
         };
@@ -8249,7 +8852,9 @@ public class TvExoController {
                     uiHandler.removeCallbacks(hideInfobarRunnable);
                     uiHandler.removeCallbacks(infobarTickRunnable);
                     uiHandler.postDelayed(infobarTickRunnable, 500L);
-                    uiHandler.postDelayed(hideInfobarRunnable, 6000L);
+                    if (skinInfobarTimeoutMs > 0L) {
+                        uiHandler.postDelayed(hideInfobarRunnable, skinInfobarTimeoutMs);
+                    }
                 }
             }
         });
@@ -8571,7 +9176,7 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v2.9 (Skórki + HUD + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v3.0 (Skórki + HUD + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
 
 
 def _write_tv_exo_controller(dist_dir):
@@ -8579,7 +9184,7 @@ def _write_tv_exo_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvExoController.java"
     target.write_text(TV_EXO_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v2.9 (HW + Tunneled + Skórki + HUD + AFR 50Hz + VOD/Nagrania): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v3.0 (HW + Tunneled + Skórki + HUD + AFR 50Hz + VOD/Nagrania): {target}")
 
 
 def _slim_gradle(dist_dir):

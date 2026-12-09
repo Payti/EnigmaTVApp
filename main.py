@@ -42,6 +42,7 @@ from theme_manager import (
     INFOBAR_PICON_MODES,
     INFOBAR_QUICK_CYCLE,
     INFOBAR_STYLES,
+    INFOBAR_TIMEOUTS,
     SKIN_PRESETS,
     USER_SKIN_SLOTS,
     ThemeManager,
@@ -50,11 +51,14 @@ from theme_manager import (
     hud_style_label,
     infobar_picon_mode_label,
     infobar_style_label,
+    infobar_timeout_label,
+    infobar_timeout_to_sec,
     normalize_afr_mode,
     normalize_hud_mode,
     normalize_hud_style,
     normalize_infobar_picon_mode,
     normalize_infobar_style,
+    normalize_infobar_timeout,
     normalize_skin_id,
     normalize_user_skin_slot,
     skin_label,
@@ -69,7 +73,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "2.9"
+APP_VERSION = "3.0"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -97,6 +101,15 @@ ZZPICON_PRESETS = [
     "/media/hdd/zzpicon",
     "/media/usb/zzpicon",
     "/zzpicon",
+]
+
+DEFAULT_BIGPICON_DIR = "/media/hdd/picon"
+BIGPICON_PRESETS = [
+    "/media/hdd/picon",
+    "/media/usb/picon",
+    "/usr/share/enigma2/bigpicon",
+    "/media/hdd/bigpicon",
+    "/picon",
 ]
 
 VIDEO_ENGINES = [
@@ -676,18 +689,25 @@ def is_valid_ipv4(ip_str):
 
 def probe_tcp_reachable(ip, port, timeout=1.5):
     """Sprawdza szybko przez TCP, czy host dekodera odpowiada na wskazanym porcie."""
+    return measure_tcp_ping_ms(ip, port, timeout=timeout) >= 0
+
+
+def measure_tcp_ping_ms(ip, port, timeout=1.2):
+    """Mierzy czas odpowiedzi TCP (RTT w ms) dekodera Enigma2; zwraca -1 gdy niedostępny."""
     ip_s = (ip or "").strip()
     if not ip_s:
-        return False
+        return -1
     try:
         p_int = int(str(port or "80").strip())
     except Exception:
         p_int = 80
+    t0 = time.perf_counter()
     try:
         with socket.create_connection((ip_s, p_int), timeout=timeout):
-            return True
+            elapsed_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            return max(1, elapsed_ms)
     except Exception:
-        return False
+        return -1
 
 
 def probe_e2i_proxy_status(cfg, timeout=2.5, ip_override=None):
@@ -790,10 +810,19 @@ def long_ok_action_label(key):
 
 
 def parse_openwebif_signal(data):
-    """Parsuje odpowiedź /api/signal z OpenWebif do krotki (snr_pct, snr_db, agc_pct, ber, tuner_info)."""
+    """Parsuje odpowiedź /api/tunersignal, /api/signal lub /web/signal do (snr_pct, snr_db, agc_pct, ber, tuner_info)."""
     if not isinstance(data, dict):
         return None
-    if data.get("instandby") in (True, "true", "True", 1, "1"):
+
+    def _get_ci(d, *keys):
+        for k in keys:
+            if k in d and d[k] is not None:
+                return d[k]
+        low_map = {str(k).lower(): v for k, v in d.items()}
+        for k in keys:
+            lk = k.lower()
+            if lk in low_map and low_map[lk] is not None:
+                return low_map[lk]
         return None
 
     def _parse_int(val):
@@ -802,34 +831,510 @@ def parse_openwebif_signal(data):
         m = re.search(r"-?\d+", str(val))
         return int(m.group(0)) if m else -1
 
-    snr_pct = _parse_int(data.get("snr"))
-    agc_pct = _parse_int(data.get("agc"))
-    ber = _parse_int(data.get("ber"))
+    in_sb_raw = _get_ci(data, "instandby", "inStandby", "e2instandby")
+    in_standby = str(in_sb_raw).strip().lower() in ("true", "1", "yes")
 
-    raw_db = data.get("snrdb")
+    snr_pct = _parse_int(_get_ci(data, "snr", "e2snr"))
+    # OpenATV 6.4 / starsze OpenWebif używają literówki "acg" / "e2acg" zamiast "agc"
+    agc_pct = _parse_int(_get_ci(data, "agc", "acg", "e2agc", "e2acg"))
+    ber = _parse_int(_get_ci(data, "ber", "e2ber"))
+
+    raw_db = _get_ci(data, "snrdb", "snr_db", "e2snrdb")
     snr_db = ""
     if raw_db is not None:
         s_db = str(raw_db).strip()
-        if s_db and s_db.lower() not in ("n/a", "none", "null", "0", "0.0", "0 db"):
+        if s_db and s_db.lower() not in ("n/a", "none", "null", "0", "0.0", "0.00", "0 db", "0.0 db", "0.00 db"):
             m_db = re.search(r"(\d+(?:[.,]\d+)?)", s_db)
             if m_db:
-                snr_db = m_db.group(1).replace(",", ".") + " dB"
+                num_s = m_db.group(1).replace(",", ".")
+                try:
+                    num_f = float(num_s)
+                except Exception:
+                    num_f = 0.0
+                if "%" in s_db:
+                    if snr_pct < 0 and num_f > 0.0:
+                        snr_pct = int(round(num_f))
+                elif num_f > 0.0:
+                    snr_db = f"{num_s} dB"
+
+    if snr_pct <= 0 and not snr_db and agc_pct <= 0:
+        if in_standby:
+            return (-1, "", -1, -1, "Standby")
+        return None
 
     tuner_parts = []
-    t_type = clean_epg_text(data.get("tunertype") or "", single_line=True)
-    t_name = clean_epg_text(data.get("tunername") or "", single_line=True)
-    t_num = data.get("tunernumber")
+    t_type = clean_epg_text(_get_ci(data, "tunertype", "tuner_type", "e2tunertype") or "", single_line=True)
+    t_name = clean_epg_text(_get_ci(data, "tunername", "tuner_name", "e2tunername") or "", single_line=True)
+    t_num = _get_ci(data, "tunernumber", "tuner_number", "e2tunernumber")
     if t_name:
         tuner_parts.append(t_name)
     elif t_num is not None and str(t_num).strip() != "":
-        tuner_parts.append(f"Tuner {t_num}")
+        tn_s = str(t_num).strip()
+        if tn_s.isdigit() and 0 <= int(tn_s) < 26:
+            tuner_parts.append(f"Tuner {chr(ord('A') + int(tn_s))}")
+        else:
+            tuner_parts.append(f"Tuner {tn_s}")
     if t_type and t_type not in (t_name or ""):
         tuner_parts.append(t_type)
     tuner_info = " • ".join(tuner_parts)
 
-    if snr_pct < 0 and not snr_db and agc_pct < 0:
-        return None
     return (snr_pct, snr_db, agc_pct, ber, tuner_info)
+
+
+def parse_openwebif_signal_xml(xml_text):
+    """Parsuje XML z uniwersalnego endpointu /web/signal (OpenATV 6.4, OpenPLi, VTi, OpenBH)."""
+    if not xml_text or "<" not in xml_text:
+        return None
+    data = {}
+    for tag in ("e2instandby", "e2snrdb", "e2snr", "e2ber", "e2acg", "e2agc", "e2tunername", "e2tunertype", "e2tunernumber"):
+        m = re.search(rf"<{tag}\b[^>]*>(.*?)</{tag}>", xml_text, re.IGNORECASE | re.DOTALL)
+        if m:
+            val = clean_epg_text(m.group(1), single_line=True)
+            if val != "":
+                data[tag] = val
+    return parse_openwebif_signal(data) if data else None
+
+
+def _format_lamedb_transponder(tp_type, raw_params):
+    """Formatuje parametry transpondera z lamedb/lamedb5 do czytelnego opisu (DVB-S2 / 13.0E / 11449 H 27500 5/6 ...)."""
+    p = [x.strip() for x in (raw_params or "").split(":")]
+    if tp_type == "s" and len(p) >= 5:
+        try:
+            freq_khz = int(p[0])
+            sr_sym = int(p[1])
+            freq_mhz = int(round(freq_khz / 1000.0)) if freq_khz > 100000 else freq_khz
+            sr_ksym = int(round(sr_sym / 1000.0)) if sr_sym > 100000 else sr_sym
+        except Exception:
+            return ""
+        pol_map = {"0": "H", "1": "V", "2": "L", "3": "R"}
+        fec_map = {
+            "0": "Auto", "1": "1/2", "2": "2/3", "3": "3/4", "4": "5/6",
+            "5": "7/8", "6": "8/9", "7": "3/5", "8": "4/5", "9": "9/10", "10": "6/7", "15": "None",
+        }
+        mod_map = {"0": "Auto", "1": "QPSK", "2": "8PSK", "3": "QAM16", "4": "16APSK", "5": "32APSK"}
+        roll_map = {"0": "0.35", "1": "0.25", "2": "0.20", "3": "Auto"}
+
+        pol = pol_map.get(p[2], "")
+        fec = fec_map.get(p[3], "")
+        orb_str = ""
+        try:
+            orb = int(p[4])
+            if orb > 1800:
+                orb -= 3600
+            orb_str = f"{abs(orb) / 10.0:.1f}{'W' if orb < 0 else 'E'}"
+        except Exception:
+            orb_str = ""
+
+        is_s2 = (len(p) > 7 and p[7] == "1")
+        sys_str = "DVB-S2" if is_s2 else "DVB-S"
+
+        tp_tokens = [str(freq_mhz)]
+        if pol:
+            tp_tokens.append(pol)
+        if sr_ksym > 0:
+            tp_tokens.append(str(sr_ksym))
+        if fec:
+            tp_tokens.append(fec)
+        if is_s2:
+            if len(p) > 8 and p[8] in mod_map:
+                tp_tokens.append(mod_map[p[8]])
+            if len(p) > 9 and p[9] in roll_map:
+                tp_tokens.append(roll_map[p[9]])
+
+        parts = [sys_str]
+        if orb_str:
+            parts.append(orb_str)
+        parts.append(" ".join(tp_tokens))
+        return " / ".join(parts)
+
+    if tp_type == "c" and len(p) >= 2:
+        try:
+            freq_khz = int(p[0])
+            sr_sym = int(p[1])
+            freq_mhz = int(round(freq_khz / 1000.0)) if freq_khz > 100000 else freq_khz
+            sr_ksym = int(round(sr_sym / 1000.0)) if sr_sym > 100000 else sr_sym
+        except Exception:
+            return ""
+        c_mod_map = {"0": "Auto", "1": "QAM16", "2": "QAM32", "3": "QAM64", "4": "QAM128", "5": "QAM256"}
+        tokens = [f"{freq_mhz} MHz"]
+        if sr_ksym > 0:
+            tokens.append(str(sr_ksym))
+        if len(p) > 3 and p[3] in c_mod_map:
+            tokens.append(c_mod_map[p[3]])
+        return "DVB-C / " + " ".join(tokens)
+
+    if tp_type == "t" and len(p) >= 2:
+        try:
+            freq_raw = int(p[0])
+            freq_mhz = int(round(freq_raw / 1000000.0)) if freq_raw > 10000000 else int(round(freq_raw / 1000.0))
+        except Exception:
+            return ""
+        bw_map = {"0": "8MHz", "1": "7MHz", "2": "6MHz", "3": "Auto", "4": "5MHz", "5": "1.7MHz", "6": "10MHz"}
+        sys_str = "DVB-T2" if (len(p) > 10 and p[10] == "1") else "DVB-T"
+        bw = bw_map.get(p[1], "")
+        return f"{sys_str} / {freq_mhz} MHz" + (f" {bw}" if bw else "")
+
+    return ""
+
+
+def parse_lamedb_text(text):
+    """Parsuje /etc/enigma2/lamedb (v4) lub lamedb5 (v5) do słowników transponderów i serwisów."""
+    transponders = {}
+    services = {}
+    if not text:
+        return {"transponders": transponders, "services": services, "has_caid_data": False}
+
+    lines = text.splitlines()
+    if not lines:
+        return {"transponders": transponders, "services": services, "has_caid_data": False}
+
+    is_v5 = "/5/" in lines[0]
+
+    def _parse_flags_str(flags_line):
+        provider = ""
+        caids = []
+        for tok in (flags_line or "").split(","):
+            tok = tok.strip()
+            if tok.startswith("p:") and not provider:
+                provider = clean_epg_text(tok[2:], single_line=True)
+            elif tok.startswith("C:"):
+                raw_c = tok[2:].strip().upper()
+                if raw_c and all(ch in "0123456789ABCDEF" for ch in raw_c):
+                    c4 = raw_c.zfill(4)[-4:]
+                    if c4 not in caids:
+                        caids.append(c4)
+        return provider, caids
+
+    if is_v5:
+        for ln in lines[1:]:
+            s = ln.strip()
+            if s.startswith("t:"):
+                if "," not in s:
+                    continue
+                left, right = s[2:].split(",", 1)
+                lp = left.split(":")
+                if len(lp) >= 3 and ":" in right:
+                    try:
+                        tp_key = (int(lp[0], 16), int(lp[1], 16), int(lp[2], 16))
+                        tp_type, tp_params = right.split(":", 1)
+                        tp_str = _format_lamedb_transponder(tp_type.strip().lower(), tp_params)
+                        if tp_str:
+                            transponders[tp_key] = tp_str
+                    except Exception:
+                        continue
+            elif s.startswith("s:"):
+                m = re.match(r'^s:([^,]+),"(?:[^"\\]|\\.)*"(?:,(.*))?$', s)
+                if not m:
+                    continue
+                hdr_parts = m.group(1).split(":")
+                if len(hdr_parts) >= 4:
+                    try:
+                        svc_key = (
+                            int(hdr_parts[0], 16),
+                            int(hdr_parts[1], 16),
+                            int(hdr_parts[2], 16),
+                            int(hdr_parts[3], 16),
+                        )
+                        prov, caids = _parse_flags_str(m.group(2) or "")
+                        services[svc_key] = {"provider": prov, "caids": caids}
+                    except Exception:
+                        continue
+        caid_cnt = sum(1 for v in services.values() if v.get("caids"))
+        return {"transponders": transponders, "services": services, "has_caid_data": caid_cnt >= 5}
+
+    # Format klasyczny lamedb v4
+    section = ""
+    i = 0
+    n = len(lines)
+    while i < n:
+        ln = lines[i].strip()
+        if ln == "transponders":
+            section = "tp"
+            i += 1
+            continue
+        if ln == "services":
+            section = "svc"
+            i += 1
+            continue
+        if ln == "end":
+            section = ""
+            i += 1
+            continue
+
+        if section == "tp":
+            if ":" in ln and i + 1 < n:
+                hp = ln.split(":")
+                if len(hp) >= 3:
+                    try:
+                        tp_key = (int(hp[0], 16), int(hp[1], 16), int(hp[2], 16))
+                        data_ln = lines[i + 1].strip()
+                        if len(data_ln) >= 3 and data_ln[1] == " ":
+                            tp_str = _format_lamedb_transponder(data_ln[0].lower(), data_ln[2:])
+                            if tp_str:
+                                transponders[tp_key] = tp_str
+                    except Exception:
+                        pass
+                i += 2
+                while i < n and lines[i].strip() != "/":
+                    i += 1
+                i += 1
+                continue
+        elif section == "svc":
+            if ":" in ln and i + 2 < n:
+                hp = ln.split(":")
+                if len(hp) >= 4:
+                    try:
+                        svc_key = (int(hp[0], 16), int(hp[1], 16), int(hp[2], 16), int(hp[3], 16))
+                        prov, caids = _parse_flags_str(lines[i + 2].strip())
+                        services[svc_key] = {"provider": prov, "caids": caids}
+                    except Exception:
+                        pass
+                i += 3
+                continue
+        i += 1
+
+    caid_cnt = sum(1 for v in services.values() if v.get("caids"))
+    return {"transponders": transponders, "services": services, "has_caid_data": caid_cnt >= 5}
+
+
+def parse_dvb_sref_ids(sref):
+    """Wyciąga (sid, ns, tsid, onid) jako liczby całkowite z referencji DVB (np. 1:0:19:3DC0:44C:13E:820000:0:0:0:)."""
+    if not sref:
+        return None
+    parts = normalize_dvb_sref(sref).split(":")
+    if len(parts) < 7:
+        return None
+    try:
+        sid = int(parts[3], 16)
+        tsid = int(parts[4], 16)
+        onid = int(parts[5], 16)
+        ns = int(parts[6], 16)
+        return (sid, ns, tsid, onid)
+    except Exception:
+        return None
+
+
+def lookup_channel_tech_from_lamedb(db, sref):
+    """Zwraca (tech_str, caids_list, svc_found) dla kanału DVB na podstawie zbuforowanego lamedb."""
+    if not db or not sref:
+        return "", [], False
+    ids = parse_dvb_sref_ids(sref)
+    if not ids:
+        return "", [], False
+    sid, ns, tsid, onid = ids
+    tp_str = (db.get("transponders") or {}).get((ns, tsid, onid), "")
+    services_map = db.get("services") or {}
+    svc = services_map.get((sid, ns, tsid, onid))
+    svc_found = svc is not None
+    if svc is None:
+        svc = {}
+    prov = svc.get("provider", "")
+    caids = list(svc.get("caids") or [])
+    if prov and tp_str:
+        return f"{prov} / {tp_str}", caids, svc_found
+    return tp_str or prov, caids, svc_found
+
+
+def parse_pmt_from_ts_bytes(buf, target_sid=None):
+    """Parsuje tablice PAT + PMT z surowego strumienia MPEG-TS -> {'is_fta', 'pairs', 'caids'} lub None."""
+    if not buf or len(buf) < 188:
+        return None
+    pmt_pids = {}
+    target_pmt_pid = None
+    pat_buf, pat_len = bytearray(), 0
+    pmt_buf, pmt_len, active_pmt_pid = bytearray(), 0, None
+
+    p = buf.find(b"\x47")
+    limit = len(buf) - 188
+    while 0 <= p <= limit:
+        if buf[p] != 0x47:
+            p = buf.find(b"\x47", p + 1)
+            continue
+        if p + 376 <= len(buf) and buf[p + 188] != 0x47:
+            p = buf.find(b"\x47", p + 1)
+            continue
+        pkt = buf[p:p + 188]
+        p += 188
+        pid = ((pkt[1] & 0x1F) << 8) | pkt[2]
+        pusi = bool(pkt[1] & 0x40)
+        afc = (pkt[3] >> 4) & 3
+        if not (afc & 1):
+            continue
+        o = 4 + (1 + pkt[4] if (afc & 2) else 0)
+        if o >= 188:
+            continue
+        pay = pkt[o:]
+
+        if pid == 0 and not pmt_pids:
+            if pusi and pay:
+                s = pay[1 + pay[0]:]
+                if len(s) >= 3 and s[0] == 0x00:
+                    pat_len = 3 + (((s[1] & 0x0F) << 8) | s[2])
+                    if 12 <= pat_len <= 4096:
+                        pat_buf = bytearray(s[:pat_len])
+            elif pat_len and len(pat_buf) < pat_len:
+                pat_buf.extend(pay[:pat_len - len(pat_buf)])
+            if pat_len and len(pat_buf) >= pat_len:
+                sec = bytes(pat_buf[:pat_len])
+                for i in range(8, len(sec) - 4, 4):
+                    prog = (sec[i] << 8) | sec[i + 1]
+                    ppid = ((sec[i + 2] & 0x1F) << 8) | sec[i + 3]
+                    if prog and ppid:
+                        pmt_pids[ppid] = prog
+                        if target_sid is not None and prog == target_sid:
+                            target_pmt_pid = ppid
+                pat_buf, pat_len = bytearray(), 0
+            continue
+
+        if not pmt_pids:
+            continue
+        if target_pmt_pid is not None:
+            if pid != target_pmt_pid:
+                continue
+        elif pid not in pmt_pids:
+            continue
+
+        if pusi and pay:
+            s = pay[1 + pay[0]:]
+            if len(s) >= 3 and s[0] == 0x02:
+                pmt_len = 3 + (((s[1] & 0x0F) << 8) | s[2])
+                if 16 <= pmt_len <= 4096:
+                    pmt_buf = bytearray(s[:pmt_len])
+                    active_pmt_pid = pid
+        elif pmt_len and pid == active_pmt_pid and len(pmt_buf) < pmt_len:
+            pmt_buf.extend(pay[:pmt_len - len(pmt_buf)])
+
+        if pmt_len and len(pmt_buf) >= pmt_len:
+            s = bytes(pmt_buf[:pmt_len])
+            pil = ((s[10] & 0x0F) << 8) | s[11]
+            sec_end = len(s) - 4
+            if 12 + pil > sec_end:
+                pmt_buf, pmt_len, active_pmt_pid = bytearray(), 0, None
+                continue
+            pairs = []
+            seen = set()
+
+            def _scan_ca(data):
+                j = 0
+                dn = len(data)
+                while j + 2 <= dn:
+                    tag, dlen = data[j], data[j + 1]
+                    if j + 2 + dlen > dn:
+                        break
+                    if tag == 0x09 and dlen >= 4:
+                        caid = f"{(data[j + 2] << 8) | data[j + 3]:04X}"
+                        ecmpid = ((data[j + 4] & 0x1F) << 8) | data[j + 5]
+                        pair = (caid, ecmpid)
+                        if pair not in seen:
+                            seen.add(pair)
+                            pairs.append(pair)
+                    j += 2 + dlen
+
+            _scan_ca(s[12:12 + pil])
+            i = 12 + pil
+            while i + 5 <= sec_end:
+                el = ((s[i + 3] & 0x0F) << 8) | s[i + 4]
+                _scan_ca(s[i + 5:min(sec_end, i + 5 + el)])
+                i += 5 + el
+
+            pairs.sort()
+            caids = []
+            for c, _ep in pairs:
+                if c not in caids:
+                    caids.append(c)
+            return {"is_fta": len(pairs) == 0, "pairs": pairs, "caids": caids}
+
+    return None
+
+
+def parse_pmt_info_string(raw_str):
+    """Parsuje wynik TvExoController.getStreamPmtInfo() ('FTA' lub '0500:020F,0B01:020E') -> słownik PMT."""
+    s = (raw_str or "").strip().upper()
+    if not s:
+        return None
+    if s == "FTA":
+        return {"is_fta": True, "pairs": [], "caids": []}
+    pairs = []
+    caids = []
+    for tok in s.split(","):
+        tok = tok.strip()
+        if ":" not in tok:
+            continue
+        c_hex, p_hex = tok.split(":", 1)
+        try:
+            caid = c_hex.strip().zfill(4)[-4:]
+            ecmpid = int(p_hex.strip(), 16)
+            pairs.append((caid, ecmpid))
+            if caid not in caids:
+                caids.append(caid)
+        except Exception:
+            continue
+    if not pairs:
+        return None
+    return {"is_fta": False, "pairs": pairs, "caids": caids}
+
+
+def parse_ecm_info_text(text):
+    """Parsuje /tmp/ecm*.info (OSCam / NCam / CCcam) -> {'caid', 'ecm_pid', 'ecm_time', 'srvid', 'fta'}."""
+    if not text or not text.strip():
+        return None
+    low = text.lower()
+    if re.search(r"\b(?:source|system)\s*[:=]\s*fta\b", low):
+        return {"caid": "", "ecm_pid": None, "ecm_time": "", "srvid": None, "fta": True}
+
+    caid = ""
+    m_ca = re.search(r"(?i)\bcaid\s*[:=]\s*(?:0x)?([0-9a-fA-F]{1,4})\b", text)
+    if not m_ca:
+        m_ca = re.search(r"(?i)\b([0-9a-fA-F]{4}):[0-9a-fA-F]{6}\b", text)
+    if m_ca:
+        caid = m_ca.group(1).upper().zfill(4)
+
+    ecm_pid = None
+    m_pid = re.search(r"(?i)\bpid\s*[:=]\s*(?:0x)?([0-9a-fA-F]{1,4})\b", text)
+    if m_pid:
+        try:
+            ecm_pid = int(m_pid.group(1), 16)
+        except Exception:
+            ecm_pid = None
+
+    ecm_time_str = ""
+    m_et = re.search(r"(?i)\becm\s*time\s*[:=]\s*([0-9]+(?:[.,][0-9]+)?)\s*(ms|s|sec)?", text)
+    if not m_et:
+        m_et = re.search(r"(?i)\b(?:decode|from)\s*[:=].*?\(([0-9]+(?:[.,][0-9]+)?)\s*(ms|s)\)", text)
+    if m_et:
+        try:
+            val = float(m_et.group(1).replace(",", "."))
+            unit = (m_et.group(2) or "").lower()
+            if unit == "ms" or (not unit and val >= 10.0):
+                sec = val / 1000.0
+            else:
+                sec = val
+            if sec > 0.0:
+                ecm_time_str = f"{sec:.3f}s" if sec < 10.0 else f"{sec:.2f}s"
+        except Exception:
+            ecm_time_str = ""
+
+    srvid = None
+    m_sid = re.search(r"(?i)\b(?:srvid|sid)\s*[:=]\s*(?:0x)?([0-9a-fA-F]{1,4})\b", text)
+    if m_sid:
+        try:
+            srvid = int(m_sid.group(1), 16)
+        except Exception:
+            srvid = None
+
+    if not caid and not ecm_time_str:
+        return None
+    return {"caid": caid, "ecm_pid": ecm_pid, "ecm_time": ecm_time_str, "srvid": srvid, "fta": False}
+
+
+def format_ca_hud_tag(caid="", ecm_time_str="", is_fta=False):
+    if is_fta:
+        return "| FTA |"
+    if caid and ecm_time_str:
+        return f"| CA: {caid} ({ecm_time_str}) |"
+    if caid:
+        return f"| CA: {caid} |"
+    return ""
 
 
 def android_kc_to_key_id(kc):
@@ -1119,10 +1624,22 @@ class DesktopVLCBackend:
     def cycle_hud_mode(self):
         return 0
 
-    def update_signal_info(self, snr_pct, snr_db, agc_pct, ber, tuner_info=""):
+    def update_signal_info(self, snr_pct, snr_db, agc_pct, ber, tuner_info="", channel_tech="", ca_info=""):
         pass
 
     def clear_signal_info(self):
+        pass
+
+    def get_stream_pmt_info(self):
+        return ""
+
+    def update_decoder_ping(self, primary_ip, primary_ms, backup_ip="", backup_ms=-2):
+        pass
+
+    def clear_decoder_ping(self):
+        pass
+
+    def set_infobar_timeout(self, timeout_sec):
         pass
 
     def show_quick_zap_bar(self, data, duration=2.8):
@@ -1262,6 +1779,7 @@ class AndroidLibVLCBackend:
         self._deinterlace_mode = "off"
         self._afr_mode = "auto"
         self._auto_refresh_rate = True
+        self._infobar_timeout_sec = 6.0
         self._skin_json = ""
 
     def _apply_ctrl_settings(self, ctrl):
@@ -1486,14 +2004,20 @@ class AndroidLibVLCBackend:
     def cycle_hud_mode(self):
         return self.toggle_hud_mode(0)
 
-    def update_signal_info(self, snr_pct, snr_db, agc_pct, ber, tuner_info=""):
+    def update_signal_info(self, snr_pct, snr_db, agc_pct, ber, tuner_info="", channel_tech="", ca_info=""):
         if self.is_embedded and self._ctrl:
             try:
                 self._ctrl.updateSignalInfo(
-                    int(snr_pct), str(snr_db or ""), int(agc_pct), int(ber), str(tuner_info or "")
+                    int(snr_pct), str(snr_db or ""), int(agc_pct), int(ber),
+                    str(tuner_info or ""), str(channel_tech or ""), str(ca_info or ""),
                 )
             except Exception:
-                pass
+                try:
+                    self._ctrl.updateSignalInfo(
+                        int(snr_pct), str(snr_db or ""), int(agc_pct), int(ber), str(tuner_info or "")
+                    )
+                except Exception:
+                    pass
 
     def clear_signal_info(self):
         if self.is_embedded and self._ctrl:
@@ -1501,6 +2025,36 @@ class AndroidLibVLCBackend:
                 self._ctrl.clearSignalInfo()
             except Exception:
                 pass
+
+    def get_stream_pmt_info(self):
+        if self.is_embedded and self._ctrl:
+            try:
+                return str(self._ctrl.getStreamPmtInfo() or "")
+            except Exception:
+                return ""
+        return ""
+
+    def update_decoder_ping(self, primary_ip, primary_ms, backup_ip="", backup_ms=-2):
+        if self.is_embedded and self._ctrl:
+            try:
+                self._ctrl.updateDecoderPing(
+                    str(primary_ip or ""), int(primary_ms), str(backup_ip or ""), int(backup_ms)
+                )
+            except Exception:
+                pass
+
+    def clear_decoder_ping(self):
+        if self.is_embedded and self._ctrl:
+            try:
+                self._ctrl.clearDecoderPing()
+            except Exception:
+                pass
+
+    def set_infobar_timeout(self, timeout_sec):
+        try:
+            self._infobar_timeout_sec = max(0.0, float(timeout_sec))
+        except Exception:
+            self._infobar_timeout_sec = 6.0
 
     def show_quick_zap_bar(self, data, duration=2.8):
         if not self.is_embedded or not self._ctrl or not data:
@@ -1610,7 +2164,7 @@ class AndroidLibVLCBackend:
             if show_quick_zap:
                 self.show_quick_zap_bar(infobar_data, 2.8)
             else:
-                self.show_infobar_rich(infobar_data, 6.0)
+                self.show_infobar_rich(infobar_data, self._infobar_timeout_sec)
         return True, f"Fullscreen: {name} (łączenie...)"
 
     def play_recording_fullscreen(self, url, title, duration_sec=0, start_pos_ms=0, infobar_data=None):
@@ -1629,7 +2183,7 @@ class AndroidLibVLCBackend:
             self.set_vod_mode(False)
             return False, f"Błąd startu nagrania: {e}"
         if infobar_data:
-            self.show_infobar_rich(infobar_data, 6.0)
+            self.show_infobar_rich(infobar_data, self._infobar_timeout_sec)
         return True, f"Nagranie: {title}"
 
     def show_infobar_rich(self, data, duration=6.0):
@@ -3376,7 +3930,7 @@ class BouquetModal(ModalView):
     def __init__(self, bouquets, current_idx, current_pig_mode, on_select, on_pig,
                  on_toggle_pig_mode, on_epg, on_refresh, on_settings, on_exit,
                  on_recordings=None, on_timers=None, on_cycle_skin=None,
-                 on_cycle_infobar=None, on_clear_picons=None, on_clear_zzpicons=None,
+                 on_cycle_infobar=None, on_clear_picons=None, on_clear_zzpicons=None, on_clear_bigpicons=None,
                  current_skin_name="", current_infobar_name="", open_on_left=False, theme=None, **kwargs):
         pos_h = {"x": 0.015, "center_y": 0.5} if open_on_left else {"right": 0.98, "center_y": 0.5}
         w_hint = 0.54 if open_on_left else 0.58
@@ -3443,6 +3997,11 @@ class BouquetModal(ModalView):
                 ">  Czyszczenie zzpikon w cache", on_clear_zzpicons or (lambda: None),
                 (0.17, 0.11, 0.07, 0.94), (0.66, 0.42, 0.22, 0.70),
                 (0.96, 0.62, 0.30, 1), (1.00, 0.84, 0.62, 1), (0.36, 0.21, 0.10, 0.98),
+            ),
+            (
+                ">  Czyszczenie BIG pikon w cache", on_clear_bigpicons or (lambda: None),
+                (0.16, 0.10, 0.08, 0.94), (0.64, 0.38, 0.24, 0.70),
+                (0.96, 0.56, 0.32, 1), (1.00, 0.82, 0.64, 1), (0.35, 0.19, 0.11, 0.98),
             ),
             (
                 "⬆  Aktualizacja aplikacji z GitHub", lambda: App.get_running_app().check_for_updates(),
@@ -3622,38 +4181,41 @@ class SettingsScreen(Screen):
     IDX_E2I_PORT = 12
     IDX_PICON = 13
     IDX_ZZPICON = 14
-    IDX_VIDEO_ENGINE = 15
-    IDX_PIG_MODE = 16
-    IDX_DEINTERLACE = 17
-    IDX_AFR_MODE = 18
-    IDX_REMOTE_MODE = 19
-    IDX_ZAP_BEFORE_STREAM = 20
-    IDX_AUTOSTART_LAST = 21
-    IDX_QUICK_ZAP_BAR = 22
-    IDX_LONG_OK_ACTION = 23
-    # Wygląd, skórki, Infobar i HUD (v2.9)
-    IDX_SKIN = 24
-    IDX_INFOBAR_STYLE = 25
-    IDX_INFOBAR_PICON_MODE = 26
-    IDX_HUD_STYLE = 27
-    IDX_TOP_HUD = 28
-    IDX_USER_SKIN = 29
-    IDX_USER_SKIN_SLOT = 30
-    IDX_EXPORT_SKIN = 31
-    # Kopia zapasowa, cache i aktualizacje (v2.9)
-    IDX_CONFIG_SYNC = 32
-    IDX_CLEAR_PICONS = 33
-    IDX_CLEAR_ZZPICONS = 34
-    IDX_CHECK_UPDATE = 35
+    IDX_BIGPICON = 15
+    IDX_VIDEO_ENGINE = 16
+    IDX_PIG_MODE = 17
+    IDX_DEINTERLACE = 18
+    IDX_AFR_MODE = 19
+    IDX_REMOTE_MODE = 20
+    IDX_ZAP_BEFORE_STREAM = 21
+    IDX_AUTOSTART_LAST = 22
+    IDX_QUICK_ZAP_BAR = 23
+    IDX_LONG_OK_ACTION = 24
+    # Wygląd, skórki, Infobar i HUD (v3.0)
+    IDX_SKIN = 25
+    IDX_INFOBAR_STYLE = 26
+    IDX_INFOBAR_PICON_MODE = 27
+    IDX_INFOBAR_TIMEOUT = 28
+    IDX_HUD_STYLE = 29
+    IDX_TOP_HUD = 30
+    IDX_USER_SKIN = 31
+    IDX_USER_SKIN_SLOT = 32
+    IDX_EXPORT_SKIN = 33
+    # Kopia zapasowa, cache i aktualizacje (v3.0)
+    IDX_CONFIG_SYNC = 34
+    IDX_CLEAR_PICONS = 35
+    IDX_CLEAR_ZZPICONS = 36
+    IDX_CLEAR_BIGPICONS = 37
+    IDX_CHECK_UPDATE = 38
     # Przyciski dolne
-    IDX_BTN_SAVE = 36
-    IDX_BTN_CANCEL = 37
-    IDX_BTN_EXIT = 38
+    IDX_BTN_SAVE = 39
+    IDX_BTN_CANCEL = 40
+    IDX_BTN_EXIT = 41
 
     EDITABLE_FIELDS = (
         IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
         IDX_BACKUP_IP, IDX_BACKUP_USER, IDX_BACKUP_PASS, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT,
-        IDX_E2I_PORT, IDX_PICON, IDX_ZZPICON,
+        IDX_E2I_PORT, IDX_PICON, IDX_ZZPICON, IDX_BIGPICON,
     )
     NUMERIC_FIELDS = (
         IDX_IP, IDX_WEB_PORT, IDX_STREAM_PORT,
@@ -3682,6 +4244,7 @@ class SettingsScreen(Screen):
         IDX_E2I_PORT: "Port E2iStreamProxy (0=wył)",
         IDX_PICON: "Ścieżka pikon w dekoderze",
         IDX_ZZPICON: "Ścieżka zzpikon (400×170) w dekoderze",
+        IDX_BIGPICON: "Ścieżka BIG pikon (400×240) w dekoderze",
     }
 
     def __init__(self, video_backend, **kwargs):
@@ -3694,6 +4257,7 @@ class SettingsScreen(Screen):
         self.pad_r, self.pad_c = 1, 0
         self.picon_options = list(PICON_PRESETS)
         self.zzpicon_options = list(ZZPICON_PRESETS)
+        self.bigpicon_options = list(BIGPICON_PRESETS)
         self.video_engine_key = "vlc"
         self.pig_mode_key = "follow"
         self.deinterlace_mode_key = "off"
@@ -3701,6 +4265,7 @@ class SettingsScreen(Screen):
         self.skin_id_key = "classic_e2"
         self.infobar_style_key = "auto"
         self.infobar_picon_mode_key = "picon"
+        self.infobar_timeout_key = "default"
         self.hud_style_key = "full"
         self.hud_mode_key = "off"
         self.user_skin_slot_key = "default"
@@ -3826,6 +4391,10 @@ class SettingsScreen(Screen):
             "Ścieżka zzpikon (400×170) w dekoderze", DEFAULT_ZZPICON_DIR, "[OK/►] edytuj  [◄] preset",
             size_hint_y=None, height=field_h,
         )
+        self.bigpicon_field = TVSettingField(
+            "Ścieżka BIG pikon (400×240) w dekoderze", DEFAULT_BIGPICON_DIR, "[OK/►] edytuj  [◄] preset",
+            size_hint_y=None, height=field_h,
+        )
         self.video_engine_field = TVSettingField(
             "Silnik wideo (odtwarzacz)", video_engine_label("vlc"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
@@ -3870,11 +4439,15 @@ class SettingsScreen(Screen):
             size_hint_y=None, height=field_h,
         )
         self.infobar_style_field = TVSettingField(
-            "Styl dolnego Infobaru (5 stylów)", infobar_style_label("auto"), "[OK / ◄ ►] zmień",
+            "Styl dolnego Infobaru (6 stylów)", infobar_style_label("auto"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.infobar_picon_mode_field = TVSettingField(
             "Pikony w Infobarze MetrixHD / Glass", infobar_picon_mode_label("picon"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.infobar_timeout_field = TVSettingField(
+            "Czas wyświetlania infobara", infobar_timeout_label("default"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.hud_style_field = TVSettingField(
@@ -3910,6 +4483,10 @@ class SettingsScreen(Screen):
             "Czyszczenie zzpikon w cache", "Usuwa zbuforowane zzpikony (400×170) z pamięci aplikacji", "[OK] wyczyść",
             size_hint_y=None, height=field_h,
         )
+        self.clear_bigpicons_field = TVSettingField(
+            "Czyszczenie BIG pikon w cache", "Usuwa zbuforowane BIG pikony (400×240) z pamięci aplikacji", "[OK] wyczyść",
+            size_hint_y=None, height=field_h,
+        )
         self.check_update_field = TVSettingField(
             "Aktualizacja aplikacji z GitHub", f"Bieżąca wersja: v{APP_VERSION} (OTA)", "[OK] sprawdź",
             size_hint_y=None, height=field_h,
@@ -3931,6 +4508,7 @@ class SettingsScreen(Screen):
             self.e2i_proxy_field,
             self.picon_field,
             self.zzpicon_field,
+            self.bigpicon_field,
             self.video_engine_field,
             self.pig_field,
             self.deinterlace_field,
@@ -3943,6 +4521,7 @@ class SettingsScreen(Screen):
             self.skin_field,
             self.infobar_style_field,
             self.infobar_picon_mode_field,
+            self.infobar_timeout_field,
             self.hud_style_field,
             self.hud_field,
             self.user_skin_field,
@@ -3951,6 +4530,7 @@ class SettingsScreen(Screen):
             self.config_sync_field,
             self.clear_picons_field,
             self.clear_zzpicons_field,
+            self.clear_bigpicons_field,
             self.check_update_field,
         ]
 
@@ -3958,7 +4538,7 @@ class SettingsScreen(Screen):
             self.IDX_IP: ("──  DEKODER PODSTAWOWY  ──", C_CYAN),
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v2.9)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.0)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):
@@ -4124,6 +4704,12 @@ class SettingsScreen(Screen):
             self.zzpicon_options.insert(0, zzdir)
         self.zzpicon_field.text = zzdir
 
+        bigdir = cfg.get("bigpicon_dir", DEFAULT_BIGPICON_DIR) or DEFAULT_BIGPICON_DIR
+        self.bigpicon_options = list(BIGPICON_PRESETS)
+        if bigdir not in self.bigpicon_options:
+            self.bigpicon_options.insert(0, bigdir)
+        self.bigpicon_field.text = bigdir
+
         self.video_engine_key = normalize_video_engine(cfg.get("video_engine", "vlc"))
         self.video_engine_field.text = video_engine_label(self.video_engine_key)
 
@@ -4154,6 +4740,8 @@ class SettingsScreen(Screen):
         self.infobar_style_field.text = infobar_style_label(self.infobar_style_key)
         self.infobar_picon_mode_key = app.get_infobar_picon_mode()
         self.infobar_picon_mode_field.text = infobar_picon_mode_label(self.infobar_picon_mode_key)
+        self.infobar_timeout_key = app.get_infobar_timeout()
+        self.infobar_timeout_field.text = infobar_timeout_label(self.infobar_timeout_key)
         self.hud_style_key = app.get_hud_style()
         self.hud_style_field.text = hud_style_label(self.hud_style_key)
         self.hud_mode_key = app.get_hud_mode()
@@ -4164,6 +4752,7 @@ class SettingsScreen(Screen):
         self._refresh_user_skin_status_label()
         self._refresh_picon_cache_label()
         self._refresh_zzpicon_cache_label()
+        self._refresh_bigpicon_cache_label()
 
         self.status_lbl.text = ""
         self.zone = "fields"
@@ -4281,6 +4870,11 @@ class SettingsScreen(Screen):
         idx = self.zzpicon_options.index(cur) if cur in self.zzpicon_options else 0
         self.zzpicon_field.text = self.zzpicon_options[(idx + step) % len(self.zzpicon_options)]
 
+    def _cycle_bigpicon(self, step):
+        cur = self.bigpicon_field.text
+        idx = self.bigpicon_options.index(cur) if cur in self.bigpicon_options else 0
+        self.bigpicon_field.text = self.bigpicon_options[(idx + step) % len(self.bigpicon_options)]
+
     def _cycle_video_engine(self, step):
         keys = [k for k, _ in VIDEO_ENGINES]
         idx = keys.index(self.video_engine_key) if self.video_engine_key in keys else 0
@@ -4322,6 +4916,12 @@ class SettingsScreen(Screen):
         idx = keys.index(self.infobar_picon_mode_key) if self.infobar_picon_mode_key in keys else 0
         self.infobar_picon_mode_key = keys[(idx + step) % len(keys)]
         self.infobar_picon_mode_field.text = infobar_picon_mode_label(self.infobar_picon_mode_key)
+
+    def _cycle_infobar_timeout(self, step):
+        keys = [k for k, _ in INFOBAR_TIMEOUTS]
+        idx = keys.index(self.infobar_timeout_key) if self.infobar_timeout_key in keys else 0
+        self.infobar_timeout_key = keys[(idx + step) % len(keys)]
+        self.infobar_timeout_field.text = infobar_timeout_label(self.infobar_timeout_key)
 
     def _cycle_long_ok_action(self, step):
         keys = [k for k, _ in LONG_OK_ACTIONS]
@@ -4390,6 +4990,7 @@ class SettingsScreen(Screen):
                 user_skin_slot=self.user_skin_slot_key,
                 infobar_style=self.infobar_style_key,
                 infobar_picon_mode=self.infobar_picon_mode_key,
+                infobar_timeout=self.infobar_timeout_key,
             )
             dest = tm.export_user_skin_template(slot=self.user_skin_slot_key)
             self._rescan_user_skins()
@@ -4415,6 +5016,7 @@ class SettingsScreen(Screen):
             user_skin_slot=self.user_skin_slot_key,
             infobar_style=self.infobar_style_key,
             infobar_picon_mode=self.infobar_picon_mode_key,
+            infobar_timeout=self.infobar_timeout_key,
         )
         if hasattr(app, "video_backend") and app.video_backend:
             app.video_backend.apply_skin_config(tm.build_native_skin_json())
@@ -4465,6 +5067,25 @@ class SettingsScreen(Screen):
         app = App.get_running_app()
         msg = app.clear_zzpicon_cache()
         self._refresh_zzpicon_cache_label()
+        self.status_lbl.color = C_MINT
+        self.status_lbl.text = msg
+
+    def _refresh_bigpicon_cache_label(self):
+        app = App.get_running_app()
+        bm = getattr(app, "bigpicon_manager", None)
+        if not bm:
+            return
+        cnt, total_b = bm.get_cache_stats()
+        if cnt > 0:
+            mb = total_b / (1024.0 * 1024.0)
+            self.clear_bigpicons_field.text = f"Zbuforowane BIG pikony: {cnt} plików ({mb:.1f} MB)"
+        else:
+            self.clear_bigpicons_field.text = "Cache BIG pikon jest pusty (0 plików)"
+
+    def _clear_bigpicon_cache_now(self):
+        app = App.get_running_app()
+        msg = app.clear_bigpicon_cache()
+        self._refresh_bigpicon_cache_label()
         self.status_lbl.color = C_MINT
         self.status_lbl.text = msg
 
@@ -4583,6 +5204,9 @@ class SettingsScreen(Screen):
         elif idx == self.IDX_INFOBAR_PICON_MODE:
             self._cycle_infobar_picon_mode(1)
             self.zone = "fields"
+        elif idx == self.IDX_INFOBAR_TIMEOUT:
+            self._cycle_infobar_timeout(1)
+            self.zone = "fields"
         elif idx == self.IDX_HUD_STYLE:
             self._cycle_hud_style(1)
             self.zone = "fields"
@@ -4604,6 +5228,9 @@ class SettingsScreen(Screen):
         elif idx == self.IDX_CLEAR_ZZPICONS:
             self.zone = "fields"
             self._clear_zzpicon_cache_now()
+        elif idx == self.IDX_CLEAR_BIGPICONS:
+            self.zone = "fields"
+            self._clear_bigpicon_cache_now()
         elif idx == self.IDX_CHECK_UPDATE:
             self.zone = "fields"
             self._trigger_update_from_settings()
@@ -4684,6 +5311,8 @@ class SettingsScreen(Screen):
                     self._cycle_infobar_style(1)
                 elif self.field_idx == self.IDX_INFOBAR_PICON_MODE:
                     self._cycle_infobar_picon_mode(1)
+                elif self.field_idx == self.IDX_INFOBAR_TIMEOUT:
+                    self._cycle_infobar_timeout(1)
                 elif self.field_idx == self.IDX_HUD_STYLE:
                     self._cycle_hud_style(1)
                 elif self.field_idx == self.IDX_TOP_HUD:
@@ -4698,6 +5327,8 @@ class SettingsScreen(Screen):
                     self._clear_picon_cache_now()
                 elif self.field_idx == self.IDX_CLEAR_ZZPICONS:
                     self._clear_zzpicon_cache_now()
+                elif self.field_idx == self.IDX_CLEAR_BIGPICONS:
+                    self._clear_bigpicon_cache_now()
                 elif self.field_idx == self.IDX_CHECK_UPDATE:
                     self._trigger_update_from_settings()
                 elif self.field_idx == self.IDX_REMOTE_MODE:
@@ -4715,6 +5346,8 @@ class SettingsScreen(Screen):
                     self._cycle_picon(1)
                 elif self.field_idx == self.IDX_ZZPICON:
                     self._cycle_zzpicon(1)
+                elif self.field_idx == self.IDX_BIGPICON:
+                    self._cycle_bigpicon(1)
                 elif self.field_idx == self.IDX_VIDEO_ENGINE:
                     self._cycle_video_engine(-1)
                 elif self.field_idx == self.IDX_PIG_MODE:
@@ -4731,6 +5364,8 @@ class SettingsScreen(Screen):
                     self._cycle_infobar_style(-1)
                 elif self.field_idx == self.IDX_INFOBAR_PICON_MODE:
                     self._cycle_infobar_picon_mode(-1)
+                elif self.field_idx == self.IDX_INFOBAR_TIMEOUT:
+                    self._cycle_infobar_timeout(-1)
                 elif self.field_idx == self.IDX_HUD_STYLE:
                     self._cycle_hud_style(-1)
                 elif self.field_idx == self.IDX_TOP_HUD:
@@ -4777,6 +5412,9 @@ class SettingsScreen(Screen):
                 elif self.field_idx == self.IDX_INFOBAR_PICON_MODE:
                     self._cycle_infobar_picon_mode(1)
                     self._refresh_focus()
+                elif self.field_idx == self.IDX_INFOBAR_TIMEOUT:
+                    self._cycle_infobar_timeout(1)
+                    self._refresh_focus()
                 elif self.field_idx == self.IDX_HUD_STYLE:
                     self._cycle_hud_style(1)
                     self._refresh_focus()
@@ -4797,6 +5435,9 @@ class SettingsScreen(Screen):
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_CLEAR_ZZPICONS:
                     self._clear_zzpicon_cache_now()
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_CLEAR_BIGPICONS:
+                    self._clear_bigpicon_cache_now()
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_CHECK_UPDATE:
                     self._trigger_update_from_settings()
@@ -4925,6 +5566,7 @@ class SettingsScreen(Screen):
             backup_stream_auth=self.backup_stream_auth_field.checked,
             picon_dir=self.picon_field.text.strip() or DEFAULT_PICON_DIR,
             zzpicon_dir=self.zzpicon_field.text.strip() or DEFAULT_ZZPICON_DIR,
+            bigpicon_dir=self.bigpicon_field.text.strip() or DEFAULT_BIGPICON_DIR,
             video_engine=self.video_engine_key,
             pig_mode=self.pig_mode_key,
             deinterlace_mode=self.deinterlace_mode_key,
@@ -4932,6 +5574,7 @@ class SettingsScreen(Screen):
             skin_id=self.skin_id_key,
             infobar_style=self.infobar_style_key,
             infobar_picon_mode=self.infobar_picon_mode_key,
+            infobar_timeout=self.infobar_timeout_key,
             hud_style=self.hud_style_key,
             hud_mode=self.hud_mode_key,
             use_user_skin=self.user_skin_field.checked,
@@ -6098,11 +6741,12 @@ class EnigmaChannelSelectionScreen(Screen):
     VISIBLE_ROWS = 12 if platform == "android" else 16
     EPG_REFRESH_SEC = 60.0
 
-    def __init__(self, video_backend, picon_manager, zzpicon_manager=None, **kwargs):
+    def __init__(self, video_backend, picon_manager, zzpicon_manager=None, bigpicon_manager=None, **kwargs):
         super().__init__(**kwargs)
         self.video_backend = video_backend
         self.picon_manager = picon_manager
         self.zzpicon_manager = zzpicon_manager
+        self.bigpicon_manager = bigpicon_manager
         self.bouquets, self.bouquet_idx = [], 0
         self.items, self.selected_idx, self.top_idx = [], 0, 0
         self.epg_now, self.epg_next, self.epg_service_cache = {}, {}, {}
@@ -6695,6 +7339,7 @@ class EnigmaChannelSelectionScreen(Screen):
             on_cycle_infobar=lambda: app.cycle_infobar_quick(),
             on_clear_picons=lambda: app.clear_picon_cache_with_toast(),
             on_clear_zzpicons=lambda: app.clear_zzpicon_cache_with_toast(),
+            on_clear_bigpicons=lambda: app.clear_bigpicon_cache_with_toast(),
             current_skin_name=tm.status_summary() if tm else skin_label("classic_e2"),
             current_infobar_name=tm.infobar_summary() if tm else "Podstawowy (Classic E2)",
             open_on_left=(tm.layout("list_side", "right") == "left") if tm else False,
@@ -6709,10 +7354,13 @@ class EnigmaChannelSelectionScreen(Screen):
         prof = get_decoder_profile(cfg, use_backup=False)
         pdir = cfg.get("picon_dir", DEFAULT_PICON_DIR)
         zzdir = cfg.get("zzpicon_dir", DEFAULT_ZZPICON_DIR)
+        bigdir = cfg.get("bigpicon_dir", DEFAULT_BIGPICON_DIR)
         self._webif_active_is_backup = False
         self.picon_manager.configure(prof["ip"], prof["web_port"], pdir, username=prof["username"], password=prof["password"])
         if self.zzpicon_manager:
             self.zzpicon_manager.configure(prof["ip"], prof["web_port"], zzdir, username=prof["username"], password=prof["password"])
+        if self.bigpicon_manager:
+            self.bigpicon_manager.configure(prof["ip"], prof["web_port"], bigdir, username=prof["username"], password=prof["password"])
         self.sel_ch_lbl.text = f"Łączenie z {prof['ip']}..."
         self.subinfo_lbl.text = f"OpenWebif: {prof['ip']}:{prof['web_port']}  |  Pikony: {pdir}"
         self.probe_e2i_proxy(force=True)
@@ -6775,6 +7423,11 @@ class EnigmaChannelSelectionScreen(Screen):
             if self.zzpicon_manager:
                 self.zzpicon_manager.configure(
                     prof["ip"], prof["web_port"], cfg.get("zzpicon_dir", DEFAULT_ZZPICON_DIR),
+                    username=prof["username"], password=prof["password"],
+                )
+            if self.bigpicon_manager:
+                self.bigpicon_manager.configure(
+                    prof["ip"], prof["web_port"], cfg.get("bigpicon_dir", DEFAULT_BIGPICON_DIR),
                     username=prof["username"], password=prof["password"],
                 )
         self.bouquets = services
@@ -7599,8 +8252,17 @@ class EnigmaChannelSelectionScreen(Screen):
                 next_time = fmt_epg_time(nb)
 
         app_ref = App.get_running_app()
+        use_big = bool(app_ref and app_ref.theme_manager and app_ref.theme_manager.effective_infobar_uses_bigpicon())
         use_zz = bool(app_ref and app_ref.theme_manager and app_ref.theme_manager.effective_infobar_uses_zzpicon())
-        if use_zz and self.zzpicon_manager:
+        if use_big and self.bigpicon_manager:
+            picon_path = self.bigpicon_manager.get_cached_path(sref, name)
+            if not picon_path:
+                self.bigpicon_manager.get_picon(sref, name, self._on_fullscreen_bigpicon_ready)
+                # Tymczasowy fallback na standardową pikonę z cache, dopóki BIG pikona się nie pobierze
+                picon_path = self.picon_manager.get_cached_path(sref, name)
+                if not picon_path:
+                    self.picon_manager.get_picon(sref, name, self._on_fullscreen_picon_ready)
+        elif use_zz and self.zzpicon_manager:
             picon_path = self.zzpicon_manager.get_cached_path(sref, name)
             if not picon_path:
                 self.zzpicon_manager.get_picon(sref, name, self._on_fullscreen_zzpicon_ready)
@@ -7636,6 +8298,9 @@ class EnigmaChannelSelectionScreen(Screen):
     def _on_fullscreen_picon_ready(self, sref, tex):
         app = App.get_running_app()
         if app and app.root and app.root.current == "player" and self.video_backend.current_sref == sref:
+            use_big = bool(app.theme_manager and app.theme_manager.effective_infobar_uses_bigpicon())
+            if use_big and self.bigpicon_manager and self.bigpicon_manager.get_cached_path(sref):
+                return
             use_zz = bool(app.theme_manager and app.theme_manager.effective_infobar_uses_zzpicon())
             if use_zz and self.zzpicon_manager and self.zzpicon_manager.get_cached_path(sref):
                 return
@@ -7648,6 +8313,14 @@ class EnigmaChannelSelectionScreen(Screen):
         if app and app.root and app.root.current == "player" and self.video_backend.current_sref == sref:
             if app.theme_manager and app.theme_manager.effective_infobar_uses_zzpicon() and self.zzpicon_manager:
                 path = self.zzpicon_manager.get_cached_path(sref)
+                if path:
+                    self.video_backend.update_infobar_picon(path)
+
+    def _on_fullscreen_bigpicon_ready(self, sref, tex):
+        app = App.get_running_app()
+        if app and app.root and app.root.current == "player" and self.video_backend.current_sref == sref:
+            if app.theme_manager and app.theme_manager.effective_infobar_uses_bigpicon() and self.bigpicon_manager:
+                path = self.bigpicon_manager.get_cached_path(sref)
                 if path:
                     self.video_backend.update_infobar_picon(path)
 
@@ -7916,7 +8589,7 @@ class EnigmaChannelSelectionScreen(Screen):
         self._render_viewport()
         if embedded_fs and self.video_backend.is_embedded:
             app.root.current = "player"
-            app.sync_signal_polling()
+            app.sync_signal_polling(force_now=True)
 
     def zap_in_fullscreen(self, delta):
         self.move_selection(delta)
@@ -8339,15 +9012,28 @@ class EnigmaTVApp(App):
             default_dir=DEFAULT_ZZPICON_DIR,
             webif_route="",
         )
+        self.bigpicon_manager = PiconManager(
+            os.path.join(self.user_data_dir, "bigpicons_cache"),
+            default_dir=DEFAULT_BIGPICON_DIR,
+            webif_route="",
+        )
         self._signal_poll_ev = None
+        self._signal_fast_ev = None
         self._signal_req_id = 0
+        self._signal_endpoint_cache = {}
+        self._lamedb_cache = {}
+        self._ecm_blocked_until = {}
+        self._pmt_cache = {}
+        self._last_confirmed_ecm = {}
+        self._proxy_signal_unavailable_until = {}
         self.video_backend = AndroidLibVLCBackend() if platform == "android" else DesktopVLCBackend()
 
         # NoTransition eliminuje czarny ekran FBO przy przejściu Fullscreen SurfaceView <-> EPG/Nagrania
         sm = ScreenManager(transition=NoTransition())
         self.settings_screen = SettingsScreen(self.video_backend, name="settings")
         self.main_screen = EnigmaChannelSelectionScreen(
-            self.video_backend, self.picon_manager, zzpicon_manager=self.zzpicon_manager, name="main"
+            self.video_backend, self.picon_manager,
+            zzpicon_manager=self.zzpicon_manager, bigpicon_manager=self.bigpicon_manager, name="main"
         )
         self.player_screen = FullscreenPlayerScreen(self.video_backend, name="player")
         self.epg_screen = EPGScreen(self.video_backend, self.picon_manager, name="epg")
@@ -8436,6 +9122,15 @@ class EnigmaTVApp(App):
     def get_zzpicon_dir(self):
         return ((self.config_data or {}).get("zzpicon_dir") or DEFAULT_ZZPICON_DIR).strip() or DEFAULT_ZZPICON_DIR
 
+    def get_bigpicon_dir(self):
+        return ((self.config_data or {}).get("bigpicon_dir") or DEFAULT_BIGPICON_DIR).strip() or DEFAULT_BIGPICON_DIR
+
+    def get_infobar_timeout(self):
+        return normalize_infobar_timeout((self.config_data or {}).get("infobar_timeout", "default"))
+
+    def get_infobar_timeout_sec(self):
+        return infobar_timeout_to_sec(self.get_infobar_timeout())
+
     def get_hud_style(self):
         cfg = self.config_data or {}
         if "hud_style" in cfg:
@@ -8476,8 +9171,10 @@ class EnigmaTVApp(App):
             user_skin_slot=self.get_user_skin_slot(),
             infobar_style=self.get_infobar_style(),
             infobar_picon_mode=self.get_infobar_picon_mode(),
+            infobar_timeout=self.get_infobar_timeout(),
         )
         if hasattr(self, "video_backend") and self.video_backend:
+            self.video_backend.set_infobar_timeout(self.theme_manager.effective_infobar_timeout_sec())
             self.video_backend.apply_skin_config(self.theme_manager.build_native_skin_json())
 
     def send_tuner_zap_async(self, sref, use_backup=False):
@@ -8528,29 +9225,304 @@ class EnigmaTVApp(App):
         if self._signal_poll_ev is not None:
             self._signal_poll_ev.cancel()
             self._signal_poll_ev = None
+        if self._signal_fast_ev is not None:
+            self._signal_fast_ev.cancel()
+            self._signal_fast_ev = None
 
-    def sync_signal_polling(self, explicit_level=None):
-        """Uruchamia polling /api/signal wyłącznie w pełnym ekranie Live TV przy HUD = Pełna diagnostyka (poziom 2)."""
+    def sync_signal_polling(self, explicit_level=None, force_now=False):
+        """Uruchamia polling Pełnego HUD (poziom 2): ping dekoderów, sygnał SAT (tunersignal/signal/web) + transponder + CA/ECM."""
         cur_screen = self.root.current if self.root else ""
-        if cur_screen != "player" or self.player_screen.vod_mode or not self.video_backend.is_playing:
+        if cur_screen != "player" or not self.video_backend.is_playing:
             self.stop_signal_polling()
-            return
-        item = self.main_screen.playing_item
-        sref = item.get("sref", "") if item else ""
-        if not sref or is_e2iplayer_sref(sref) or self.main_screen._is_iptv_sref(sref):
-            self.stop_signal_polling()
-            self.video_backend.clear_signal_info()
             return
         lvl = explicit_level if explicit_level is not None else self.video_backend.get_hud_level()
         if lvl != 2:
             self.stop_signal_polling()
             return
+        item = self.main_screen.playing_item
+        sref = item.get("sref", "") if item else ""
+        if self.player_screen.vod_mode or not sref or is_e2iplayer_sref(sref) or self.main_screen._is_iptv_sref(sref):
+            self.video_backend.clear_signal_info()
         if self._signal_poll_ev is None:
             self._poll_signal_once(0)
-            self._signal_poll_ev = Clock.schedule_interval(self._poll_signal_once, 2.0)
+            self._signal_poll_ev = Clock.schedule_interval(self._poll_signal_once, 2.5)
+        elif force_now:
+            if self._signal_fast_ev is not None:
+                self._signal_fast_ev.cancel()
+            self._signal_fast_ev = Clock.schedule_once(self._poll_signal_once, 0.45)
+
+    def _fetch_signal_cascade(self, prof):
+        """Pobiera sygnał SAT z kaskadą /api/tunersignal -> /api/signal -> /web/signal (OpenATV 6.4/7.x, OpenBH, OpenPLi, VTi)."""
+        key = (prof.get("ip", ""), prof.get("web_port", "80"))
+        if not key[0]:
+            return None
+        base = f"http://{key[0]}:{key[1]}"
+        cached_ep = self._signal_endpoint_cache.get(key)
+        all_eps = ("/api/tunersignal", "/api/signal", "/web/signal")
+        endpoints = (cached_ep,) + tuple(e for e in all_eps if e != cached_ep) if cached_ep else all_eps
+
+        standby_res = None
+        for ep in endpoints:
+            try:
+                req = make_webif_request(base + ep, profile=prof)
+                with urllib.request.urlopen(req, timeout=2.0) as resp:
+                    body = resp.read().decode("utf-8", "replace")
+                if ep == "/web/signal":
+                    if "<e2" in body.lower():
+                        res = parse_openwebif_signal_xml(body)
+                        if res is not None:
+                            if res[0] >= 0 or res[1] or res[2] >= 0:
+                                self._signal_endpoint_cache[key] = ep
+                                return res
+                            standby_res = res
+                else:
+                    raw = json.loads(body)
+                    if isinstance(raw, dict):
+                        res = parse_openwebif_signal(raw)
+                        if res is not None:
+                            if res[0] >= 0 or res[1] or res[2] >= 0:
+                                self._signal_endpoint_cache[key] = ep
+                                return res
+                            standby_res = res
+            except urllib.error.HTTPError as e:
+                if e.code in (404, 405, 500) and cached_ep == ep:
+                    self._signal_endpoint_cache.pop(key, None)
+                continue
+            except Exception:
+                continue
+        return standby_res
+
+    def _fetch_proxy_stream_signal(self, prof, sref):
+        """Opcjonalny odczyt sygnału aktywnej głowicy (Standby / 2. tuner) z portu proxy; cichy fallback przy braku wsparcia."""
+        ip = (prof.get("ip") or "").strip()
+        port = get_e2i_proxy_port(self.config_data)
+        if not ip or not port or not sref:
+            return None
+        cache_key = (ip, port)
+        now = time.monotonic()
+        if now < self._proxy_signal_unavailable_until.get(cache_key, 0.0):
+            return None
+        try:
+            q_ref = urllib.parse.quote(normalize_dvb_sref(sref), safe="")
+            url = f"http://{ip}:{port}/signal?ref={q_ref}"
+            req = urllib.request.Request(url, headers={"User-Agent": "EnigmaTV-Python"})
+            with urllib.request.urlopen(req, timeout=1.1) as resp:
+                body = resp.read().decode("utf-8", "replace")
+            raw = json.loads(body)
+            if not isinstance(raw, dict):
+                return None
+            if raw.get("ok") is False:
+                return None
+            res = parse_openwebif_signal(raw)
+            if res is not None and (res[0] >= 0 or res[1] or res[2] >= 0):
+                return res
+            return None
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 405, 501):
+                self._proxy_signal_unavailable_until[cache_key] = now + 180.0
+            return None
+        except Exception:
+            self._proxy_signal_unavailable_until[cache_key] = now + 180.0
+            return None
+
+    def _get_or_fetch_lamedb(self, prof):
+        """Pobiera raz na 10 min plik /etc/enigma2/lamedb (lub lamedb5) z dekodera i cache'uje w RAM."""
+        key = (prof.get("ip", ""), prof.get("web_port", "80"))
+        if not key[0]:
+            return None
+        now = time.monotonic()
+        entry = self._lamedb_cache.get(key)
+        if entry is not None:
+            ttl = 600.0 if entry.get("ok") else 60.0
+            if (now - entry.get("ts", 0.0)) < ttl:
+                return entry.get("db")
+
+        base = f"http://{key[0]}:{key[1]}"
+        for fname in ("/etc/enigma2/lamedb", "/etc/enigma2/lamedb5"):
+            try:
+                q_path = urllib.parse.quote(fname, safe="/")
+                req = make_webif_request(f"{base}/file?file={q_path}", profile=prof)
+                with urllib.request.urlopen(req, timeout=4.0) as resp:
+                    txt = resp.read().decode("utf-8", "replace")
+                if "eDVB services" in txt[:120]:
+                    db = parse_lamedb_text(txt)
+                    if db.get("transponders") or db.get("services"):
+                        self._lamedb_cache[key] = {"ts": now, "ok": True, "db": db}
+                        return db
+            except Exception:
+                continue
+
+        self._lamedb_cache[key] = {"ts": now, "ok": False, "db": None}
+        return None
+
+    def _fetch_status_current_sref(self, prof):
+        """Sprawdza przez /api/statusinfo czy dekoder jest w Standby i jaki kanał leci na wyjściu TV (HDMI)."""
+        if not prof.get("ip"):
+            return None, ""
+        base = f"http://{prof['ip']}:{prof['web_port']}"
+        try:
+            req = make_webif_request(f"{base}/api/statusinfo", profile=prof)
+            with urllib.request.urlopen(req, timeout=1.8) as resp:
+                raw = json.loads(resp.read().decode("utf-8", "replace"))
+            if not isinstance(raw, dict):
+                return None, ""
+            sb_raw = raw.get("inStandby") if "inStandby" in raw else raw.get("instandby")
+            in_sb = str(sb_raw).strip().lower() in ("true", "1", "yes")
+            cur_ref = str(raw.get("currservice_serviceref") or "").strip()
+            return in_sb, cur_ref
+        except Exception:
+            return None, ""
+
+    def _get_live_pmt_info(self, prof, sref, stream_url="", native_pmt_raw=""):
+        """Zwraca żywy wynik PMT z otwartego strumienia (ExoPlayer w locie bez 2. połączenia, LibVLC z 1-razowym cache)."""
+        key = (prof.get("ip", ""), normalize_dvb_sref(sref))
+        now = time.monotonic()
+
+        # 1. ExoPlayer Media3: odczyt na żywo z PmtSnifferDataSource (zero dodatkowych połączeń sieciowych)
+        if native_pmt_raw:
+            parsed = parse_pmt_info_string(native_pmt_raw)
+            if parsed is not None:
+                self._pmt_cache[key] = {"ts": now, "ok": True, "pmt": parsed}
+                return parsed
+
+        # 2. Cache w RAM (5 min przy sukcesie, 10 s przy niepowodzeniu)
+        entry = self._pmt_cache.get(key)
+        if entry is not None:
+            ttl = 300.0 if entry.get("ok") else 10.0
+            if (now - entry.get("ts", 0.0)) < ttl:
+                return entry.get("pmt")
+
+        # 3. Dla LibVLC / Desktop: 1-razowy szybki odczyt PAT+PMT ze strumienia portu 8001 (współdzieli tuner dla tego samego sRef)
+        if stream_url and self.get_video_engine() == "vlc":
+            ids = parse_dvb_sref_ids(sref)
+            target_sid = ids[0] if ids else None
+            try:
+                req = urllib.request.Request(stream_url, headers={"User-Agent": "EnigmaTV-PMT"})
+                with urllib.request.urlopen(req, timeout=2.6) as resp:
+                    buf = resp.read(360000)
+                parsed = parse_pmt_from_ts_bytes(buf, target_sid=target_sid)
+                if parsed is not None:
+                    self._pmt_cache[key] = {"ts": now, "ok": True, "pmt": parsed}
+                    return parsed
+            except Exception:
+                pass
+            self._pmt_cache[key] = {"ts": now, "ok": False, "pmt": None}
+        return None
+
+    def _fetch_ecm_ca_info(self, prof, sref, pmt_info=None, in_standby=False, is_same_tv=False):
+        """Wyznacza | FTA | albo | CA: 0B01 (czas) | na podstawie żywego PMT + dopasowania (CAID, ECM_PID) z /tmp/ecm*.info."""
+        # Brak jeszcze żywego PMT -> nie zgaduj z zaszumionego lamedb (np. stare flagi C: na TVP INFO HD)
+        if pmt_info is None:
+            return ""
+        if pmt_info.get("is_fta"):
+            return format_ca_hud_tag(is_fta=True)
+
+        pmt_pairs = set(pmt_info.get("pairs") or [])
+        pmt_caids = list(pmt_info.get("caids") or [])
+        pmt_caid_set = set(pmt_caids)
+        pmt_pids = {ep for _, ep in pmt_pairs}
+
+        # Preferuj kolejność popularnych CAID przy fallbacku bez czasu ECM
+        caid_prio = ("0B01", "1884", "1813", "1803", "1861", "186C", "1870", "0500", "06ED", "0100")
+        ordered_caids = sorted(
+            pmt_caids,
+            key=lambda c: (caid_prio.index(c) if c in caid_prio else 99, c),
+        )
+
+        ip_str = prof.get("ip", "")
+        ecm_cache_key = (ip_str, normalize_dvb_sref(sref))
+        now = time.monotonic()
+
+        def _confirmed_or_pmt_fallback():
+            cached = self._last_confirmed_ecm.get(ecm_cache_key)
+            if cached and (now - cached[2]) < 25.0:
+                return format_ca_hud_tag(caid=cached[0], ecm_time_str=cached[1])
+            if ordered_caids:
+                return format_ca_hud_tag(caid="/".join(ordered_caids[:2]))
+            return ""
+
+        key = (ip_str, prof.get("web_port", "80"))
+        if not key[0] or now < self._ecm_blocked_until.get(key, 0.0):
+            return _confirmed_or_pmt_fallback()
+
+        base = f"http://{key[0]}:{key[1]}"
+        ids = parse_dvb_sref_ids(sref)
+        target_sid = ids[0] if ids else None
+
+        # Gdy na TV (HDMI = demux0) leci inny kanał, stream aplikacji bywa na /tmp/ecm1.info
+        ecm_paths = (
+            ("/tmp/ecm1.info", "/tmp/ecm.info", "/tmp/ecm0.info")
+            if (not in_standby and not is_same_tv)
+            else ("/tmp/ecm.info", "/tmp/ecm0.info", "/tmp/ecm1.info")
+        )
+
+        for path in ecm_paths:
+            try:
+                q_path = urllib.parse.quote(path, safe="/")
+                req = make_webif_request(f"{base}/file?file={q_path}", profile=prof)
+                with urllib.request.urlopen(req, timeout=1.4) as resp:
+                    txt = resp.read().decode("utf-8", "replace")
+                parsed_ecm = parse_ecm_info_text(txt)
+                if not parsed_ecm or parsed_ecm.get("fta"):
+                    continue
+                p_sid = parsed_ecm.get("srvid")
+                p_ca = parsed_ecm.get("caid", "")
+                p_pid = parsed_ecm.get("ecm_pid")
+                p_time = parsed_ecm.get("ecm_time", "")
+
+                # 1. Jeśli ecm.info podaje srvid, musi się zgadzać z SID kanału
+                if target_sid is not None and p_sid is not None and p_sid != target_sid:
+                    continue
+                # 2. Jeśli ecm.info podaje ECM PID (OSCam zawsze podaje `pid: 0x....`), musi należeć do par (CAID, PID) z PMT!
+                if p_pid is not None:
+                    exact_match = (p_ca, p_pid) in pmt_pairs if p_ca else (p_pid in pmt_pids)
+                    if not exact_match:
+                        continue
+                    self._last_confirmed_ecm[ecm_cache_key] = (p_ca, p_time, now)
+                    return format_ca_hud_tag(caid=p_ca, ecm_time_str=p_time)
+                # 3. Jeśli brak ECM PID, a zgadza się srvid -> pewny wynik
+                if target_sid is not None and p_sid == target_sid:
+                    self._last_confirmed_ecm[ecm_cache_key] = (p_ca, p_time, now)
+                    return format_ca_hud_tag(caid=p_ca, ecm_time_str=p_time)
+                # 4. Brak zarówno PID jak i srvid -> akceptuj tylko gdy nie ma innego kanału na TV
+                if (in_standby or is_same_tv) and p_ca and p_ca in pmt_caid_set:
+                    self._last_confirmed_ecm[ecm_cache_key] = (p_ca, p_time, now)
+                    return format_ca_hud_tag(caid=p_ca, ecm_time_str=p_time)
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    self._ecm_blocked_until[key] = now + 60.0
+                    break
+                continue
+            except Exception:
+                continue
+
+        return _confirmed_or_pmt_fallback()
+
+    def _fetch_getcurrent_fallback(self, prof, sref):
+        """Awaryjny odczyt dostawcy/typu tunera z /api/getcurrent jeśli plik lamedb jest niedostępny."""
+        base = f"http://{prof['ip']}:{prof['web_port']}"
+        target_ids = parse_dvb_sref_ids(sref)
+        try:
+            req = make_webif_request(f"{base}/api/getcurrent", profile=prof)
+            with urllib.request.urlopen(req, timeout=1.8) as resp:
+                raw = json.loads(resp.read().decode("utf-8", "replace"))
+            info = raw.get("info") if isinstance(raw, dict) else None
+            if not isinstance(info, dict):
+                return ""
+            cur_ref = info.get("ref") or info.get("sref") or ""
+            cur_ids = parse_dvb_sref_ids(cur_ref)
+            if target_ids and cur_ids and cur_ids != target_ids:
+                return ""
+            prov = clean_epg_text(info.get("provider") or "", single_line=True)
+            ttype = clean_epg_text(info.get("tuner_type") or info.get("tunertype") or "", single_line=True)
+            parts = [x for x in (prov, ttype) if x]
+            return " / ".join(parts)
+        except Exception:
+            return ""
 
     def _poll_signal_once(self, dt):
-        if not self.root or self.root.current != "player" or self.player_screen.vod_mode or not self.video_backend.is_playing:
+        self._signal_fast_ev = None
+        if not self.root or self.root.current != "player" or not self.video_backend.is_playing:
             self.stop_signal_polling()
             return
         if self.video_backend.get_hud_level() != 2:
@@ -8558,33 +9530,146 @@ class EnigmaTVApp(App):
             return
         self._signal_req_id += 1
         rid = self._signal_req_id
+
+        primary_prof = get_decoder_profile(self.config_data, use_backup=False)
+        backup_prof = get_decoder_profile(self.config_data, use_backup=True)
+        p_ip = primary_prof.get("ip", "")
+        b_ip = backup_prof.get("ip", "")
+        if b_ip == p_ip:
+            b_ip = ""
+
+        item = self.main_screen.playing_item
+        sref = item.get("sref", "") if item else ""
+        want_signal = (
+            (not self.player_screen.vod_mode)
+            and bool(sref)
+            and (not is_e2iplayer_sref(sref))
+            and (not self.main_screen._is_iptv_sref(sref))
+        )
         use_bk = bool(self.main_screen._using_backup_decoder)
-        prof = get_decoder_profile(self.config_data, use_backup=use_bk)
-        if not prof.get("ip"):
-            return
+        sig_prof = backup_prof if (use_bk and b_ip) else primary_prof
+        native_pmt_raw = self.video_backend.get_stream_pmt_info() if want_signal else ""
+        stream_url = (
+            self.main_screen._stream_url_for(sref, ip_override=sig_prof.get("ip", ""), use_backup=use_bk)
+            if (want_signal and sig_prof.get("ip"))
+            else ""
+        )
 
         def _worker():
-            parsed = None
-            try:
-                url = f"http://{prof['ip']}:{prof['web_port']}/api/signal"
-                req = make_webif_request(url, profile=prof)
-                with urllib.request.urlopen(req, timeout=2.5) as resp:
-                    raw = json.loads(resp.read().decode("utf-8", "replace"))
-                parsed = parse_openwebif_signal(raw)
-            except Exception:
-                parsed = None
-            Clock.schedule_once(lambda _dt, r=rid, p=parsed: self._apply_signal_result(r, p))
+            p_res = [-2]
+            b_res = [-2]
+            sig_res = [None, "", "", False]
+
+            def _do_p():
+                if p_ip:
+                    p_res[0] = measure_tcp_ping_ms(p_ip, primary_prof.get("web_port", "80"), timeout=0.9)
+
+            def _do_b():
+                if b_ip:
+                    b_res[0] = measure_tcp_ping_ms(b_ip, backup_prof.get("web_port", "80"), timeout=0.9)
+
+            def _do_sig():
+                if not (want_signal and sig_prof.get("ip")):
+                    return
+                target_ids = parse_dvb_sref_ids(sref)
+                st_standby, st_cur_ref = self._fetch_status_current_sref(sig_prof)
+                cur_ids = parse_dvb_sref_ids(st_cur_ref)
+
+                in_sb = bool(st_standby is True)
+                is_other_tv = bool(
+                    (st_standby is False)
+                    and target_ids is not None
+                    and cur_ids is not None
+                    and cur_ids != target_ids
+                )
+                is_same_tv = bool(
+                    (st_standby is False)
+                    and target_ids is not None
+                    and cur_ids is not None
+                    and cur_ids == target_ids
+                )
+
+                if in_sb:
+                    parsed_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
+                    if parsed_sig is None:
+                        parsed_sig = (-1, "", -1, -1, "Standby")
+                elif is_other_tv:
+                    parsed_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
+                    if parsed_sig is None:
+                        parsed_sig = (-1, "", -1, -1, "Inny kanał na TV")
+                else:
+                    parsed_sig = self._fetch_signal_cascade(sig_prof)
+                    if parsed_sig is None:
+                        parsed_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
+                    elif (
+                        parsed_sig[0] < 0
+                        and not parsed_sig[1]
+                        and parsed_sig[2] < 0
+                        and parsed_sig[4] == "Standby"
+                    ):
+                        in_sb = True
+                        proxy_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
+                        if proxy_sig is not None:
+                            parsed_sig = proxy_sig
+
+                db = self._get_or_fetch_lamedb(sig_prof)
+                tech_info, _lamedb_caids, _svc_found = lookup_channel_tech_from_lamedb(db, sref)
+                if not tech_info and is_same_tv:
+                    tech_info = self._fetch_getcurrent_fallback(sig_prof, sref)
+
+                pmt_info = self._get_live_pmt_info(
+                    sig_prof, sref, stream_url=stream_url, native_pmt_raw=native_pmt_raw
+                )
+                ca_info = self._fetch_ecm_ca_info(
+                    sig_prof, sref,
+                    pmt_info=pmt_info,
+                    in_standby=in_sb,
+                    is_same_tv=is_same_tv,
+                )
+                sig_res[0] = parsed_sig
+                sig_res[1] = tech_info
+                sig_res[2] = ca_info
+                sig_res[3] = (pmt_info is None)
+
+            threads = [
+                threading.Thread(target=_do_p, daemon=True),
+                threading.Thread(target=_do_b, daemon=True),
+                threading.Thread(target=_do_sig, daemon=True),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=2.3)
+
+            Clock.schedule_once(
+                lambda _dt, r=rid, p=sig_res[0], ti=sig_res[1], ci=sig_res[2],
+                       need_pmt_retry=sig_res[3], pi=p_ip, pm=p_res[0], bi=b_ip, bm=b_res[0]:
+                    self._apply_signal_result(r, p, ti, ci, pi, pm, bi, bm, need_pmt_retry=need_pmt_retry)
+            )
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _apply_signal_result(self, rid, parsed):
+    def _apply_signal_result(self, rid, parsed, tech_info="", ca_info="",
+                             primary_ip="", primary_ms=-2, backup_ip="", backup_ms=-2,
+                             need_pmt_retry=False):
         if rid != self._signal_req_id:
             return
-        if not self.root or self.root.current != "player" or self.player_screen.vod_mode:
+        if not self.root or self.root.current != "player":
             return
-        if parsed is not None:
-            snr_pct, snr_db, agc_pct, ber, tuner_info = parsed
-            self.video_backend.update_signal_info(snr_pct, snr_db, agc_pct, ber, tuner_info)
+        if primary_ip or backup_ip:
+            self.video_backend.update_decoder_ping(primary_ip, primary_ms, backup_ip, backup_ms)
+        if not self.player_screen.vod_mode and (parsed is not None or tech_info or ca_info):
+            if parsed is not None:
+                snr_pct, snr_db, agc_pct, ber, tuner_info = parsed
+            else:
+                snr_pct, snr_db, agc_pct, ber, tuner_info = -1, "", -1, -1, ""
+            self.video_backend.update_signal_info(
+                snr_pct, snr_db, agc_pct, ber, tuner_info,
+                channel_tech=tech_info, ca_info=ca_info,
+            )
+        # Jeśli ExoPlayer jeszcze nie zdążył zdekodować pierwszej sekcji PMT (pierwsze ~0.45 s), ponów szybko za 0.7 s
+        if need_pmt_retry and self._signal_fast_ev is None and self.video_backend.get_hud_level() == 2:
+            self._signal_fast_ev = Clock.schedule_once(self._poll_signal_once, 0.7)
 
     def clear_picon_cache(self):
         removed, freed = self.picon_manager.clear_cache()
@@ -8616,6 +9701,23 @@ class EnigmaTVApp(App):
 
     def clear_zzpicon_cache_with_toast(self):
         msg = self.clear_zzpicon_cache()
+        if hasattr(self, "main_screen") and self.main_screen:
+            self.main_screen._toast_until = time.monotonic() + 4.0
+            self.main_screen.subinfo_lbl.color = C_MINT
+            self.main_screen.subinfo_lbl.text = msg
+            Clock.schedule_once(self.main_screen._restore_subinfo_color, 4.05)
+
+    def clear_bigpicon_cache(self):
+        if not hasattr(self, "bigpicon_manager") or not self.bigpicon_manager:
+            return "Cache BIG pikon był już pusty (0 plików)."
+        removed, freed = self.bigpicon_manager.clear_cache()
+        mb = freed / (1024.0 * 1024.0)
+        if removed > 0:
+            return f"Wyczyszczono cache BIG pikon: usunięto {removed} plików ({mb:.1f} MB)."
+        return "Cache BIG pikon był już pusty (0 plików)."
+
+    def clear_bigpicon_cache_with_toast(self):
+        msg = self.clear_bigpicon_cache()
         if hasattr(self, "main_screen") and self.main_screen:
             self.main_screen._toast_until = time.monotonic() + 4.0
             self.main_screen.subinfo_lbl.color = C_MINT
@@ -8750,6 +9852,7 @@ class EnigmaTVApp(App):
         )
         if ok and self.video_backend.is_embedded:
             self.root.current = "player"
+            self.sync_signal_polling()
         else:
             self.player_screen.set_vod_session(None, "")
             if hasattr(self, "recordings_screen"):
@@ -9078,6 +10181,8 @@ class EnigmaTVApp(App):
         self.picon_manager.shutdown()
         if hasattr(self, "zzpicon_manager") and self.zzpicon_manager:
             self.zzpicon_manager.shutdown()
+        if hasattr(self, "bigpicon_manager") and self.bigpicon_manager:
+            self.bigpicon_manager.shutdown()
 
     def _poll_tv_keys(self, dt):
         if not self._android_activity_cls:
@@ -9187,6 +10292,8 @@ class EnigmaTVApp(App):
         try:
             if hasattr(self, "zzpicon_manager") and self.zzpicon_manager:
                 self.zzpicon_manager.shutdown()
+            if hasattr(self, "bigpicon_manager") and self.bigpicon_manager:
+                self.bigpicon_manager.shutdown()
         except Exception:
             pass
         if platform == "android" and hasattr(self.video_backend, "finish_app"):
@@ -9260,9 +10367,9 @@ class EnigmaTVApp(App):
         self.config_data.update(kwargs)
         self._write_config_file()
 
-    def save_config(self, ip, web_port, stream_port, picon_dir, zzpicon_dir=None, video_engine=None, pig_mode=None,
+    def save_config(self, ip, web_port, stream_port, picon_dir, zzpicon_dir=None, bigpicon_dir=None, video_engine=None, pig_mode=None,
                     deinterlace_mode=None, auto_refresh_rate=None, afr_mode=None,
-                    skin_id=None, infobar_style=None, infobar_picon_mode=None,
+                    skin_id=None, infobar_style=None, infobar_picon_mode=None, infobar_timeout=None,
                     hud_style=None, hud_mode=None, use_user_skin=None, user_skin_slot=None,
                     zap_before_stream=None, autostart_last_channel=None,
                     quick_zap_minibar=None, long_ok_action=None,
@@ -9290,6 +10397,10 @@ class EnigmaTVApp(App):
             self.config_data["zzpicon_dir"] = (zzpicon_dir or "").strip() or DEFAULT_ZZPICON_DIR
         elif "zzpicon_dir" not in self.config_data:
             self.config_data["zzpicon_dir"] = DEFAULT_ZZPICON_DIR
+        if bigpicon_dir is not None:
+            self.config_data["bigpicon_dir"] = (bigpicon_dir or "").strip() or DEFAULT_BIGPICON_DIR
+        elif "bigpicon_dir" not in self.config_data:
+            self.config_data["bigpicon_dir"] = DEFAULT_BIGPICON_DIR
         if video_engine is not None:
             self.config_data["video_engine"] = normalize_video_engine(video_engine)
         elif "video_engine" not in self.config_data:
@@ -9324,6 +10435,10 @@ class EnigmaTVApp(App):
             self.config_data["infobar_picon_mode"] = normalize_infobar_picon_mode(infobar_picon_mode)
         elif "infobar_picon_mode" not in self.config_data:
             self.config_data["infobar_picon_mode"] = "picon"
+        if infobar_timeout is not None:
+            self.config_data["infobar_timeout"] = normalize_infobar_timeout(infobar_timeout)
+        elif "infobar_timeout" not in self.config_data:
+            self.config_data["infobar_timeout"] = "default"
         if hud_style is not None:
             self.config_data["hud_style"] = normalize_hud_style(hud_style)
         elif "hud_style" not in self.config_data:
