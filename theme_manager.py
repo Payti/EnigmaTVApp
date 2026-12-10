@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v3.0 — Dwuwarstwowy system skórek (ThemeManager), 4 style Infobaru + skin_userXX.json (01–16).
+Enigma2 TV v3.1 — Dwuwarstwowy system skórek (ThemeManager), 4 style Infobaru + skin_userXX.json (01–16).
 
 Warstwa 1 (Theme Tokens):
     Palety kolorów RGBA, zaokrąglenia, przezroczystość, skala czcionek, overscan,
@@ -1072,7 +1072,7 @@ class ThemeManager:
         ib_cfg["picon_type"] = self.effective_infobar_picon_type()
         ib_cfg["timeout"] = self.effective_infobar_timeout_key()
         return {
-            "_info": f"Enigma2 TV v3.0 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
+            "_info": f"Enigma2 TV v3.1 — własny motyw ({fname}). Edytuj wybrane pola; błędne wartości wracają bezpiecznie do domyślnych.",
             "base_skin": skin["id"],
             "name": f"{skin['name']} ({use_slot if use_slot != 'default' else 'User'})",
             "radius_panel": skin["metrics"]["radius_panel"],

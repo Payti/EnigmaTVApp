@@ -7,8 +7,10 @@ import json
 import os
 import re
 import shutil
+from collections import OrderedDict
 import socket
 import ssl
+import struct
 import subprocess
 import threading
 import time
@@ -73,7 +75,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -1183,6 +1185,8 @@ def parse_pmt_from_ts_bytes(buf, target_sid=None):
                         pmt_pids[ppid] = prog
                         if target_sid is not None and prog == target_sid:
                             target_pmt_pid = ppid
+                if target_pmt_pid is None and len(pmt_pids) == 1:
+                    target_pmt_pid = next(iter(pmt_pids))
                 pat_buf, pat_len = bytearray(), 0
             continue
 
@@ -3386,25 +3390,186 @@ class TVCheckboxField(ButtonBehavior, BoxLayout):
 
 
 class PiconManager:
-    """Asynchroniczne pobieranie i cache'owanie pikon (220×132) lub zzpikon (400×170) z dekodera (Basic Auth)."""
-    def __init__(self, cache_dir, default_dir=DEFAULT_PICON_DIR, webif_route="picon"):
+    """Asynchroniczne pobieranie i cache'owanie pikon (lista: 220×132, infobar: zzpicon/BIG) z dekodera."""
+    def __init__(self, cache_dir, default_dir=DEFAULT_PICON_DIR, webif_route="picon", max_size=None, max_textures=260):
         self.cache_dir = cache_dir
         self.default_dir = (default_dir or DEFAULT_PICON_DIR).rstrip("/")
         self.webif_route = (webif_route or "").strip("/")
+        self.max_size = (int(max_size[0]), int(max_size[1])) if max_size else None
+        self.max_textures = int(max_textures) if max_textures else 0
         os.makedirs(self.cache_dir, exist_ok=True)
+        self._purge_zero_sref_cache()
+        self._android_gfx = None
+        if platform == "android" and self.max_size:
+            try:
+                from jnius import autoclass
+                self._android_gfx = (
+                    autoclass("android.graphics.BitmapFactory"),
+                    autoclass("android.graphics.BitmapFactory$Options"),
+                    autoclass("android.graphics.Bitmap"),
+                    autoclass("android.graphics.Bitmap$CompressFormat"),
+                    autoclass("java.io.FileOutputStream"),
+                )
+            except Exception:
+                self._android_gfx = None
         self.executor = ThreadPoolExecutor(max_workers=6)
-        self.textures, self.file_paths, self.missing, self.pending = {}, {}, set(), {}
+        self.textures = OrderedDict()
+        self.file_paths, self.missing, self.pending = {}, set(), {}
         self.ip, self.web_port, self.picon_dir = "", "80", self.default_dir
         self.username, self.password = "", ""
+
+    @staticmethod
+    def _parse_png_dimensions(raw):
+        if raw and len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR":
+            w, h = struct.unpack(">II", raw[16:24])
+            if w > 0 and h > 0:
+                return w, h
+        return 0, 0
+
+    def _downscale_if_needed(self, cache_file, raw):
+        """Skaluje w dół zbyt duże pikony listy kanałów do max_size (np. 220×132), aby nie muliły UI."""
+        if not self.max_size or not raw:
+            return raw
+        w, h = self._parse_png_dimensions(raw)
+        max_w, max_h = self.max_size
+        if w <= 0 or h <= 0 or (w <= max_w and h <= max_h):
+            return raw
+        scale = min(max_w / float(w), max_h / float(h))
+        tw = max(1, int(round(w * scale)))
+        th = max(1, int(round(h * scale)))
+        tmp_path = f"{cache_file}.rsz.{threading.get_ident()}.tmp"
+        if self._android_gfx is not None:
+            BitmapFactory, BFOptions, Bitmap, CompressFormat, FileOutputStream = self._android_gfx
+            bmp = None
+            scaled = None
+            fos = None
+            try:
+                if not os.path.exists(cache_file):
+                    with open(cache_file, "wb") as f:
+                        f.write(raw)
+                opts = BFOptions()
+                sample = 1
+                while (w // (sample * 2)) >= tw and (h // (sample * 2)) >= th:
+                    sample *= 2
+                opts.inSampleSize = sample
+                bmp = BitmapFactory.decodeFile(cache_file, opts)
+                if bmp is None:
+                    return raw
+                if bmp.getWidth() > max_w or bmp.getHeight() > max_h:
+                    scaled = Bitmap.createScaledBitmap(bmp, tw, th, True)
+                else:
+                    scaled = bmp
+                fos = FileOutputStream(tmp_path)
+                ok = scaled.compress(CompressFormat.PNG, 100, fos)
+                fos.flush()
+                fos.close()
+                fos = None
+                if ok and os.path.exists(tmp_path):
+                    with open(tmp_path, "rb") as f:
+                        new_raw = f.read()
+                    if new_raw and new_raw[:8] == b"\x89PNG\r\n\x1a\n":
+                        os.replace(tmp_path, cache_file)
+                        return new_raw
+            except Exception:
+                pass
+            finally:
+                if fos is not None:
+                    try:
+                        fos.close()
+                    except Exception:
+                        pass
+                if scaled is not None and scaled is not bmp:
+                    try:
+                        scaled.recycle()
+                    except Exception:
+                        pass
+                if bmp is not None:
+                    try:
+                        bmp.recycle()
+                    except Exception:
+                        pass
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+            return raw
+        try:
+            from PIL import Image as PilImage
+            with PilImage.open(io.BytesIO(raw)) as im:
+                im = im.convert("RGBA")
+                resample = getattr(PilImage, "Resampling", PilImage).LANCZOS
+                im = im.resize((tw, th), resample)
+                out_buf = io.BytesIO()
+                im.save(out_buf, format="PNG", optimize=True)
+                new_raw = out_buf.getvalue()
+            if new_raw and new_raw[:8] == b"\x89PNG\r\n\x1a\n":
+                try:
+                    with open(tmp_path, "wb") as f:
+                        f.write(new_raw)
+                    os.replace(tmp_path, cache_file)
+                except Exception:
+                    pass
+                return new_raw
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+        return raw
+
+    def _sync_cache_source_meta(self, pdir):
+        """Czyści stare pliki cache po zmianie ścieżki pikon (lub migracji z /picon/ na ścisłą ścieżkę)."""
+        meta_path = os.path.join(self.cache_dir, ".picon_source_meta")
+        expected = f"strict_dir_v1|{pdir}"
+        prev = ""
+        try:
+            if os.path.exists(meta_path):
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    prev = f.read().strip()
+        except Exception:
+            prev = ""
+        if prev != expected:
+            self.clear_cache()
+            try:
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    f.write(expected)
+            except Exception:
+                pass
 
     def configure(self, ip, web_port, picon_dir, username="", password=""):
         pdir = (picon_dir or self.default_dir).rstrip("/")
         u = (username or "").strip()
         pw = password or ""
+        if ip:
+            self._sync_cache_source_meta(pdir)
         if (ip, web_port, pdir, u, pw) != (self.ip, self.web_port, self.picon_dir, self.username, self.password):
             self.ip, self.web_port, self.picon_dir = ip, web_port, pdir
             self.username, self.password = u, pw
             self.missing.clear()
+
+    def _purge_zero_sref_cache(self):
+        """Usuwa ewentualne stare pliki cache z pustym tripletem 0_0_0_0 (np. 5002_0_1_0_0_0_0_0_0_0.png)."""
+        try:
+            if not os.path.isdir(self.cache_dir):
+                return
+            pat = re.compile(r"^[0-9A-Fa-f]+_[0-9A-Fa-f]+_[0-9A-Fa-f]+_0+_0+_0+_0+_0+_0+_0+\.png$")
+            for entry in os.scandir(self.cache_dir):
+                if entry.is_file() and pat.match(entry.name):
+                    try:
+                        os.remove(entry.path)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+
+    @staticmethod
+    def _is_generic_zero_sref(parts):
+        """True gdy SID, TSID, ONID i Namespace (pola 3..6) są wszystkie zerami (wspólne dla wielu IPTV)."""
+        if len(parts) < 10:
+            return False
+        return all((p.strip() == "" or p.strip("0") == "") for p in parts[3:7])
 
     @staticmethod
     def _candidate_names(sref, channel_name=""):
@@ -3412,12 +3577,13 @@ class PiconManager:
         if sref:
             parts = sref.strip().split(":")
             if len(parts) >= 10:
-                names.append("_".join(parts[:10]))
-                if parts[0] != "1":
-                    names.append("1_" + "_".join(parts[1:10]))
-                    names.append("1_0_1_" + "_".join(parts[3:10]))
-                    if parts[2] != "19":
-                        names.append("1_0_19_" + "_".join(parts[3:10]))
+                if not PiconManager._is_generic_zero_sref(parts):
+                    names.append("_".join(parts[:10]))
+                    if parts[0] != "1":
+                        names.append("1_" + "_".join(parts[1:10]))
+                        names.append("1_0_1_" + "_".join(parts[3:10]))
+                        if parts[2] != "19":
+                            names.append("1_0_19_" + "_".join(parts[3:10]))
             else:
                 cleaned = sref.strip().rstrip(":").replace(":", "_")
                 if cleaned:
@@ -3471,6 +3637,7 @@ class PiconManager:
         if not sref:
             return callback(sref, None)
         if sref in self.textures:
+            self.textures.move_to_end(sref)
             return callback(sref, self.textures[sref])
         if sref in self.missing:
             return callback(sref, None)
@@ -3493,20 +3660,16 @@ class PiconManager:
                     raw = f.read()
             except Exception:
                 raw = None
+            if raw and self.max_size:
+                raw = self._downscale_if_needed(cache_file, raw)
 
         if not raw and self.ip:
             urls = []
-            if self.webif_route:
-                urls.extend(f"http://{self.ip}:{self.web_port}/{self.webif_route}/{c}.png" for c in cands)
-                file_cands = cands[:2]
-            else:
-                file_cands = cands
-            for c in file_cands:
+            for c in cands:
                 p1 = urllib.parse.quote(f"{self.picon_dir}/{c}.png", safe="/")
                 urls.append(f"http://{self.ip}:{self.web_port}/file?file={p1}")
-                if self.picon_dir != self.default_dir:
-                    p2 = urllib.parse.quote(f"{self.default_dir}/{c}.png", safe="/")
-                    urls.append(f"http://{self.ip}:{self.web_port}/file?file={p2}")
+            if self.webif_route:
+                urls.extend(f"http://{self.ip}:{self.web_port}/{self.webif_route}/{c}.png" for c in cands[:2])
             hdrs = build_auth_headers(self.username, self.password)
             for url in urls:
                 try:
@@ -3520,6 +3683,8 @@ class PiconManager:
                                     f.write(raw)
                             except Exception:
                                 pass
+                            if self.max_size:
+                                raw = self._downscale_if_needed(cache_file, raw)
                             break
                 except Exception:
                     continue
@@ -3532,6 +3697,10 @@ class PiconManager:
             try:
                 tex = CoreImage(io.BytesIO(raw), ext="png").texture
                 self.textures[sref] = tex
+                self.textures.move_to_end(sref)
+                if self.max_textures > 0:
+                    while len(self.textures) > self.max_textures:
+                        self.textures.popitem(last=False)
                 if fpath and os.path.exists(fpath):
                     self.file_paths[sref] = fpath
             except Exception:
@@ -3546,7 +3715,7 @@ class PiconManager:
         try:
             if os.path.isdir(self.cache_dir):
                 for entry in os.scandir(self.cache_dir):
-                    if entry.is_file():
+                    if entry.is_file() and not entry.name.startswith("."):
                         count += 1
                         try:
                             total_bytes += entry.stat().st_size
@@ -3561,7 +3730,7 @@ class PiconManager:
         try:
             if os.path.isdir(self.cache_dir):
                 for entry in os.scandir(self.cache_dir):
-                    if entry.is_file():
+                    if entry.is_file() and not entry.name.startswith("."):
                         try:
                             sz = entry.stat().st_size
                         except OSError:
@@ -4242,7 +4411,7 @@ class SettingsScreen(Screen):
         IDX_BACKUP_WEB_PORT: "Port OpenWebif dekodera zapasowego",
         IDX_BACKUP_STREAM_PORT: "Port strumienia dekodera zapasowego",
         IDX_E2I_PORT: "Port E2iStreamProxy (0=wył)",
-        IDX_PICON: "Ścieżka pikon w dekoderze",
+        IDX_PICON: "Ścieżka pikon (lista 220×132) w dekoderze",
         IDX_ZZPICON: "Ścieżka zzpikon (400×170) w dekoderze",
         IDX_BIGPICON: "Ścieżka BIG pikon (400×240) w dekoderze",
     }
@@ -4384,7 +4553,7 @@ class SettingsScreen(Screen):
             size_hint_y=None, height=field_h,
         )
         self.picon_field = TVSettingField(
-            "Ścieżka pikon w dekoderze", DEFAULT_PICON_DIR, "[OK/►] edytuj  [◄] preset",
+            "Ścieżka pikon (lista 220×132) w dekoderze", DEFAULT_PICON_DIR, "[OK/►] edytuj  [◄] preset",
             size_hint_y=None, height=field_h,
         )
         self.zzpicon_field = TVSettingField(
@@ -4538,7 +4707,7 @@ class SettingsScreen(Screen):
             self.IDX_IP: ("──  DEKODER PODSTAWOWY  ──", C_CYAN),
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.0)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.1)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):
@@ -7767,7 +7936,7 @@ class EnigmaChannelSelectionScreen(Screen):
             if self._pig_auto_ev:
                 self._pig_auto_ev.cancel()
             if self._get_pig_mode() == "follow":
-                delay = 1.4 if it.get("e2i") else 1.0
+                delay = 2.2 if it.get("e2i") else 1.0
                 self._pig_auto_ev = Clock.schedule_once(lambda dt, sr=sref: self._auto_start_pig(sr), delay)
 
     def _on_header_picon(self, sref, tex):
@@ -7786,8 +7955,15 @@ class EnigmaChannelSelectionScreen(Screen):
         if self._get_pig_mode() != "follow":
             return
         it = self.get_selected_channel()
-        if it and it.get("sref") == expected_sref:
-            self._start_pig_for_item(it, save_last=False)
+        if not it or it.get("sref") != expected_sref:
+            return
+        if (
+            self.video_backend.is_playing
+            and self.video_backend.current_sref == expected_sref
+            and self.video_backend.get_playback_state() in (1, 2)
+        ):
+            return
+        self._start_pig_for_item(it, save_last=False)
 
     def show_exit_hint(self):
         self._toast_until = time.monotonic() + 2.0
@@ -7962,7 +8138,8 @@ class EnigmaChannelSelectionScreen(Screen):
                 if err_since is None:
                     ctx["err_since"] = now
                     return
-                if (now - err_since) >= 4.5:
+                live_grace = 7.5 if ctx["is_e2i"] else 4.5
+                if (now - err_since) >= live_grace:
                     self._trigger_backup_failover(ctx, reason="zerwany strumień", host_down=False)
             else:
                 ctx["err_since"] = None
@@ -7977,7 +8154,7 @@ class EnigmaChannelSelectionScreen(Screen):
                 self._trigger_backup_failover(ctx, reason="błąd odtwarzania", host_down=False)
             return
         ctx["err_since"] = None
-        timeout_sec = 20.0 if ctx["is_e2i"] else 12.0
+        timeout_sec = 28.0 if ctx["is_e2i"] else 12.0
         if (now - ctx["started_at"]) >= timeout_sec:
             self._trigger_backup_failover(ctx, reason="brak odpowiedzi", host_down=False)
 
@@ -8060,7 +8237,7 @@ class EnigmaChannelSelectionScreen(Screen):
         err_since = [None]
         sref = item.get("sref", "") if item else ""
         is_e2i = is_e2iplayer_sref(sref)
-        timeout_sec = 20.0 if is_e2i else 14.0
+        timeout_sec = 28.0 if is_e2i else 14.0
 
         def _watch(dt):
             if attempt_id != self._play_attempt_id or not self.video_backend.is_playing:
@@ -8298,13 +8475,14 @@ class EnigmaChannelSelectionScreen(Screen):
     def _on_fullscreen_picon_ready(self, sref, tex):
         app = App.get_running_app()
         if app and app.root and app.root.current == "player" and self.video_backend.current_sref == sref:
+            ch_name = clean_epg_text(self.playing_item.get("name", ""), single_line=True) if self.playing_item else ""
             use_big = bool(app.theme_manager and app.theme_manager.effective_infobar_uses_bigpicon())
-            if use_big and self.bigpicon_manager and self.bigpicon_manager.get_cached_path(sref):
+            if use_big and self.bigpicon_manager and self.bigpicon_manager.get_cached_path(sref, ch_name):
                 return
             use_zz = bool(app.theme_manager and app.theme_manager.effective_infobar_uses_zzpicon())
-            if use_zz and self.zzpicon_manager and self.zzpicon_manager.get_cached_path(sref):
+            if use_zz and self.zzpicon_manager and self.zzpicon_manager.get_cached_path(sref, ch_name):
                 return
-            path = self.picon_manager.get_cached_path(sref)
+            path = self.picon_manager.get_cached_path(sref, ch_name)
             if path:
                 self.video_backend.update_infobar_picon(path)
 
@@ -8312,7 +8490,8 @@ class EnigmaChannelSelectionScreen(Screen):
         app = App.get_running_app()
         if app and app.root and app.root.current == "player" and self.video_backend.current_sref == sref:
             if app.theme_manager and app.theme_manager.effective_infobar_uses_zzpicon() and self.zzpicon_manager:
-                path = self.zzpicon_manager.get_cached_path(sref)
+                ch_name = clean_epg_text(self.playing_item.get("name", ""), single_line=True) if self.playing_item else ""
+                path = self.zzpicon_manager.get_cached_path(sref, ch_name)
                 if path:
                     self.video_backend.update_infobar_picon(path)
 
@@ -8320,7 +8499,8 @@ class EnigmaChannelSelectionScreen(Screen):
         app = App.get_running_app()
         if app and app.root and app.root.current == "player" and self.video_backend.current_sref == sref:
             if app.theme_manager and app.theme_manager.effective_infobar_uses_bigpicon() and self.bigpicon_manager:
-                path = self.bigpicon_manager.get_cached_path(sref)
+                ch_name = clean_epg_text(self.playing_item.get("name", ""), single_line=True) if self.playing_item else ""
+                path = self.bigpicon_manager.get_cached_path(sref, ch_name)
                 if path:
                     self.video_backend.update_infobar_picon(path)
 
@@ -8588,6 +8768,8 @@ class EnigmaChannelSelectionScreen(Screen):
 
         self._render_viewport()
         if embedded_fs and self.video_backend.is_embedded:
+            if target_ip:
+                app._clear_decoder_negative_caches(target_ip, clear_unsupported=False)
             app.root.current = "player"
             app.sync_signal_polling(force_now=True)
 
@@ -9005,7 +9187,9 @@ class EnigmaTVApp(App):
         self.picon_manager = PiconManager(
             os.path.join(self.user_data_dir, "picons_cache"),
             default_dir=DEFAULT_PICON_DIR,
-            webif_route="picon",
+            webif_route="",
+            max_size=(220, 132),
+            max_textures=260,
         )
         self.zzpicon_manager = PiconManager(
             os.path.join(self.user_data_dir, "zzpicons_cache"),
@@ -9020,12 +9204,22 @@ class EnigmaTVApp(App):
         self._signal_poll_ev = None
         self._signal_fast_ev = None
         self._signal_req_id = 0
+        self._signal_busy = False
+        self._signal_last_target = None
+        self._ping_poll_ev = None
+        self._ping_gen = 0
+        self._ping_lock = threading.Lock()
+        self._ping_state = {"p_ip": "", "p_ms": -2, "b_ip": "", "b_ms": -2}
+        self._ping_busy = {"p": False, "b": False}
         self._signal_endpoint_cache = {}
         self._lamedb_cache = {}
         self._ecm_blocked_until = {}
         self._pmt_cache = {}
         self._last_confirmed_ecm = {}
         self._proxy_signal_unavailable_until = {}
+        self._proxy_signal_known_ok = set()
+        self._proxy_signal_fail_count = {}
+        self._ping_was_offline = set()
         self.video_backend = AndroidLibVLCBackend() if platform == "android" else DesktopVLCBackend()
 
         # NoTransition eliminuje czarny ekran FBO przy przejściu Fullscreen SurfaceView <-> EPG/Nagrania
@@ -9222,15 +9416,21 @@ class EnigmaTVApp(App):
 
     def stop_signal_polling(self):
         self._signal_req_id += 1
+        self._signal_busy = False
+        self._signal_last_target = None
+        self._ping_gen += 1
         if self._signal_poll_ev is not None:
             self._signal_poll_ev.cancel()
             self._signal_poll_ev = None
         if self._signal_fast_ev is not None:
             self._signal_fast_ev.cancel()
             self._signal_fast_ev = None
+        if self._ping_poll_ev is not None:
+            self._ping_poll_ev.cancel()
+            self._ping_poll_ev = None
 
     def sync_signal_polling(self, explicit_level=None, force_now=False):
-        """Uruchamia polling Pełnego HUD (poziom 2): ping dekoderów, sygnał SAT (tunersignal/signal/web) + transponder + CA/ECM."""
+        """Uruchamia niezależny polling pingów dekoderów oraz telemetrii SAT w Pełnym HUD (poziom 2)."""
         cur_screen = self.root.current if self.root else ""
         if cur_screen != "player" or not self.video_backend.is_playing:
             self.stop_signal_polling()
@@ -9243,13 +9443,134 @@ class EnigmaTVApp(App):
         sref = item.get("sref", "") if item else ""
         if self.player_screen.vod_mode or not sref or is_e2iplayer_sref(sref) or self.main_screen._is_iptv_sref(sref):
             self.video_backend.clear_signal_info()
+
+        # 1. Niezależny, nieblokujący pomiar pingów obu dekoderów (co 2.0 s, nigdy nie zatrzymywany przez timeout HTTP)
+        if self._ping_poll_ev is None:
+            self._poll_ping_once(0)
+            self._ping_poll_ev = Clock.schedule_interval(self._poll_ping_once, 2.0)
+        elif force_now:
+            self._poll_ping_once(0)
+
+        # 2. Polling telemetrii SAT (oddzielony od pingów)
         if self._signal_poll_ev is None:
+            self._signal_req_id += 1
+            self._signal_busy = False
             self._poll_signal_once(0)
             self._signal_poll_ev = Clock.schedule_interval(self._poll_signal_once, 2.5)
         elif force_now:
+            self._signal_req_id += 1
+            self._signal_busy = False
             if self._signal_fast_ev is not None:
                 self._signal_fast_ev.cancel()
             self._signal_fast_ev = Clock.schedule_once(self._poll_signal_once, 0.45)
+
+    def _poll_ping_once(self, dt):
+        if not self.root or self.root.current != "player" or not self.video_backend.is_playing:
+            self.stop_signal_polling()
+            return
+        if self.video_backend.get_hud_level() != 2:
+            self.stop_signal_polling()
+            return
+        primary_prof = get_decoder_profile(self.config_data, use_backup=False)
+        backup_prof = get_decoder_profile(self.config_data, use_backup=True)
+        p_ip = (primary_prof.get("ip") or "").strip()
+        b_ip = (backup_prof.get("ip") or "").strip()
+        if b_ip == p_ip:
+            b_ip = ""
+        if not p_ip and not b_ip:
+            return
+        p_port = primary_prof.get("web_port", "80")
+        b_port = backup_prof.get("web_port", "80")
+        gen = self._ping_gen
+
+        with self._ping_lock:
+            if self._ping_state["p_ip"] != p_ip:
+                self._ping_state["p_ip"] = p_ip
+                self._ping_state["p_ms"] = -2
+            if self._ping_state["b_ip"] != b_ip:
+                self._ping_state["b_ip"] = b_ip
+                self._ping_state["b_ms"] = -2
+
+        def _probe_one(role, ip_addr, port_str):
+            try:
+                ms = measure_tcp_ping_ms(ip_addr, port_str, timeout=0.95)
+            except Exception:
+                ms = -1
+            with self._ping_lock:
+                self._ping_busy[role] = False
+                if role == "p" and self._ping_state["p_ip"] == ip_addr:
+                    self._ping_state["p_ms"] = ms
+                elif role == "b" and self._ping_state["b_ip"] == ip_addr:
+                    self._ping_state["b_ms"] = ms
+                snap = (
+                    self._ping_state["p_ip"],
+                    self._ping_state["p_ms"],
+                    self._ping_state["b_ip"],
+                    self._ping_state["b_ms"],
+                )
+            Clock.schedule_once(lambda _dt, g=gen, s=snap: self._apply_ping_result(g, *s))
+
+        if p_ip:
+            with self._ping_lock:
+                start_p = not self._ping_busy["p"]
+                if start_p:
+                    self._ping_busy["p"] = True
+            if start_p:
+                threading.Thread(target=_probe_one, args=("p", p_ip, p_port), daemon=True).start()
+
+        if b_ip:
+            with self._ping_lock:
+                start_b = not self._ping_busy["b"]
+                if start_b:
+                    self._ping_busy["b"] = True
+            if start_b:
+                threading.Thread(target=_probe_one, args=("b", b_ip, b_port), daemon=True).start()
+
+    def _clear_decoder_negative_caches(self, ip_addr, clear_unsupported=False):
+        """Czyści tymczasowe blokady telemetrii (np. po restarcie lub powrocie dekodera z OFFLINE)."""
+        ip_s = (ip_addr or "").strip()
+        if not ip_s:
+            return
+        for k in list(self._proxy_signal_unavailable_until.keys()):
+            if k[0] == ip_s:
+                if clear_unsupported or k in self._proxy_signal_known_ok or self._proxy_signal_fail_count.get(k, 0) > 0:
+                    self._proxy_signal_unavailable_until.pop(k, None)
+        for k in list(self._proxy_signal_fail_count.keys()):
+            if k[0] == ip_s:
+                self._proxy_signal_fail_count.pop(k, None)
+        for k in list(self._ecm_blocked_until.keys()):
+            if k[0] == ip_s:
+                self._ecm_blocked_until.pop(k, None)
+        for k in list(self._lamedb_cache.keys()):
+            if k[0] == ip_s and not (self._lamedb_cache.get(k) or {}).get("ok"):
+                self._lamedb_cache.pop(k, None)
+        for k in list(self._pmt_cache.keys()):
+            if k[0] == ip_s and not (self._pmt_cache.get(k) or {}).get("ok"):
+                self._pmt_cache.pop(k, None)
+
+    def _apply_ping_result(self, gen, primary_ip, primary_ms, backup_ip, backup_ms):
+        recovered_ips = []
+        for ip_addr, ms in ((primary_ip, primary_ms), (backup_ip, backup_ms)):
+            if not ip_addr:
+                continue
+            if ms == -1:
+                self._ping_was_offline.add(ip_addr)
+            elif ms >= 0 and ip_addr in self._ping_was_offline:
+                self._ping_was_offline.discard(ip_addr)
+                self._clear_decoder_negative_caches(ip_addr, clear_unsupported=True)
+                recovered_ips.append(ip_addr)
+        if recovered_ips and hasattr(self, "main_screen") and self.main_screen:
+            self.main_screen.probe_e2i_proxy(force=True)
+        if gen != self._ping_gen:
+            return
+        if not self.root or self.root.current != "player":
+            return
+        if primary_ip or backup_ip:
+            self.video_backend.update_decoder_ping(primary_ip, primary_ms, backup_ip, backup_ms)
+        if recovered_ips and self.video_backend.get_hud_level() == 2:
+            active_ip = (getattr(self.main_screen, "_active_stream_ip", "") or "").strip()
+            if active_ip in recovered_ips and self._signal_fast_ev is None:
+                self._signal_fast_ev = Clock.schedule_once(self._poll_signal_once, 0.5)
 
     def _fetch_signal_cascade(self, prof):
         """Pobiera sygnał SAT z kaskadą /api/tunersignal -> /api/signal -> /web/signal (OpenATV 6.4/7.x, OpenBH, OpenPLi, VTi)."""
@@ -9306,11 +9627,15 @@ class EnigmaTVApp(App):
             q_ref = urllib.parse.quote(normalize_dvb_sref(sref), safe="")
             url = f"http://{ip}:{port}/signal?ref={q_ref}"
             req = urllib.request.Request(url, headers={"User-Agent": "EnigmaTV-Python"})
-            with urllib.request.urlopen(req, timeout=1.1) as resp:
+            with urllib.request.urlopen(req, timeout=1.8) as resp:
                 body = resp.read().decode("utf-8", "replace")
             raw = json.loads(body)
             if not isinstance(raw, dict):
                 return None
+            # Endpoint odpowiedział poprawnym JSON -> zapamiętaj że ten dekoder obsługuje /signal
+            self._proxy_signal_known_ok.add(cache_key)
+            self._proxy_signal_fail_count.pop(cache_key, None)
+            self._proxy_signal_unavailable_until.pop(cache_key, None)
             if raw.get("ok") is False:
                 return None
             res = parse_openwebif_signal(raw)
@@ -9319,10 +9644,19 @@ class EnigmaTVApp(App):
             return None
         except urllib.error.HTTPError as e:
             if e.code in (404, 405, 501):
+                self._proxy_signal_known_ok.discard(cache_key)
+                self._proxy_signal_fail_count.pop(cache_key, None)
                 self._proxy_signal_unavailable_until[cache_key] = now + 180.0
             return None
         except Exception:
-            self._proxy_signal_unavailable_until[cache_key] = now + 180.0
+            # Przejściowy błąd sieci (np. restart dekodera / start wtyczki) — krótki backoff zamiast 180s blokady
+            fails = self._proxy_signal_fail_count.get(cache_key, 0) + 1
+            self._proxy_signal_fail_count[cache_key] = fails
+            if cache_key in self._proxy_signal_known_ok:
+                backoff = 4.0 if fails <= 2 else 8.0
+            else:
+                backoff = 8.0 if fails == 1 else (20.0 if fails == 2 else 45.0)
+            self._proxy_signal_unavailable_until[cache_key] = now + backoff
             return None
 
     def _get_or_fetch_lamedb(self, prof):
@@ -9392,15 +9726,24 @@ class EnigmaTVApp(App):
             if (now - entry.get("ts", 0.0)) < ttl:
                 return entry.get("pmt")
 
-        # 3. Dla LibVLC / Desktop: 1-razowy szybki odczyt PAT+PMT ze strumienia portu 8001 (współdzieli tuner dla tego samego sRef)
+        # 3. Dla LibVLC / Desktop: 1-razowy przyrostowy odczyt PAT+PMT ze strumienia portu 8001 (do 3 MB dla 4K UHD)
         if stream_url and self.get_video_engine() == "vlc":
             ids = parse_dvb_sref_ids(sref)
             target_sid = ids[0] if ids else None
             try:
                 req = urllib.request.Request(stream_url, headers={"User-Agent": "EnigmaTV-PMT"})
+                parsed = None
+                buf = bytearray()
+                deadline = time.monotonic() + 2.6
                 with urllib.request.urlopen(req, timeout=2.6) as resp:
-                    buf = resp.read(360000)
-                parsed = parse_pmt_from_ts_bytes(buf, target_sid=target_sid)
+                    while len(buf) < 3000000 and time.monotonic() < deadline:
+                        chunk = resp.read(131072)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        parsed = parse_pmt_from_ts_bytes(bytes(buf), target_sid=target_sid)
+                        if parsed is not None:
+                            break
                 if parsed is not None:
                     self._pmt_cache[key] = {"ts": now, "ok": True, "pmt": parsed}
                     return parsed
@@ -9528,8 +9871,6 @@ class EnigmaTVApp(App):
         if self.video_backend.get_hud_level() != 2:
             self.stop_signal_polling()
             return
-        self._signal_req_id += 1
-        rid = self._signal_req_id
 
         primary_prof = get_decoder_profile(self.config_data, use_backup=False)
         backup_prof = get_decoder_profile(self.config_data, use_backup=True)
@@ -9546,118 +9887,118 @@ class EnigmaTVApp(App):
             and (not is_e2iplayer_sref(sref))
             and (not self.main_screen._is_iptv_sref(sref))
         )
+        if not want_signal:
+            return
+
         use_bk = bool(self.main_screen._using_backup_decoder)
         sig_prof = backup_prof if (use_bk and b_ip) else primary_prof
-        native_pmt_raw = self.video_backend.get_stream_pmt_info() if want_signal else ""
-        stream_url = (
-            self.main_screen._stream_url_for(sref, ip_override=sig_prof.get("ip", ""), use_backup=use_bk)
-            if (want_signal and sig_prof.get("ip"))
-            else ""
-        )
+        sig_ip = (sig_prof.get("ip") or "").strip()
+        if not sig_ip:
+            return
+
+        cur_target = (sig_ip, sref)
+        if cur_target != self._signal_last_target:
+            self._signal_last_target = cur_target
+            self._signal_req_id += 1
+            self._signal_busy = False
+        elif self._signal_busy:
+            # Poprzedni odczyt telemetrii dla tego samego kanału nadal trwa — nie przerywaj go ani nie kasuj rid
+            return
+
+        self._signal_busy = True
+        rid = self._signal_req_id
+        native_pmt_raw = self.video_backend.get_stream_pmt_info()
+        stream_url = self.main_screen._stream_url_for(sref, ip_override=sig_ip, use_backup=use_bk)
+
+        with self._ping_lock:
+            sig_is_offline = (
+                (self._ping_state["p_ip"] == sig_ip and self._ping_state["p_ms"] == -1)
+                or (self._ping_state["b_ip"] == sig_ip and self._ping_state["b_ms"] == -1)
+            )
 
         def _worker():
-            p_res = [-2]
-            b_res = [-2]
-            sig_res = [None, "", "", False]
-
-            def _do_p():
-                if p_ip:
-                    p_res[0] = measure_tcp_ping_ms(p_ip, primary_prof.get("web_port", "80"), timeout=0.9)
-
-            def _do_b():
-                if b_ip:
-                    b_res[0] = measure_tcp_ping_ms(b_ip, backup_prof.get("web_port", "80"), timeout=0.9)
-
-            def _do_sig():
-                if not (want_signal and sig_prof.get("ip")):
-                    return
-                target_ids = parse_dvb_sref_ids(sref)
-                st_standby, st_cur_ref = self._fetch_status_current_sref(sig_prof)
-                cur_ids = parse_dvb_sref_ids(st_cur_ref)
-
-                in_sb = bool(st_standby is True)
-                is_other_tv = bool(
-                    (st_standby is False)
-                    and target_ids is not None
-                    and cur_ids is not None
-                    and cur_ids != target_ids
-                )
-                is_same_tv = bool(
-                    (st_standby is False)
-                    and target_ids is not None
-                    and cur_ids is not None
-                    and cur_ids == target_ids
-                )
-
-                if in_sb:
-                    parsed_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
-                    if parsed_sig is None:
-                        parsed_sig = (-1, "", -1, -1, "Standby")
-                elif is_other_tv:
-                    parsed_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
-                    if parsed_sig is None:
-                        parsed_sig = (-1, "", -1, -1, "Inny kanał na TV")
+            parsed_sig = None
+            tech_info = ""
+            ca_info = ""
+            need_pmt_retry = False
+            try:
+                if sig_is_offline:
+                    parsed_sig = (-1, "", -1, -1, "Brak połączenia (OFFLINE)")
+                    db_entry = self._lamedb_cache.get((sig_ip, sig_prof.get("web_port", "80")))
+                    if db_entry and db_entry.get("db"):
+                        tech_info, _, _ = lookup_channel_tech_from_lamedb(db_entry["db"], sref)
                 else:
-                    parsed_sig = self._fetch_signal_cascade(sig_prof)
-                    if parsed_sig is None:
+                    target_ids = parse_dvb_sref_ids(sref)
+                    st_standby, st_cur_ref = self._fetch_status_current_sref(sig_prof)
+                    cur_ids = parse_dvb_sref_ids(st_cur_ref)
+
+                    in_sb = bool(st_standby is True)
+                    is_other_tv = bool(
+                        (st_standby is False)
+                        and target_ids is not None
+                        and cur_ids is not None
+                        and cur_ids != target_ids
+                    )
+                    is_same_tv = bool(
+                        (st_standby is False)
+                        and target_ids is not None
+                        and cur_ids is not None
+                        and cur_ids == target_ids
+                    )
+
+                    if in_sb:
                         parsed_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
-                    elif (
-                        parsed_sig[0] < 0
-                        and not parsed_sig[1]
-                        and parsed_sig[2] < 0
-                        and parsed_sig[4] == "Standby"
-                    ):
-                        in_sb = True
-                        proxy_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
-                        if proxy_sig is not None:
-                            parsed_sig = proxy_sig
+                        if parsed_sig is None:
+                            parsed_sig = (-1, "", -1, -1, "Standby")
+                    elif is_other_tv:
+                        parsed_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
+                        if parsed_sig is None:
+                            parsed_sig = (-1, "", -1, -1, "Inny kanał na TV")
+                    else:
+                        parsed_sig = self._fetch_signal_cascade(sig_prof)
+                        if parsed_sig is None:
+                            parsed_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
+                        elif (
+                            parsed_sig[0] < 0
+                            and not parsed_sig[1]
+                            and parsed_sig[2] < 0
+                            and parsed_sig[4] == "Standby"
+                        ):
+                            in_sb = True
+                            proxy_sig = self._fetch_proxy_stream_signal(sig_prof, sref)
+                            if proxy_sig is not None:
+                                parsed_sig = proxy_sig
 
-                db = self._get_or_fetch_lamedb(sig_prof)
-                tech_info, _lamedb_caids, _svc_found = lookup_channel_tech_from_lamedb(db, sref)
-                if not tech_info and is_same_tv:
-                    tech_info = self._fetch_getcurrent_fallback(sig_prof, sref)
+                    db = self._get_or_fetch_lamedb(sig_prof)
+                    tech_info, _lamedb_caids, _svc_found = lookup_channel_tech_from_lamedb(db, sref)
+                    if not tech_info and is_same_tv:
+                        tech_info = self._fetch_getcurrent_fallback(sig_prof, sref)
 
-                pmt_info = self._get_live_pmt_info(
-                    sig_prof, sref, stream_url=stream_url, native_pmt_raw=native_pmt_raw
+                    pmt_info = self._get_live_pmt_info(
+                        sig_prof, sref, stream_url=stream_url, native_pmt_raw=native_pmt_raw
+                    )
+                    ca_info = self._fetch_ecm_ca_info(
+                        sig_prof, sref,
+                        pmt_info=pmt_info,
+                        in_standby=in_sb,
+                        is_same_tv=is_same_tv,
+                    )
+                    need_pmt_retry = (pmt_info is None)
+            finally:
+                Clock.schedule_once(
+                    lambda _dt, r=rid, p=parsed_sig, ti=tech_info, ci=ca_info, npr=need_pmt_retry:
+                        self._apply_signal_result(r, p, ti, ci, need_pmt_retry=npr)
                 )
-                ca_info = self._fetch_ecm_ca_info(
-                    sig_prof, sref,
-                    pmt_info=pmt_info,
-                    in_standby=in_sb,
-                    is_same_tv=is_same_tv,
-                )
-                sig_res[0] = parsed_sig
-                sig_res[1] = tech_info
-                sig_res[2] = ca_info
-                sig_res[3] = (pmt_info is None)
-
-            threads = [
-                threading.Thread(target=_do_p, daemon=True),
-                threading.Thread(target=_do_b, daemon=True),
-                threading.Thread(target=_do_sig, daemon=True),
-            ]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join(timeout=2.3)
-
-            Clock.schedule_once(
-                lambda _dt, r=rid, p=sig_res[0], ti=sig_res[1], ci=sig_res[2],
-                       need_pmt_retry=sig_res[3], pi=p_ip, pm=p_res[0], bi=b_ip, bm=b_res[0]:
-                    self._apply_signal_result(r, p, ti, ci, pi, pm, bi, bm, need_pmt_retry=need_pmt_retry)
-            )
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _apply_signal_result(self, rid, parsed, tech_info="", ca_info="",
-                             primary_ip="", primary_ms=-2, backup_ip="", backup_ms=-2,
-                             need_pmt_retry=False):
-        if rid != self._signal_req_id:
+    def _apply_signal_result(self, rid, parsed, tech_info="", ca_info="", need_pmt_retry=False):
+        if rid == self._signal_req_id:
+            self._signal_busy = False
+        else:
             return
         if not self.root or self.root.current != "player":
             return
-        if primary_ip or backup_ip:
-            self.video_backend.update_decoder_ping(primary_ip, primary_ms, backup_ip, backup_ms)
         if not self.player_screen.vod_mode and (parsed is not None or tech_info or ca_info):
             if parsed is not None:
                 snr_pct, snr_db, agc_pct, ber, tuner_info = parsed

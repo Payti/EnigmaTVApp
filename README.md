@@ -85,17 +85,15 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v3.0
+## Co nowego w v3.1
 
-* **Rozbudowany Pełny HUD — parametry transpondera, status `FTA` / `CA` oraz ping dekoderów:**
-  * **Parametry techniczne kanału z `lamedb` / `lamedb5`:** wyświetlanie dostawcy, standardu (`DVB-S2` / `DVB-S` / `DVB-C` / `DVB-T2`), pozycji orbitalnej (np. `13.0E`), częstotliwości, polaryzacji, SR, FEC, modulacji i roll-off bezpośrednio w linii `SAT:`.
-  * **Precyzyjna detekcja `| FTA |` i `| CA: CAID (czas ECM) |` z żywego strumienia MPEG-TS (PMT):** analiza tablicy PMT w czasie rzeczywistym (w ExoPlayer Media3 w locie bez dodatkowych połączeń, w LibVLC z pamięcią podręczną) całkowicie eliminuje błędne wskazania ze starych wpisów w `lamedb`. Dopasowanie `/tmp/ecm*.info` po parze `(CAID, ECM_PID)` zapobiega mieszaniu informacji CA z drugiego tunera.
-  * **Kaskadowy odczyt sygnału SAT i czytelne statusy tunera:** automatyczne wsparcie `/api/tunersignal` → `/api/signal` → `/web/signal` (w tym starsze obrazy OpenATV 6.4) oraz wyraźne komunikaty **`SAT: Standby`** (dekoder w czuwaniu) i **`SAT: Inny kanał na TV`** (gdy na wyjściu HDMI dekodera odtwarzany jest inny kanał niż w aplikacji).
-  * **Ping dekoderów w czasie rzeczywistym:** w linii zdrowia strumienia wyświetlane są opóźnienia TCP (`ms`) oraz status `OFFLINE` dla dekodera podstawowego (`PODST`) i zapasowego (`ZAPAS`), odpytywane równolegle z telemetrią sygnału.
-* **Nowy 6. styl dolnego Infobaru — `E2TV BIG Picon (400×240)` + osobny cache:**
-  * Obsługa dużych pikon `400×240` w nowym stylu Infobaru oraz jako opcja wyboru w **`E2TV MetrixHD`** i **`E2TV Frameless Glass`**, z własną ścieżką katalogu w Ustawieniach, presetami i niezależnym czyszczeniem pamięci podręcznej (`bigpicons_cache`).
-* **Konfigurowalny czas wyświetlania Infobaru:**
-  * Nowe pole w Ustawieniach (**Czas wyświetlania infobara**) pozwalające ustawić czas automatycznego ukrywania dolnego paska (domyślnie lub wybrane interwały / bez autoukrywania) oraz możliwość nadpisania go w `skin_user*.json`.
+* **Ścisła separacja ścieżek pikon listy kanałów (`220×132`) od `zzpicon` i `BIG picon`:**
+  * Lista kanałów (niezależnie od wybranej skórki), nagłówek listy, EPG oraz nagrania pobierają teraz pikony wyłącznie ze ścieżki ustawionej w polu **Ścieżka pikon (lista 220×132) w dekoderze** (np. `/usr/share/enigma2/picon`), bez przypadkowego nadpisywania ich przez duże pikony z dysku.
+  * Automatyczne czyszczenie starej pamięci podręcznej (`picons_cache`) przy zmianie ścieżki w Ustawieniach oraz automatyczne skalowanie w dół zbyt dużych pikon listy dla utrzymania płynności interfejsu.
+* **Stabilniejsze odtwarzanie strumieni sieciowych / IPTV i podglądu PIP w ExoPlayer (Media3):**
+  * Zoptymalizowane progi buforowania oraz podniesione limity czasu połączenia i odczytu dla strumieni sieciowych, eliminujące przedwczesne zrywanie podglądu PIP (`Strumień zakończony`) podczas szybkiego poruszania się po liście kanałów.
+  * Automatyczne wznawianie strumienia (`auto-recovery`) po niespodziewanym zakończeniu (`EOF`) lub przejściowym błędzie sieci zanim uruchomi się przełączenie na dekoder zapasowy, a także krótkie wyciszenie połączenia przy przełączaniu kanałów na tym samym hoście.
+  * Usprawniony podgląd PIP w trybie *Auto* — brak zbędnego przeładowywania aktualnie grającego kanału oraz łagodniejsze opóźnienie startu podczas przewijania listy.
 
 ---
 
@@ -193,7 +191,18 @@ Po wgraniu pliku przez ADB:
 - Kolory można podawać w formacie `#RRGGBB` lub `#RRGGBBAA` (z kanałem przezroczystości).
 
 <details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v2.9)</strong></summary>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v3.0)</strong></summary>
+
+### v3.0
+* **Rozbudowany Pełny HUD — parametry transpondera, status `FTA` / `CA` oraz ping dekoderów:**
+  * **Parametry techniczne kanału z `lamedb` / `lamedb5`:** wyświetlanie dostawcy, standardu (`DVB-S2` / `DVB-S` / `DVB-C` / `DVB-T2`), pozycji orbitalnej (np. `13.0E`), częstotliwości, polaryzacji, SR, FEC, modulacji i roll-off bezpośrednio w linii `SAT:`.
+  * **Precyzyjna detekcja `| FTA |` i `| CA: CAID (czas ECM) |` z żywego strumienia MPEG-TS (PMT):** analiza tablicy PMT w czasie rzeczywistym (w ExoPlayer Media3 w locie bez dodatkowych połączeń, w LibVLC z pamięcią podręczną) całkowicie eliminuje błędne wskazania ze starych wpisów w `lamedb`. Dopasowanie `/tmp/ecm*.info` po parze `(CAID, ECM_PID)` zapobiega mieszaniu informacji CA z drugiego tunera.
+  * **Kaskadowy odczyt sygnału SAT i czytelne statusy tunera:** automatyczne wsparcie `/api/tunersignal` → `/api/signal` → `/web/signal` (w tym starsze obrazy OpenATV 6.4) oraz wyraźne komunikaty **`SAT: Standby`** (dekoder w czuwaniu) i **`SAT: Inny kanał na TV`** (gdy na wyjściu HDMI dekodera odtwarzany jest inny kanał niż w aplikacji).
+  * **Ping dekoderów w czasie rzeczywistym:** w linii zdrowia strumienia wyświetlane są opóźnienia TCP (`ms`) oraz status `OFFLINE` dla dekodera podstawowego (`PODST`) i zapasowego (`ZAPAS`), odpytywane równolegle z telemetrią sygnału.
+* **Nowy 6. styl dolnego Infobaru — `E2TV BIG Picon (400×240)` + osobny cache:**
+  * Obsługa dużych pikon `400×240` w nowym stylu Infobaru oraz jako opcja wyboru w **`E2TV MetrixHD`** i **`E2TV Frameless Glass`**, z własną ścieżką katalogu w Ustawieniach, presetami i niezależnym czyszczeniem pamięci podręcznej (`bigpicons_cache`).
+* **Konfigurowalny czas wyświetlania Infobaru:**
+  * Nowe pole w Ustawieniach (**Czas wyświetlania infobara**) pozwalające ustawić czas automatycznego ukrywania dolnego paska (domyślnie lub wybrane interwały / bez autoukrywania) oraz możliwość nadpisania go w `skin_user*.json`.
 
 ### v2.9
 * **Nowa 5. skórka wizualna `Frameless Glass`:** całkowicie bezramkowy, półprzezroczysty interfejs (`border_width = 0.0`) w całej aplikacji (lista kanałów, EPG, Nagrania i Timery, Ustawienia, okna dialogowe i nakładki OSD) oraz prostokątne obwódki pikon i zzpikon (`radius = 0`).
@@ -285,7 +294,7 @@ Po wgraniu pliku przez ADB:
 
 - **Dwa tryby podglądu PIP (PIG) na liście kanałów:**
   - *Enigma2 (ostatni oglądany)* — po uruchomieniu odtwarza ostatni oglądany kanał, a przeglądanie listy i bukietów nie przerywa podglądu.
-  - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po ok. 1 s postoju na wybranym kanale.
+  - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po krótkim postoju na wybranym kanale.
 - **Infobar w stylu Enigma2 (`OK`)** — pikona `220×132`, zzpikona `400×170` lub BIG pikona `400×240`, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, weryfikowany na bieżąco FPS, realne odświeżanie `@Hz`, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bieżący bitrate (`Mbps` / `0.0 Mbps`), zgubione klatki (`Drop`) oraz tryb dekodowania (`HW` / `DEINT 50p` / `EXO HW` / `EXO TUNNELED`).
 - **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub i Teletext oraz możliwością ich wyłączenia.
 - **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, okresowe odświeżanie `now/next`, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne planowanie timerów nagrywania.
@@ -415,14 +424,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.0-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.1-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.0-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.1-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -435,7 +444,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.0-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.1-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
