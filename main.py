@@ -75,7 +75,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "3.1"
+APP_VERSION = "3.2"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -1652,7 +1652,7 @@ class DesktopVLCBackend:
     def hide_quick_zap_bar(self):
         pass
 
-    def set_vod_mode(self, enabled):
+    def set_vod_mode(self, enabled, badge="REC"):
         pass
 
     def toggle_pause(self):
@@ -1670,7 +1670,7 @@ class DesktopVLCBackend:
     def get_duration_ms(self):
         return 0
 
-    def play_recording_fullscreen(self, url, title, duration_sec=0, start_pos_ms=0, infobar_data=None):
+    def play_recording_fullscreen(self, url, title, duration_sec=0, start_pos_ms=0, infobar_data=None, vod_badge="REC"):
         vlc = self._find_vlc()
         if not vlc:
             return False, f"Nie znaleziono VLC. URL: {url}"
@@ -1744,7 +1744,7 @@ class DesktopVLCBackend:
     def move_track_menu(self, delta):
         pass
 
-    def toggle_track_tab(self):
+    def toggle_track_tab(self, delta=1):
         pass
 
     def confirm_track_menu(self):
@@ -2082,10 +2082,14 @@ class AndroidLibVLCBackend:
             except Exception:
                 pass
 
-    def set_vod_mode(self, enabled):
+    def set_vod_mode(self, enabled, badge="REC"):
         if self.is_embedded and self._ctrl:
             try:
                 self._ctrl.setVodMode(bool(enabled))
+            except Exception:
+                pass
+            try:
+                self._ctrl.setVodBadge(str(badge or "REC").strip().upper() or "REC")
             except Exception:
                 pass
 
@@ -2171,13 +2175,13 @@ class AndroidLibVLCBackend:
                 self.show_infobar_rich(infobar_data, self._infobar_timeout_sec)
         return True, f"Fullscreen: {name} (łączenie...)"
 
-    def play_recording_fullscreen(self, url, title, duration_sec=0, start_pos_ms=0, infobar_data=None):
+    def play_recording_fullscreen(self, url, title, duration_sec=0, start_pos_ms=0, infobar_data=None, vod_badge="REC"):
         if not self._ensure_init():
             self._open_intent(url)
             return False, f"Otwarto w zewnętrznym odtwarzaczu: {title}"
         self.current_sref = ""
         self.is_playing = True
-        self.set_vod_mode(True)
+        self.set_vod_mode(True, badge=vod_badge)
         allow_deint = (self._deinterlace_mode != "off") and (not is_uhd_4k_channel(title, ""))
         try:
             self._ctrl.playWithOptions(url, 0.0, 0.0, 1.0, 1.0, True, bool(allow_deint))
@@ -2283,12 +2287,15 @@ class AndroidLibVLCBackend:
             except Exception:
                 pass
 
-    def toggle_track_tab(self):
+    def toggle_track_tab(self, delta=1):
         if self.is_embedded and self._ctrl:
             try:
-                self._ctrl.toggleTrackTab()
+                self._ctrl.stepTrackTab(int(delta))
             except Exception:
-                pass
+                try:
+                    self._ctrl.toggleTrackTab()
+                except Exception:
+                    pass
 
     def confirm_track_menu(self):
         if self.is_embedded and self._ctrl:
@@ -4707,7 +4714,7 @@ class SettingsScreen(Screen):
             self.IDX_IP: ("──  DEKODER PODSTAWOWY  ──", C_CYAN),
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.1)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.2)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):
@@ -5933,7 +5940,18 @@ class FullscreenPlayerScreen(Screen):
         if key in (274, 281):
             self.video_backend.seek_by_ms(-300000)
             return True
-        if key in (ord("a"), ord("m")) or kid in ("AUDIO", "MENU"):
+        if app and app.get_remote_mode() == "custom":
+            c_act = app.resolve_custom_action("player", kid)
+            if c_act == "player_audio":
+                self.video_backend.open_track_menu(0)
+                return True
+            if c_act == "player_subs":
+                self.video_backend.open_track_menu(1)
+                return True
+            if c_act == "player_hud":
+                app.toggle_hud_live(0)
+                return True
+        if key in (ord("a"), ord("y"), ord("m")) or kid in ("AUDIO", "YELLOW", "MENU"):
             self.video_backend.open_track_menu(0)
             return True
         if key == ord("s") or kid == "SUBTITLES":
@@ -5957,8 +5975,11 @@ class FullscreenPlayerScreen(Screen):
             if key == 274:
                 self.video_backend.move_track_menu(1)
                 return True
-            if key in (275, 276):
-                self.video_backend.toggle_track_tab()
+            if key == 276:
+                self.video_backend.toggle_track_tab(-1)
+                return True
+            if key == 275:
+                self.video_backend.toggle_track_tab(1)
                 return True
             if key in (13, 271, 23):
                 self.video_backend.confirm_track_menu()
@@ -10166,16 +10187,26 @@ class EnigmaTVApp(App):
         if not mv or not mv.get("filename"):
             return
         pos_ms = self.video_backend.get_position_ms()
-        dur_ms = self.video_backend.get_duration_ms() or (int(mv.get("dur_sec") or 0) * 1000)
-        if pos_ms > 0 and hasattr(self, "resume_store") and self.resume_store:
+        real_dur_ms = self.video_backend.get_duration_ms()
+        dur_ms = real_dur_ms or (int(mv.get("dur_sec") or 0) * 1000)
+        if real_dur_ms >= 1000 and int(mv.get("dur_sec") or 0) <= 0:
+            mv["dur_sec"] = int(real_dur_ms // 1000)
+        if (pos_ms > 0 or dur_ms >= 1000) and hasattr(self, "resume_store") and self.resume_store:
             self.resume_store.update(mv["filename"], pos_ms, dur_ms)
 
     def play_recording_fullscreen(self, movie_item, url, start_pos_ms=0):
         title = clean_epg_text(movie_item.get("title") or "Nagranie", single_line=True)
-        ch = clean_epg_text(movie_item.get("channel") or "HDD/NAS", single_line=True)
+        vod_badge = str(movie_item.get("media_badge") or "REC").strip().upper() or "REC"
+        is_def_dir = bool(movie_item.get("is_default_dir", vod_badge == "REC"))
+        default_src = "HDD" if is_def_dir else "NAS"
+        ch = clean_epg_text(movie_item.get("channel") or default_src, single_line=True)
         dur_sec = int(movie_item.get("dur_sec") or 0)
+        if dur_sec <= 0 and hasattr(self, "resume_store") and self.resume_store and hasattr(self.resume_store, "get_duration_ms"):
+            stored_dur_ms = self.resume_store.get_duration_ms(movie_item.get("filename"))
+            if stored_dur_ms >= 1000:
+                dur_sec = int(stored_dur_ms // 1000)
         ib_data = {
-            "ch_title": f"REC  •  {title}",
+            "ch_title": f"{vod_badge}  •  {title}",
             "now_time": "00:00",
             "now_title": f"{ch}  •  {movie_item.get('filesize_readable', '')}".strip(" •"),
             "now_begin": 0,
@@ -10184,12 +10215,14 @@ class EnigmaTVApp(App):
             "next_title": "",
             "next_dur_text": "",
             "picon_path": "",
-            "source_tag": "HDD/NAS",
+            "source_tag": "HDD/NAS" if is_def_dir else "NAS",
         }
-        self.video_backend.set_infobar_hint("[◄ ►] ±30s   •   [▲ ▼] ±5min   •   [PLAY/PAUSE] Pauza   •   [OK] Pasek   •   [WSTECZ] Nagrania")
+        self.video_backend.set_infobar_hint(
+            "[◄ ►] ±30s   •   [▲ ▼] ±5min   •   [AUDIO / ŻÓŁTY / MENU] Audio & Napisy   •   [PLAY/PAUSE] Pauza   •   [OK] Pasek   •   [WSTECZ] Nagrania"
+        )
         self.player_screen.set_vod_session(movie_item, url)
         ok, msg = self.video_backend.play_recording_fullscreen(
-            url, title, duration_sec=dur_sec, start_pos_ms=start_pos_ms, infobar_data=ib_data
+            url, title, duration_sec=dur_sec, start_pos_ms=start_pos_ms, infobar_data=ib_data, vod_badge=vod_badge
         )
         if ok and self.video_backend.is_embedded:
             self.root.current = "player"

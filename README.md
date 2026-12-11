@@ -15,6 +15,22 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ## Zrzuty ekranu
 
+| NAS VOD — Menu `AUDIO` (`Dolby Atmos` + przełącznik `Auto / PCM FFmpeg`) | NAS VOD — Zakładka `WIDEO (DV/HDR)` (`Dolby Vision` ↔ `HDR10`) |
+| :---: | :---: |
+| ![Menu AUDIO Atmos i PCM FFmpeg](screenshots/mkv_04.png) | ![Zakładka WIDEO DV i HDR10](screenshots/mkv_05.png) |
+
+| NAS VOD — MKV w trybie `Dolby Vision` + `E-AC3 5.1 ATMOS` | NAS VOD — Ten sam plik po przełączeniu na `HDR10` |
+| :---: | :---: |
+| ![MKV Dolby Vision i Atmos](screenshots/mkv_06.png) | ![MKV wymuszony HDR10](screenshots/mkv_07.png) |
+
+| NAS VOD — Odtwarzanie `MKV` 4K UHD `Dolby Vision` (`EXO TUNNELED`) | NAS VOD — `MKV` 4K UHD z wysokim bitrate i napisami |
+| :---: | :---: |
+| ![Odtwarzanie MKV 4K UHD z NAS](screenshots/mkv_01.png) | ![MKV 4K UHD z napisami](screenshots/mkv_02.png) |
+
+| NAS VOD — Odtwarzanie pliku `MP4` z dynamiczną odznaką formatu |
+| :---: |
+| ![Odtwarzanie MP4 z NAS](screenshots/mp4_03.png) |
+
 | `Frameless Glass` — Infobar (`ZZPicon`) + Pełny HUD | `Frameless Glass` — Lista kanałów z PIP i pikonami |
 | :---: | :---: |
 | ![Frameless Glass Infobar i HUD](screenshots/30_framelessglass_infobar_hud.png) | ![Frameless Glass Lista kanałów](screenshots/31_framelessglass_chann_list.png) |
@@ -85,15 +101,20 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v3.1
+## Co nowego w v3.2
 
-* **Ścisła separacja ścieżek pikon listy kanałów (`220×132`) od `zzpicon` i `BIG picon`:**
-  * Lista kanałów (niezależnie od wybranej skórki), nagłówek listy, EPG oraz nagrania pobierają teraz pikony wyłącznie ze ścieżki ustawionej w polu **Ścieżka pikon (lista 220×132) w dekoderze** (np. `/usr/share/enigma2/picon`), bez przypadkowego nadpisywania ich przez duże pikony z dysku.
-  * Automatyczne czyszczenie starej pamięci podręcznej (`picons_cache`) przy zmianie ścieżki w Ustawieniach oraz automatyczne skalowanie w dół zbyt dużych pikon listy dla utrzymania płynności interfejsu.
-* **Stabilniejsze odtwarzanie strumieni sieciowych / IPTV i podglądu PIP w ExoPlayer (Media3):**
-  * Zoptymalizowane progi buforowania oraz podniesione limity czasu połączenia i odczytu dla strumieni sieciowych, eliminujące przedwczesne zrywanie podglądu PIP (`Strumień zakończony`) podczas szybkiego poruszania się po liście kanałów.
-  * Automatyczne wznawianie strumienia (`auto-recovery`) po niespodziewanym zakończeniu (`EOF`) lub przejściowym błędzie sieci zanim uruchomi się przełączenie na dekoder zapasowy, a także krótkie wyciszenie połączenia przy przełączaniu kanałów na tym samym hoście.
-  * Usprawniony podgląd PIP w trybie *Auto* — brak zbędnego przeładowywania aktualnie grającego kanału oraz łagodniejsze opóźnienie startu podczas przewijania listy.
+* **Rozbudowana obsługa plików VOD z NAS / dysku dekodera (`MKV`, `MP4`, `AVI`, `XviD`, `DivX`, `TS`):**
+  * Dynamiczna odznaka formatu na Infobarze i w statusie odtwarzacza — `REC` dla nagrań `.ts` z domyślnego katalogu dekodera oraz właściwa etykieta pliku (`MKV`, `MP4`, `AVI`, `XVID`, `DIVX`, `TS`) dla materiałów z NAS.
+  * Stabilne odtwarzanie plików z NAS w **`ExoPlayer Media3 (Tunneled)`** dzięki dedykowanemu buforowi VOD (`15–45 s` + `5 s` bufora wstecznego), dłuższym timeoutom HTTP, wyłączeniu ingerencji w nagłówki wideo dla kontenerów non-TS, wczesnemu dopasowaniu AFR (bez późnego przełączania trybu HDMI w trakcie tunelowania) oraz automatycznemu watchdogowi zastoju przełączającemu plik na `EXO HW` dokładnie w bieżącej sekundzie.
+  * Czytelne oznaczenia formatów napisów w kontenerach MKV (`SRT`, `ASS/SSA`, `PGS`, `VobSub`, `WebVTT`, `TTML`).
+* **Zakładka `WIDEO (DV/HDR)` — przełączanie `Dolby Vision` ↔ `HDR10` w locie:**
+  * Dla hybrydowych plików MKV (**Dolby Vision Profile 7 / 8.1 + HDR10**) w oknie wyboru ścieżek (*Audio / Napisy*) pojawia się trzecia zakładka **`WIDEO (DV/HDR)`** umożliwiająca przełączanie między **`Auto — Dolby Vision`** a **`Wymuś HDR10 (HEVC 10-bit — bez RPU DV)`** z automatycznym wznowieniem w tym samym miejscu i zachowaniem wybranej ścieżki audio oraz napisów.
+  * Automatyczna ochrona plików **Dolby Vision Profile 5** (blokada wymuszenia HDR10 zapobiegająca przekłamaniom kolorów) oraz usunięcie duplikatu `DOLBY-VISION` przy kodeku wideo (wyświetlany jest kodek bazowy `H.265/HEVC` + pojedyncza odznaka `Dolby Vision`).
+* **Precyzyjne wykrywanie `Dolby Atmos` w MKV oraz przełącznik trybu Audio (`Auto` vs `PCM FFmpeg`):**
+  * Per-track analiza ramek audio (`E-AC3 JOC` z obsługą przesunięć bitowych EMDF oraz `TrueHD Atmos`) działająca również dla plików MKV (`MatroskaExtractor`) — ścieżki z Atmos dostają dopisek **`Atmos`** na liście wyboru oraz odznakę **`ATMOS`** w Infobarze i HUD bez przenoszenia flagi na inne ścieżki.
+  * W zakładce **`AUDIO`** dodano przełącznik trybu dekodowania: **`Auto (Passthrough / Atmos)`** lub **`PCM (FFmpeg — bez Atmos)`** z natychmiastowym wznowieniem w bieżącej pozycji i oznaczeniem `PCM`.
+* **Uporządkowane backupy projektu (`_backup/`):**
+  * Skrypt `build_and_backup.sh` i `buildozer.spec` zapisują kolejne kopie wersji w katalogu `_backup/backup_v<WERSJA>` i automatycznie wykluczają `_backup` z paczki APK oraz z repozytorium Git.
 
 ---
 
@@ -191,7 +212,16 @@ Po wgraniu pliku przez ADB:
 - Kolory można podawać w formacie `#RRGGBB` lub `#RRGGBBAA` (z kanałem przezroczystości).
 
 <details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v3.0)</strong></summary>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v3.1)</strong></summary>
+
+### v3.1
+* **Ścisła separacja ścieżek pikon listy kanałów (`220×132`) od `zzpicon` i `BIG picon`:**
+  * Lista kanałów (niezależnie od wybranej skórki), nagłówek listy, EPG oraz nagrania pobierają teraz pikony wyłącznie ze ścieżki ustawionej w polu **Ścieżka pikon (lista 220×132) w dekoderze** (np. `/usr/share/enigma2/picon`), bez przypadkowego nadpisywania ich przez duże pikony z dysku.
+  * Automatyczne czyszczenie starej pamięci podręcznej (`picons_cache`) przy zmianie ścieżki w Ustawieniach oraz automatyczne skalowanie w dół zbyt dużych pikon listy dla utrzymania płynności interfejsu.
+* **Stabilniejsze odtwarzanie strumieni sieciowych / IPTV i podglądu PIP w ExoPlayer (Media3):**
+  * Zoptymalizowane progi buforowania oraz podniesione limity czasu połączenia i odczytu dla strumieni sieciowych, eliminujące przedwczesne zrywanie podglądu PIP (`Strumień zakończony`) podczas szybkiego poruszania się po liście kanałów.
+  * Automatyczne wznawianie strumienia (`auto-recovery`) po niespodziewanym zakończeniu (`EOF`) lub przejściowym błędzie sieci zanim uruchomi się przełączenie na dekoder zapasowy, a także krótkie wyciszenie połączenia przy przełączaniu kanałów na tym samym hoście.
+  * Usprawniony podgląd PIP w trybie *Auto* — brak zbędnego przeładowywania aktualnie grającego kanału oraz łagodniejsze opóźnienie startu podczas przewijania listy.
 
 ### v3.0
 * **Rozbudowany Pełny HUD — parametry transpondera, status `FTA` / `CA` oraz ping dekoderów:**
@@ -283,7 +313,7 @@ Po wgraniu pliku przez ADB:
 - **Eksport i import ustawień i skórek (JSON / Kod QR / Serwer LAN)** — kopia zapasowa do pliku `enigma_backup.json`, tymczasowy serwer WWW z kodem QR do pobierania i wgrywania ustawień oraz skórek `skin_user01–16.json` (i paczek `enigma_skins_bundle.json`) z telefonu/PC oraz bezpośrednie klonowanie konfiguracji i skórek między telewizorami/boxami w sieci LAN.
 - **Przeglądarka nagrań (HDD / NAS) i Menedżer Timerów** — przeglądanie katalogów i wolnego miejsca na dysku dekodera, wyświetlanie pikon stacji przy nagraniach i timerach, odtwarzanie nagrań z zapamiętywaniem pozycji wznowienia, pauza i przewijanie (`±30 s` / `±5 min`), zarządzanie timerami, planowanie nagrań REC/ZAP z marginesami z poziomu EPG oraz szybkie przełączanie widoku między dekoderem podstawowym i zapasowym.
 - **Dwa silniki wideo do wyboru (`LibVLC 3.6` oraz `ExoPlayer Media3 HW / Tunneled`)** — przełączane bezpośrednio z pilota w Ustawieniach, z dekoderem audio FFmpeg (AC3, E-AC3, DTS, MP2) oraz pełną obsługą sprzętowego dekodowania wideo.
-- **Obsługa HDR i Dolby Atmos** — jeśli strumień niesie sygnał **HDR** lub ścieżkę **Dolby Atmos**, telewizor / Android TV Box natywnie rozpoznaje i obsługuje te formaty, wyświetlając odpowiednią informację (badge HDR / Dolby Atmos) na ekranie oraz na nakładce HUD i w Infobarze `E2TV MetrixHD` / `E2TV Frameless Glass`.
+- **Obsługa HDR, Dolby Vision i Dolby Atmos (z przełączaniem w locie)** — natywna obsługa **HDR10 / HLG / Dolby Vision** oraz **Dolby Atmos** (`E-AC3 JOC` i `TrueHD Atmos`) z odznakami w Infobarze i HUD, a dla hybrydowych plików MKV dodatkowo wybór **`Dolby Vision` ↔ `HDR10`** (zakładka `WIDEO (DV/HDR)`) oraz trybu audio **`Auto (Passthrough / Atmos)` ↔ `PCM (FFmpeg)`**.
 - **Płynne odtwarzanie na `SurfaceView` i Auto Frame Rate (AFR 50/60 Hz)** — bezpośredni tor wideo do sprzętowego kompozytora `SurfaceFlinger` (VSync), tryby `Wyłączony` / `Auto (50/60/24 Hz)` / `Wymuś 50 Hz (SAT/Sport)` z obsługą `Display.Mode` (np. Mi Box 4K) oraz `Surface.setFrameRate()` na Android TV 11+ (np. Philips TV).
 - **Konwersja 25i → 50p (deinterlace) z ochroną 4K UHD** — cztery tryby do wyboru w Ustawieniach dla LibVLC (*Wyłączony*, *50p Yadif 2x*, *50p Linear*, *50p Bob*) zwiększające płynność kanałów z przeplotem (`1080i`), z automatycznym zachowaniem pełnego trybu `HW` dla kanałów 4K UHD.
 - **Trzy tryby sterowania pilotem** — *Android (domyślny)*, *Enigma2 (jak w dekoderze)* oraz *Własne (konfiguracja klawiszy)* z uczeniem przycisków pilota i zapisem ustawień.
@@ -330,7 +360,7 @@ Po wgraniu pliku przez ADB:
 | | `PLAY / PAUSE` | Pauza / wznowienie odtwarzania |
 | | `◄` / `►` | Przewijanie `-30 s` / `+30 s` |
 | | `▲` / `▼` | Przewijanie `+5 min` / `-5 min` |
-| | `AUDIO` / `SUB` / `INFO` | Audio, Napisy, Włącz / Wyłącz HUD |
+| | `AUDIO` / **Żółty** / `SUB` / `INFO` | Audio (`Auto`/`PCM`), Napisy, Wideo (`DV`/`HDR10`), Włącz / Wyłącz HUD |
 | | `Wstecz` / `STOP` | Zapis pozycji wznowienia i powrót do listy nagrań |
 
 ### Tryb `Enigma2` (jak w dekoderze)
@@ -424,14 +454,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.1-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.2-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.1-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.2-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -444,7 +474,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.1-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.2-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 

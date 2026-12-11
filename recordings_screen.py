@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v2.5 — Przeglądarka nagrań (HDD/NAS) i Menedżer Timerów (OpenWebif).
+Enigma2 TV v3.2 — Przeglądarka nagrań (HDD/NAS) i Menedżer Timerów (OpenWebif).
 
 Obsługiwane endpointy OpenWebif:
   - /api/movielist, /api/getlocations, /api/moviedelete
@@ -17,6 +17,7 @@ Optymalizacja 60 FPS na Android TV:
 import datetime
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -70,17 +71,68 @@ def _fmt_filesize(num_bytes):
     return f"{int(b)} B"
 
 
-def _parse_openwebif_length_sec(length_str):
-    """Konwertuje pole 'length' z /api/movielist (np. '1:42:15', '58:10', '95 min') na sekundy."""
+_XVID_RE = re.compile(r"(?:^|[^a-z0-9])xvid(?:$|[^a-z0-9])", re.IGNORECASE)
+_DIVX_RE = re.compile(r"(?:^|[^a-z0-9])divx(?:$|[^a-z0-9])", re.IGNORECASE)
+
+
+def _norm_dir_path(path):
+    """Normalizuje ścieżkę katalogu Enigma2 (/hdd/movie <-> /media/hdd/movie) do porównań."""
+    p = str(path or "").strip().replace("\\", "/")
+    while "//" in p:
+        p = p.replace("//", "/")
+    p = p.rstrip("/")
+    if p == "/hdd" or p.startswith("/hdd/"):
+        p = "/media" + p
+    return p
+
+
+def _is_default_movie_location(filepath, current_dir, default_dir):
+    """Zwraca True, jeśli plik znajduje się w domyślnej ścieżce nagrań dekodera (np. /media/hdd/movie/)."""
+    def_norm = _norm_dir_path(default_dir or "/media/hdd/movie")
+    if not def_norm:
+        def_norm = "/media/hdd/movie"
+    f_dir = _norm_dir_path(os.path.dirname(filepath or "")) if filepath else ""
+    c_dir = _norm_dir_path(current_dir or "")
+    for cand in (f_dir, c_dir):
+        if not cand:
+            continue
+        if cand == def_norm or cand.startswith(def_norm + "/"):
+            return True
+    return False
+
+
+def _infer_media_badge(filename, is_default_dir=True):
+    """Zwraca etykietę typu pliku: REC dla nagrań .ts w domyślnym katalogu, a dla plików z NAS np. MKV/XVID/TS/MP4."""
+    base = os.path.basename(str(filename or "").strip())
+    ext = os.path.splitext(base)[1].lstrip(".").upper()
+    if is_default_dir and ext in ("TS", "M2TS", ""):
+        return "REC"
+    if _XVID_RE.search(base) and ext in ("AVI", "MKV", "MP4", "DIVX", ""):
+        return "XVID"
+    if _DIVX_RE.search(base) and ext in ("AVI", "DIVX", ""):
+        return "DIVX"
+    if ext:
+        return ext[:6]
+    return "REC" if is_default_dir else "FILE"
+
+
+def _parse_openwebif_length_sec(length_str, is_default_ts=True, filesize=0):
+    """Konwertuje pole 'length' z /api/movielist na sekundy, odfiltrowując fałszywe '0:59' z OpenWebif dla NAS/MKV."""
     if not length_str:
         return 0
     s = str(length_str).strip()
-    if not s or s in ("?:??", "??:??", "0:00"):
+    if not s or s in ("?:??", "??:??", "0:00", "00:00", "0:00:00", "-1:59", "-0:01"):
         return 0
+    # OpenWebif dla plików bez metadanych .ap (MKV/AVI/NAS) liczy czas z wartości -1 -> '0:59' / '00:59'
+    if s in ("0:59", "00:59", "0:00:59"):
+        if (not is_default_ts) or int(filesize or 0) >= 50 * 1024 * 1024:
+            return 0
     if ":" in s:
         parts = s.split(":")
         try:
             nums = [int(p.strip()) for p in parts]
+            if any(n < 0 for n in nums):
+                return 0
             if len(nums) == 3:
                 return nums[0] * 3600 + nums[1] * 60 + nums[2]
             if len(nums) == 2:
@@ -294,24 +346,40 @@ class ResumeStore:
             return rec
         return None
 
+    def get_duration_ms(self, key):
+        if not key:
+            return 0
+        rec = self._data.get(key)
+        if isinstance(rec, dict):
+            try:
+                return max(0, int(rec.get("dur_ms", 0) or 0))
+            except Exception:
+                return 0
+        return 0
+
     def update(self, key, pos_ms, dur_ms=0):
         if not key:
             return
         pos_ms = max(0, int(pos_ms or 0))
         dur_ms = max(0, int(dur_ms or 0))
-        if pos_ms < 15000:
-            if key in self._data:
-                del self._data[key]
+        prev_dur = self.get_duration_ms(key)
+        eff_dur = dur_ms if dur_ms > 0 else prev_dur
+        reset_pos = (pos_ms < 15000) or (eff_dur > 0 and (float(pos_ms) / float(eff_dur)) >= 0.95)
+        if reset_pos:
+            if eff_dur >= 1000:
+                self._data[key] = {
+                    "pos_ms": 0,
+                    "dur_ms": eff_dur,
+                    "updated_at": int(time.time()),
+                }
                 self._save()
-            return
-        if dur_ms > 0 and (float(pos_ms) / float(dur_ms)) >= 0.95:
-            if key in self._data:
+            elif key in self._data:
                 del self._data[key]
                 self._save()
             return
         self._data[key] = {
             "pos_ms": pos_ms,
-            "dur_ms": dur_ms,
+            "dur_ms": eff_dur,
             "updated_at": int(time.time()),
         }
         self._save()
@@ -839,6 +907,7 @@ class RecordingsScreen(Screen):
         self.current_dir = ""
         self.dir_stack = []
         self.locations = []
+        self.default_location = "/media/hdd/movie/"
         self.loc_idx = 0
         self.hdd_info_text = "Dysk: sprawdzanie..."
 
@@ -1156,12 +1225,15 @@ class RecordingsScreen(Screen):
         def _worker():
             hdd_txt = ""
             locs = []
+            default_loc = ""
             for prof in profiles:
                 base = f"http://{prof['ip']}:{prof['web_port']}"
                 try:
                     req = self.make_req_fn(f"{base}/api/getlocations", profile=prof)
                     with urllib.request.urlopen(req, timeout=5) as r:
-                        locs = [str(x).strip() for x in (json.loads(r.read().decode("utf-8", "replace")).get("locations") or []) if str(x).strip()]
+                        loc_payload = json.loads(r.read().decode("utf-8", "replace"))
+                    locs = [str(x).strip() for x in (loc_payload.get("locations") or []) if str(x).strip()]
+                    default_loc = str(loc_payload.get("default") or "").strip()
                 except Exception:
                     pass
                 try:
@@ -1180,20 +1252,45 @@ class RecordingsScreen(Screen):
                             hdd_txt = f"{model}: wolne {free}"
                 except Exception:
                     pass
-                if locs or hdd_txt:
+                if locs or hdd_txt or default_loc:
                     break
-            Clock.schedule_once(lambda dt: self._on_meta_loaded(mrid, locs, hdd_txt))
+            Clock.schedule_once(lambda dt: self._on_meta_loaded(mrid, locs, default_loc, hdd_txt))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_meta_loaded(self, mrid, locs, hdd_txt):
+    def _on_meta_loaded(self, mrid, locs, default_loc, hdd_txt):
         if mrid != self._meta_req_id:
             return
+        if default_loc:
+            self.default_location = default_loc
+        elif locs:
+            self.default_location = locs[0]
         if locs:
             self.locations = locs
             if not self.current_dir:
-                self.current_dir = locs[0]
+                self.current_dir = self.default_location or locs[0]
                 self.dir_lbl.text = self.current_dir
+            else:
+                cur_n = _norm_dir_path(self.current_dir)
+                for idx, loc in enumerate(locs):
+                    if _norm_dir_path(loc) == cur_n:
+                        self.loc_idx = idx
+                        break
+        # Zaktualizuj flagi REC/MKV/XVID dla już wczytanych plików, jeśli zmieniło się default_location
+        if self.movies_items:
+            changed = False
+            for it in self.movies_items:
+                if it.get("kind") != "movie":
+                    continue
+                is_def = _is_default_movie_location(it.get("filename", ""), self.current_dir, self.default_location)
+                new_badge = _infer_media_badge(it.get("filename", ""), is_default_dir=is_def)
+                if it.get("media_badge") != new_badge or it.get("is_default_dir") != is_def:
+                    it["is_default_dir"] = is_def
+                    it["media_badge"] = new_badge
+                    changed = True
+            if changed and self.active_tab == "movies":
+                self._render_list()
+                self._render_details()
         self.hdd_info_text = hdd_txt or "Dysk: brak danych HDD"
         self.hdd_lbl.text = self.hdd_info_text
 
@@ -1202,6 +1299,7 @@ class RecordingsScreen(Screen):
         rid = self._req_id
         self.status_lbl.text = "Pobieram listę nagrań z dekodera..."
         profiles = self._get_target_profiles()
+        default_dir_snap = self.default_location or "/media/hdd/movie/"
 
         def _worker():
             items = []
@@ -1248,8 +1346,14 @@ class RecordingsScreen(Screen):
                         title = self.clean_text_fn(mv.get("eventname") or os.path.basename(fname) or "Nagranie", single_line=True)
                         ch = self.clean_text_fn(mv.get("servicename") or "", single_line=True)
                         desc = self.clean_text_fn(mv.get("descriptionExtended") or mv.get("description") or "", single_line=False)
-                        length_str = str(mv.get("length") or "")
-                        dur_sec = _parse_openwebif_length_sec(length_str)
+                        fsize = int(mv.get("filesize") or 0)
+                        is_def_dir = _is_default_movie_location(fname, used_dir, default_dir_snap)
+                        ext = os.path.splitext(fname)[1].lstrip(".").upper()
+                        is_def_ts = is_def_dir and ext in ("TS", "M2TS", "")
+                        media_badge = _infer_media_badge(fname, is_default_dir=is_def_dir)
+                        raw_length_str = str(mv.get("length") or "").strip()
+                        dur_sec = _parse_openwebif_length_sec(raw_length_str, is_default_ts=is_def_ts, filesize=fsize)
+                        clean_len_str = _fmt_duration_hms(dur_sec) if dur_sec > 0 else ""
                         items.append({
                             "kind": "movie",
                             "title": title,
@@ -1258,10 +1362,12 @@ class RecordingsScreen(Screen):
                             "filename": fname,
                             "sref": sref,
                             "begin_ts": int(mv.get("recordingtime") or 0),
-                            "length_str": length_str,
+                            "length_str": clean_len_str,
                             "dur_sec": dur_sec,
-                            "filesize": int(mv.get("filesize") or 0),
-                            "filesize_readable": str(mv.get("filesize_readable") or _fmt_filesize(mv.get("filesize") or 0)),
+                            "filesize": fsize,
+                            "filesize_readable": str(mv.get("filesize_readable") or _fmt_filesize(fsize)),
+                            "is_default_dir": is_def_dir,
+                            "media_badge": media_badge,
                         })
                     items_dirs = [x for x in items if x["kind"] != "movie"]
                     items_movies = sorted([x for x in items if x["kind"] == "movie"],
@@ -1399,17 +1505,23 @@ class RecordingsScreen(Screen):
             elif kind == "dir":
                 rw.bind_entry("[KATALOG]", acc, f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]", "Folder", sel, tm)
             elif kind == "movie":
-                res_rec = self.resume_store.get(it.get("filename")) if self.resume_store else None
+                fname = it.get("filename")
+                res_rec = self.resume_store.get(fname) if self.resume_store else None
+                stored_dur_ms = self.resume_store.get_duration_ms(fname) if (self.resume_store and hasattr(self.resume_store, "get_duration_ms")) else 0
+                eff_dur_sec = int(it.get("dur_sec") or 0)
+                if eff_dur_sec <= 0 and stored_dur_ms >= 1000:
+                    eff_dur_sec = int(stored_dur_ms // 1000)
                 prog = None
                 if res_rec:
-                    dur_ms = int(res_rec.get("dur_ms") or 0) or (int(it.get("dur_sec") or 0) * 1000)
+                    dur_ms = int(res_rec.get("dur_ms") or 0) or (eff_dur_sec * 1000)
                     if dur_ms > 0:
                         prog = min(1.0, float(res_rec["pos_ms"]) / float(dur_ms))
-                badge = "WZNÓW" if prog else "REC"
-                bcol = acc2 if prog else acc
+                m_badge = it.get("media_badge") or "REC"
+                badge = "WZNÓW" if prog else m_badge
+                bcol = acc2 if prog else (acc if m_badge == "REC" else warn)
                 ch_part = f"  [color={t_sec}]• {escape_markup(it['channel'])}[/color]" if it.get("channel") else ""
                 title_mk = f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]{ch_part}"
-                meta = it.get("length_str") or _fmt_duration_hms(it.get("dur_sec"))
+                meta = it.get("length_str") or (_fmt_duration_hms(eff_dur_sec) if eff_dur_sec > 0 else "")
                 if it.get("filesize_readable"):
                     meta = f"{meta}  •  {it['filesize_readable']}" if meta else it["filesize_readable"]
                 rw.bind_entry(badge, bcol, title_mk, meta, sel, tm, prog_frac=prog, picon_manager=self.picon_manager, picon_sref="", picon_channel=it.get("channel", ""))
@@ -1457,17 +1569,25 @@ class RecordingsScreen(Screen):
                 parts.append(it["channel"])
             if it.get("begin_ts"):
                 parts.append(_fmt_ts_short(it["begin_ts"]))
-            dur_txt = it.get("length_str") or _fmt_duration_hms(it.get("dur_sec"))
+            fname = it.get("filename")
+            stored_dur_ms = self.resume_store.get_duration_ms(fname) if (self.resume_store and hasattr(self.resume_store, "get_duration_ms")) else 0
+            eff_dur_sec = int(it.get("dur_sec") or 0)
+            if eff_dur_sec <= 0 and stored_dur_ms >= 1000:
+                eff_dur_sec = int(stored_dur_ms // 1000)
+            m_badge = it.get("media_badge") or "REC"
+            if m_badge != "REC":
+                parts.insert(0, m_badge)
+            dur_txt = it.get("length_str") or (_fmt_duration_hms(eff_dur_sec) if eff_dur_sec > 0 else "")
             if dur_txt:
                 parts.append(dur_txt)
             if it.get("filesize_readable"):
                 parts.append(it["filesize_readable"])
             self.det_meta_lbl.text = "  •  ".join(parts)
 
-            res_rec = self.resume_store.get(it.get("filename")) if self.resume_store else None
+            res_rec = self.resume_store.get(fname) if self.resume_store else None
             if res_rec:
                 pos_s = int(res_rec.get("pos_ms", 0)) // 1000
-                dur_s = (int(res_rec.get("dur_ms", 0)) // 1000) or int(it.get("dur_sec") or 0)
+                dur_s = (int(res_rec.get("dur_ms", 0)) // 1000) or eff_dur_sec
                 frac = min(1.0, float(pos_s) / float(dur_s)) if dur_s > 0 else 0.0
                 self.det_resume_bar.set_progress(frac, visible=True)
                 self.det_resume_lbl.text = f"Zapisana pozycja: {_fmt_duration_hms(pos_s)}" + (f" / {_fmt_duration_hms(dur_s)}" if dur_s else "")

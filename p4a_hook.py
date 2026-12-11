@@ -564,6 +564,7 @@ public class TvVlcController {
     private static volatile int lastVlcLostPics = 0;
 
     private static volatile boolean vodMode = false;
+    private static volatile String vodBadge = "REC";
     private static volatile boolean pausedState = false;
     private static volatile long pendingSeekMs = -1L;
     private static volatile long lastPosMs = 0L;
@@ -754,7 +755,7 @@ public class TvVlcController {
                         if (firstPlayingElapsedMs <= 0L) {
                             firstPlayingElapsedMs = SystemClock.elapsedRealtime();
                         }
-                        lastStatus = vodMode ? "VLC: REC" : "VLC: LIVE";
+                        lastStatus = vodMode ? ("VLC: " + vodBadge) : "VLC: LIVE";
                         uiHandler.post(new Runnable() {
                             @Override
                             public void run() {
@@ -1992,9 +1993,15 @@ public class TvVlcController {
         return topHudBar != null && topHudBar.getVisibility() == View.VISIBLE;
     }
 
+    public static void setVodBadge(final String badge) {
+        String clean = (badge != null) ? badge.trim().toUpperCase(Locale.ROOT) : "";
+        vodBadge = clean.isEmpty() ? "REC" : clean;
+    }
+
     public static void setVodMode(final boolean enabled) {
         vodMode = enabled;
         if (!enabled) {
+            vodBadge = "REC";
             pausedState = false;
             pendingSeekMs = -1L;
         }
@@ -2128,7 +2135,7 @@ public class TvVlcController {
                             showTopPillUi("PAUZA  •  " + fmtHmsMs(getPositionMs()), 2600);
                         } else {
                             mediaPlayer.play();
-                            lastStatus = vodMode ? "VLC: REC" : "VLC: LIVE";
+                            lastStatus = vodMode ? ("VLC: " + vodBadge) : "VLC: LIVE";
                             showTopPillUi("WZNOWIONO", 1800);
                         }
                         refreshDynamicInfobarUi();
@@ -2804,7 +2811,7 @@ public class TvVlcController {
         }
         String c = raw.trim().toLowerCase(Locale.ROOT);
         if (c.equals("h264") || c.equals("avc1") || c.contains("h264") || c.contains("mpeg-4 avc")) return "H.264";
-        if (c.equals("hevc") || c.equals("h265") || c.equals("hvc1") || c.equals("hev1") || c.contains("hevc") || c.contains("h.265") || c.contains("h265")) return "H.265/HEVC";
+        if (c.equals("hevc") || c.equals("h265") || c.equals("hvc1") || c.equals("hev1") || c.startsWith("dvhe") || c.startsWith("dvh1") || c.contains("dolby-vision") || c.contains("hevc") || c.contains("h.265") || c.contains("h265")) return "H.265/HEVC";
         if (c.equals("mpgv") || c.equals("mp2v") || c.equals("mpeg2") || c.contains("mpeg-1/2")) return "MPEG-2";
         if (c.equals("mp4v")) return "MPEG-4";
         if (c.equals("av01") || c.contains("av1")) return "AV1";
@@ -3283,6 +3290,10 @@ public class TvVlcController {
         });
     }
 
+    public static void stepTrackTab(final int delta) {
+        toggleTrackTab();
+    }
+
     public static void toggleTrackTab() {
         final Activity activity = getActivity();
         if (activity == null || !trackMenuOpen) return;
@@ -3688,7 +3699,7 @@ public class TvVlcController {
                 ibLiveBadge.setText("BUFOR");
                 ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, liveRad));
             } else if (vodMode) {
-                ibLiveBadge.setText("REC");
+                ibLiveBadge.setText(vodBadge);
                 ibLiveBadge.setBackground(makeRoundedBg(colAccent, 0, 0, liveRad));
             } else {
                 ibLiveBadge.setText("LIVE");
@@ -3773,7 +3784,7 @@ public class TvVlcController {
             if (stTxt.contains("BŁĄD")) { stBadge = "BŁĄD"; stBg = colError; stFg = Color.WHITE; }
             else if (pausedState) { stBadge = "PAUZA"; stBg = colWarning; stFg = Color.rgb(20, 16, 6); }
             else if (stTxt.contains("Bufor") || stTxt.contains("Łączenie")) { stBadge = "BUFOR"; stBg = colWarning; stFg = Color.rgb(20, 16, 6); }
-            else if (vodMode) { stBadge = "REC"; stBg = colAccent; stFg = Color.rgb(8, 18, 28); }
+            else if (vodMode) { stBadge = vodBadge; stBg = colAccent; stFg = Color.rgb(8, 18, 28); }
             setMetrixChip(aRef, mxBadgeStatus, stBadge, stBg, 0, stFg, true);
 
             boolean isGlassNow = "glass".equals(skinInfobarStyle);
@@ -4446,6 +4457,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DataReader;
@@ -4491,6 +4503,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
@@ -4689,16 +4702,24 @@ public class TvExoController {
     private static TextView trackTitleView;
     private static TextView tabAudioBtn;
     private static TextView tabSubBtn;
+    private static TextView tabVideoBtn;
     private static ScrollView trackScroll;
     private static LinearLayout trackListBox;
     private static final List<TrackItem> audioItems = new ArrayList<TrackItem>();
     private static final List<TrackItem> subItems = new ArrayList<TrackItem>();
+    private static final List<TrackItem> videoModeItems = new ArrayList<TrackItem>();
     private static final List<TextView> trackRowViews = new ArrayList<TextView>();
     private static volatile boolean trackMenuOpen = false;
     private static volatile boolean customAudioMode = false;
     private static volatile int pendingCustomAudioId = -1;
-    private static int trackTab = 0;      // 0 = Audio, 1 = Napisy
+    private static int trackTab = 0;      // 0 = Audio, 1 = Napisy, 2 = Wideo (DV/HDR)
     private static int trackSelIdx = 0;
+    private static volatile String hdrPlaybackMode = "auto";     // "auto" (DV/HDR) | "hdr10"
+    private static volatile String audioDecodeMode = "auto";     // "auto" (Passthrough/Atmos) | "pcm_ffmpeg"
+    private static volatile boolean currentStreamHasDv = false;
+    private static volatile int currentStreamDvProfile = -1;
+    private static volatile String pendingRestoreAudioId = null;
+    private static volatile String pendingRestoreSubId = null;
 
     // Lekki górny toast
     private static TextView topPill;
@@ -4806,6 +4827,7 @@ public class TvExoController {
     private static volatile String lastAtmosTag = "";
     private static volatile String sniffedHdrTag = "";
     private static volatile String sniffedAtmosTag = "";
+    private static final Set<String> sniffedAtmosTrackKeys = Collections.synchronizedSet(new HashSet<String>());
     private static volatile boolean sniffedBt2020 = false;
     private static volatile String mediaFormatHdrTag = "";
     private static volatile float lastBitrateMbps = 0f;
@@ -4822,6 +4844,10 @@ public class TvExoController {
 
 
     private static volatile boolean vodMode = false;
+    private static volatile String vodBadge = "REC";
+    private static volatile long vodLastProgressPosMs = -1L;
+    private static volatile long vodStallSinceMs = 0L;
+    private static volatile boolean vodTunnelFallbackUsed = false;
     private static volatile boolean pausedState = false;
     private static volatile long pendingSeekMs = -1L;
     private static volatile long lastPosMs = 0L;
@@ -5010,6 +5036,70 @@ public class TvExoController {
             uiHandler.postDelayed(this, 2000L);
         }
     };
+    private static final Runnable vodStallWatchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!active || !vodMode || exoPlayer == null || pausedState) {
+                vodStallSinceMs = 0L;
+                vodLastProgressPosMs = -1L;
+                return;
+            }
+            long nowMs = SystemClock.elapsedRealtime();
+            int st = exoPlayer.getPlaybackState();
+            if (st == Player.STATE_READY && hasBeenReady) {
+                long posMs = Math.max(0L, exoPlayer.getCurrentPosition());
+                long durMs = exoPlayer.getDuration();
+                boolean nearEnd = (durMs != C.TIME_UNSET && durMs > 0L && posMs >= durMs - 2500L);
+                if (!nearEnd && posMs == vodLastProgressPosMs) {
+                    if (vodStallSinceMs <= 0L) {
+                        vodStallSinceMs = nowMs;
+                    } else if ((nowMs - vodStallSinceMs) >= 5500L) {
+                        vodStallSinceMs = 0L;
+                        if (streamTunneled && !vodTunnelFallbackUsed) {
+                            vodTunnelFallbackUsed = true;
+                            final int genSnap = playbackGen;
+                            final String recUrl = currentUrl;
+                            final long resumeMs = posMs;
+                            Log.w(TAG, "VOD tunneled playback stalled at " + posMs + "ms -> switching to EXO HW");
+                            showTopPillUi("EXO: Przełączam plik na EXO HW (stabilny)", 2800);
+                            releaseExoPlayerUi();
+                            streamTunneled = false;
+                            pendingSeekMs = resumeMs;
+                            uiHandler.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (genSnap != playbackGen || !active || !recUrl.equals(currentUrl)) return;
+                                    try {
+                                        Activity act = getActivity();
+                                        if (act == null) return;
+                                        String[] ua = extractAuthAndCleanUrl(recUrl);
+                                        resetFpsAndCounters();
+                                        resetBitrateMeter(false);
+                                        ExoPlayer p = createExoPlayerUi(act, genSnap, false, ua[1], false, false, false, ua[0]);
+                                        p.setVideoSurfaceView(videoView);
+                                        p.setVolume(Math.max(0, Math.min(100, volume)) / 100.0f);
+                                        p.prepare();
+                                        p.play();
+                                    } catch (Throwable t) {
+                                        playbackState = -1;
+                                        lastStatus = "EXO BŁĄD: VOD_FALLBACK";
+                                        Log.e(TAG, "VOD HW fallback failed", t);
+                                    }
+                                }
+                            }, 250L);
+                            return;
+                        }
+                    }
+                } else {
+                    vodLastProgressPosMs = posMs;
+                    vodStallSinceMs = 0L;
+                }
+            } else {
+                vodStallSinceMs = 0L;
+            }
+            uiHandler.postDelayed(this, 2000L);
+        }
+    };
 
     private static void resetBitrateMeter(boolean burstMode) {
         synchronized (bitrateLock) {
@@ -5142,10 +5232,49 @@ public class TvExoController {
         });
     }
 
+    private static String audioTrackAtmosSig(Format fmt) {
+        if (fmt == null) return "";
+        String mime = fmt.sampleMimeType != null ? fmt.sampleMimeType.trim().toLowerCase(Locale.ROOT) : "";
+        String lang = (fmt.language != null && !"und".equalsIgnoreCase(fmt.language.trim()))
+                ? fmt.language.trim().toLowerCase(Locale.ROOT) : "";
+        return mime + "|" + fmt.channelCount + "|" + fmt.sampleRate + "|" + lang;
+    }
+
+    private static boolean isTrackSniffedAtmos(Format fmt) {
+        if (fmt == null) return false;
+        if (fmt.id != null && !fmt.id.isEmpty() && sniffedAtmosTrackKeys.contains("id:" + fmt.id)) {
+            return true;
+        }
+        String sig = audioTrackAtmosSig(fmt);
+        if (!sig.isEmpty() && sniffedAtmosTrackKeys.contains("sig:" + sig)) {
+            return true;
+        }
+        return false;
+    }
+
     private static void publishSniffedAtmos(final int gen) {
-        if (gen != playbackGen || !sniffedAtmosTag.isEmpty()) return;
-        sniffedAtmosTag = "ATMOS";
-        Log.i(TAG, "Live bitstream Dolby Atmos (JOC) detected");
+        publishSniffedAtmosForFormat(gen, null);
+    }
+
+    private static void publishSniffedAtmosForFormat(final int gen, final Format fmt) {
+        if (gen != playbackGen) return;
+        boolean added = false;
+        if (fmt != null) {
+            if (fmt.id != null && !fmt.id.isEmpty()) {
+                if (sniffedAtmosTrackKeys.add("id:" + fmt.id)) added = true;
+            }
+            String sig = audioTrackAtmosSig(fmt);
+            if (!sig.isEmpty()) {
+                if (sniffedAtmosTrackKeys.add("sig:" + sig)) added = true;
+            }
+        } else {
+            if (sniffedAtmosTag.isEmpty()) {
+                sniffedAtmosTag = "ATMOS";
+                added = true;
+            }
+        }
+        if (!added) return;
+        Log.i(TAG, "Live bitstream Dolby Atmos detected (track=" + (fmt != null ? (fmt.id + "/" + fmt.sampleMimeType) : "ts") + ")");
         uiHandler.post(new Runnable() {
             @Override
             public void run() {
@@ -5347,6 +5476,23 @@ public class TvExoController {
         return best;
     }
 
+    private static int parseDvProfile(String codecs) {
+        if (codecs == null || codecs.isEmpty()) return -1;
+        String low = codecs.trim().toLowerCase(Locale.ROOT);
+        if (!(low.startsWith("dvhe.") || low.startsWith("dvh1.") || low.startsWith("dav1.")
+                || low.startsWith("dvav.") || low.startsWith("dva1."))) {
+            return -1;
+        }
+        String[] parts = low.split("\\.");
+        if (parts.length >= 2) {
+            try {
+                return Integer.parseInt(parts[1]);
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
     private static boolean inspectEac3BufferForAtmos(byte[] buf, int len) {
         if (buf == null || len < 16) return false;
         int limit = len - 8;
@@ -5355,23 +5501,60 @@ public class TvExoController {
                 int frmsiz = (((buf[i + 2] & 0x07) << 8) | (buf[i + 3] & 0xFF));
                 int frameLen = (frmsiz + 1) * 2;
                 int bsid = (buf[i + 5] >> 3) & 0x1F;
-                if (bsid == 16 && frameLen >= 16 && frameLen <= 4096) {
+                if (bsid >= 11 && bsid <= 16 && frameLen >= 16 && frameLen <= 4096) {
                     int frameEnd = Math.min(len, i + frameLen);
+                    // Skanowanie kontenera EMDF (0x5838 + OAMD/JOC payloadId 14/11) na wszystkich 8 przesunięciach bitowych
                     for (int j = i + 6; j + 6 <= frameEnd; j++) {
-                        if ((buf[j] & 0xFF) == 0x58 && (buf[j + 1] & 0xFF) == 0x38) {
-                            int cLen = ((buf[j + 2] & 0xFF) << 8) | (buf[j + 3] & 0xFF);
-                            if (cLen >= 4 && cLen <= frameLen) {
-                                int b4 = buf[j + 4] & 0xFF;
-                                int b5 = buf[j + 5] & 0xFF;
-                                int emdfVer = (b4 >> 6) & 0x03;
-                                int payloadId = ((b4 & 0x07) << 2) | ((b5 >> 6) & 0x03);
-                                if (emdfVer == 0 && (payloadId == 14 || payloadId == 11)) {
-                                    return true;
+                        long b0 = buf[j] & 0xFFL;
+                        long b1 = buf[j + 1] & 0xFFL;
+                        long b2 = buf[j + 2] & 0xFFL;
+                        long b3 = buf[j + 3] & 0xFFL;
+                        long b4 = buf[j + 4] & 0xFFL;
+                        long b5 = buf[j + 5] & 0xFFL;
+                        long b6 = (j + 6 < frameEnd) ? (buf[j + 6] & 0xFFL) : 0L;
+                        long w = (b0 << 48) | (b1 << 40) | (b2 << 32) | (b3 << 24) | (b4 << 16) | (b5 << 8) | b6;
+                        int remBytes = frameEnd - j;
+                        for (int s = 0; s < 8; s++) {
+                            int sync = (int) ((w >>> (40 - s)) & 0xFFFFL);
+                            if (sync == 0x5838) {
+                                int cLen = (int) ((w >>> (24 - s)) & 0xFFFFL);
+                                if (cLen >= 4 && cLen <= remBytes) {
+                                    int v4 = (int) ((w >>> (16 - s)) & 0xFFL);
+                                    int v5 = (int) ((w >>> (8 - s)) & 0xFFL);
+                                    int emdfVer = (v4 >> 6) & 0x03;
+                                    int keyId = (v4 >> 3) & 0x07;
+                                    int payloadId = ((v4 & 0x07) << 2) | ((v5 >> 6) & 0x03);
+                                    if (emdfVer == 0 && keyId == 0 && (payloadId == 14 || payloadId == 11)) {
+                                        return true;
+                                    }
                                 }
                             }
                         }
                     }
                     i += Math.max(2, frameLen - 2);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean inspectTrueHdBufferForAtmos(byte[] buf, int len) {
+        if (buf == null || len < 16) return false;
+        int limit = len - 16;
+        for (int i = 0; i <= limit; i++) {
+            // FBA (Dolby TrueHD) major sync word: F8 72 6F BA, signature B7 52 at +8..+9
+            if ((buf[i] & 0xFF) == 0xF8
+                    && (buf[i + 1] & 0xFF) == 0x72
+                    && (buf[i + 2] & 0xFF) == 0x6F
+                    && (buf[i + 3] & 0xFF) == 0xBA
+                    && (buf[i + 8] & 0xFF) == 0xB7
+                    && (buf[i + 9] & 0xFF) == 0x52) {
+                int numSubstreams = (buf[i + 13] >> 4) & 0x0F;
+                int extSubInfo = buf[i + 14] & 0x03;
+                int substreamInfo = buf[i + 15] & 0xFF;
+                // TrueHD Atmos niesie 4 substreamy (16-ch FBA presentation) / extended substream info
+                if (numSubstreams >= 4 || (numSubstreams >= 3 && (extSubInfo != 0 || (substreamInfo & 0x80) != 0))) {
+                    return true;
                 }
             }
         }
@@ -5845,10 +6028,12 @@ public class TvExoController {
     private static class HdrFixingExtractor implements Extractor {
         private final Extractor delegate;
         private final int gen;
+        private final boolean allowVideoPatch;
 
-        HdrFixingExtractor(Extractor delegate, int gen) {
+        HdrFixingExtractor(Extractor delegate, int gen, boolean allowVideoPatch) {
             this.delegate = delegate;
             this.gen = gen;
+            this.allowVideoPatch = allowVideoPatch;
         }
 
         @Override
@@ -5858,7 +6043,7 @@ public class TvExoController {
 
         @Override
         public void init(ExtractorOutput output) {
-            delegate.init(new HdrFixingExtractorOutput(output, gen));
+            delegate.init(new HdrFixingExtractorOutput(output, gen, allowVideoPatch));
         }
 
         @Override
@@ -5885,17 +6070,19 @@ public class TvExoController {
     private static class HdrFixingExtractorOutput implements ExtractorOutput {
         private final ExtractorOutput delegate;
         private final int gen;
+        private final boolean allowVideoPatch;
 
-        HdrFixingExtractorOutput(ExtractorOutput delegate, int gen) {
+        HdrFixingExtractorOutput(ExtractorOutput delegate, int gen, boolean allowVideoPatch) {
             this.delegate = delegate;
             this.gen = gen;
+            this.allowVideoPatch = allowVideoPatch;
         }
 
         @Override
         public TrackOutput track(int id, int type) {
             TrackOutput out = delegate.track(id, type);
             if (type == C.TRACK_TYPE_VIDEO || type == C.TRACK_TYPE_AUDIO) {
-                return new HdrFixingTrackOutput(out, type, gen);
+                return new HdrFixingTrackOutput(out, type, gen, allowVideoPatch);
             }
             return out;
         }
@@ -5915,9 +6102,11 @@ public class TvExoController {
         private final TrackOutput delegate;
         private final int trackType;
         private final int gen;
+        private final boolean allowVideoPatch;
         private Format lastOriginalFormat = null;
         private boolean isHevcVideo = false;
         private boolean isEac3Audio = false;
+        private boolean isTrueHdAudio = false;
         private int detectedTransfer = Format.NO_VALUE;
         private String detectedHdrTag = "";
         private boolean formatAlreadyHasHdr = false;
@@ -5933,13 +6122,16 @@ public class TvExoController {
         private final byte[] nalBuf = new byte[1024];
         private int nalFilled = 0;
 
-        private final byte[] audioBuf = new byte[4096];
+        private final byte[] audioBuf = new byte[8192];
         private int audioFilled = 0;
+        private final byte[] readScratch = new byte[4096];
+        private final ParsableByteArray scratchPba = new ParsableByteArray();
 
-        HdrFixingTrackOutput(TrackOutput delegate, int trackType, int gen) {
+        HdrFixingTrackOutput(TrackOutput delegate, int trackType, int gen, boolean allowVideoPatch) {
             this.delegate = delegate;
             this.trackType = trackType;
             this.gen = gen;
+            this.allowVideoPatch = allowVideoPatch;
         }
 
         private Format buildUpgradedFormat(Format base, int transfer) {
@@ -6047,18 +6239,21 @@ public class TvExoController {
             }
         }
 
-        private void scanEac3Audio(byte[] arr, int start, int end) {
+        private void scanAtmosAudio(byte[] arr, int start, int end) {
             int take = Math.min(end - start, audioBuf.length - audioFilled);
             if (take > 0) {
                 System.arraycopy(arr, start, audioBuf, audioFilled, take);
                 audioFilled += take;
             }
-            if (audioFilled >= 2048 || take < (end - start)) {
-                if (inspectEac3BufferForAtmos(audioBuf, audioFilled)) {
-                    publishSniffedAtmos(gen);
+            if (audioFilled >= 1024 || take < (end - start)) {
+                boolean found = isTrueHdAudio
+                        ? inspectTrueHdBufferForAtmos(audioBuf, audioFilled)
+                        : inspectEac3BufferForAtmos(audioBuf, audioFilled);
+                if (found) {
+                    publishSniffedAtmosForFormat(gen, lastOriginalFormat);
                     scanStopped = true;
-                } else {
-                    int keep = Math.min(256, audioFilled);
+                } else if (audioFilled >= 4096 || take < (end - start)) {
+                    int keep = Math.min(512, audioFilled);
                     System.arraycopy(audioBuf, audioFilled - keep, audioBuf, 0, keep);
                     audioFilled = keep;
                 }
@@ -6071,6 +6266,40 @@ public class TvExoController {
             if (gen == playbackGen && format != null) {
                 if (trackType == C.TRACK_TYPE_VIDEO) {
                     String mime = format.sampleMimeType != null ? format.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                    String codecs = format.codecs != null ? format.codecs.toLowerCase(Locale.ROOT) : "";
+                    boolean isDvFormat = mime.contains("dolby-vision")
+                            || codecs.startsWith("dvhe") || codecs.startsWith("dvh1")
+                            || codecs.startsWith("dav1") || codecs.startsWith("dvav") || codecs.startsWith("dva1");
+                    if (isDvFormat) {
+                        currentStreamHasDv = true;
+                        int dvProf = parseDvProfile(codecs);
+                        if (dvProf > 0) {
+                            currentStreamDvProfile = dvProf;
+                        }
+                        // Jeśli użytkownik wybrał wymuszenie HDR10 (dozwolone dla hybrydowych profili DV != 5),
+                        // przepisujemy początkowy Format na bazowy HEVC/AV1/AVC + BT.2020/ST2084 przed pierwszą próbką
+                        if ("hdr10".equals(hdrPlaybackMode) && currentStreamDvProfile != 5) {
+                            String baseMime = "video/hevc";
+                            if (codecs.startsWith("dav1")) baseMime = "video/av01";
+                            else if (codecs.startsWith("dvav") || codecs.startsWith("dva1")) baseMime = "video/avc";
+                            ColorInfo baseCi = format.colorInfo;
+                            ColorInfo.Builder cb = (baseCi != null) ? baseCi.buildUpon() : new ColorInfo.Builder();
+                            if (baseCi == null || baseCi.colorSpace == Format.NO_VALUE) cb.setColorSpace(C.COLOR_SPACE_BT2020);
+                            if (baseCi == null || baseCi.colorRange == Format.NO_VALUE) cb.setColorRange(C.COLOR_RANGE_LIMITED);
+                            if (baseCi == null || baseCi.colorTransfer == Format.NO_VALUE) cb.setColorTransfer(C.COLOR_TRANSFER_ST2084);
+                            Format hdr10Fmt = format.buildUpon()
+                                    .setSampleMimeType(baseMime)
+                                    .setCodecs(null)
+                                    .setColorInfo(cb.build())
+                                    .build();
+                            formatAlreadyHasHdr = true;
+                            scanStopped = true;
+                            Log.i(TAG, "HdrFixingTrackOutput: DV (profile=" + currentStreamDvProfile
+                                    + ") forced to HDR10 -> mime=" + baseMime);
+                            delegate.format(hdr10Fmt);
+                            return;
+                        }
+                    }
                     isHevcVideo = mime.contains("hevc") || mime.contains("h265") || mime.contains("dolby-vision");
                     if (format.colorInfo != null) {
                         int ct = format.colorInfo.colorTransfer;
@@ -6085,7 +6314,7 @@ public class TvExoController {
                             sniffedBt2020 = true;
                         }
                     }
-                    if (!isHevcVideo) {
+                    if (!allowVideoPatch || !isHevcVideo) {
                         scanStopped = true;
                     } else if (!formatAlreadyHasHdr) {
                         if (format.initializationData != null) {
@@ -6112,11 +6341,14 @@ public class TvExoController {
                     }
                 } else if (trackType == C.TRACK_TYPE_AUDIO) {
                     String mime = format.sampleMimeType != null ? format.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                    String codecs = format.codecs != null ? format.codecs.toLowerCase(Locale.ROOT) : "";
+                    String lbl = format.label != null ? format.label.toLowerCase(Locale.ROOT) : "";
                     isEac3Audio = mime.contains("eac3");
-                    if (mime.contains("eac3-joc")) {
-                        publishSniffedAtmos(gen);
+                    isTrueHdAudio = mime.contains("true-hd") || codecs.startsWith("mlpa");
+                    if (mime.contains("eac3-joc") || codecs.contains("ec+3") || codecs.contains("joc") || lbl.contains("atmos")) {
+                        publishSniffedAtmosForFormat(gen, format);
                         scanStopped = true;
-                    } else if (!isEac3Audio) {
+                    } else if (!isEac3Audio && !isTrueHdAudio) {
                         scanStopped = true;
                     }
                 }
@@ -6126,6 +6358,23 @@ public class TvExoController {
 
         @Override
         public int sampleData(DataReader input, int length, boolean allowEndOfInput, int sampleDataPart) throws IOException {
+            if (!scanStopped && gen == playbackGen && trackType == C.TRACK_TYPE_AUDIO
+                    && (isEac3Audio || isTrueHdAudio) && length > 0) {
+                int toRead = Math.min(length, readScratch.length);
+                int bytesRead = input.read(readScratch, 0, toRead);
+                if (bytesRead == C.RESULT_END_OF_INPUT) {
+                    if (allowEndOfInput) {
+                        return C.RESULT_END_OF_INPUT;
+                    }
+                    throw new EOFException();
+                }
+                if (bytesRead > 0) {
+                    scanAtmosAudio(readScratch, 0, bytesRead);
+                    scratchPba.reset(readScratch, bytesRead);
+                    delegate.sampleData(scratchPba, bytesRead, sampleDataPart);
+                }
+                return bytesRead;
+            }
             return delegate.sampleData(input, length, allowEndOfInput, sampleDataPart);
         }
 
@@ -6135,10 +6384,10 @@ public class TvExoController {
                 int pos = data.getPosition();
                 byte[] arr = data.getData();
                 int end = Math.min(arr.length, pos + length);
-                if (trackType == C.TRACK_TYPE_VIDEO && (isHevcVideo || lastOriginalFormat == null)) {
+                if (trackType == C.TRACK_TYPE_VIDEO && allowVideoPatch && (isHevcVideo || lastOriginalFormat == null)) {
                     scanHevcAnnexB(arr, pos, end);
-                } else if (trackType == C.TRACK_TYPE_AUDIO && isEac3Audio) {
-                    scanEac3Audio(arr, pos, end);
+                } else if (trackType == C.TRACK_TYPE_AUDIO && (isEac3Audio || isTrueHdAudio)) {
+                    scanAtmosAudio(arr, pos, end);
                 }
             }
             delegate.sampleData(data, length, sampleDataPart);
@@ -6168,9 +6417,9 @@ public class TvExoController {
                                 + detectedTransfer + " (" + detectedHdrTag + ")");
                         delegate.format(upgraded);
                     }
-                } else if (trackType == C.TRACK_TYPE_AUDIO && !scanStopped && isEac3Audio) {
+                } else if (trackType == C.TRACK_TYPE_AUDIO && !scanStopped && (isEac3Audio || isTrueHdAudio)) {
                     audioFramesScanned++;
-                    if (audioFramesScanned >= 45) {
+                    if (audioFramesScanned >= 90) {
                         scanStopped = true;
                     }
                 }
@@ -6183,7 +6432,16 @@ public class TvExoController {
         if (raw == null || raw.length == 0) return raw;
         Extractor[] wrapped = new Extractor[raw.length];
         for (int i = 0; i < raw.length; i++) {
-            wrapped[i] = (raw[i] != null) ? new HdrFixingExtractor(raw[i], gen) : null;
+            if (raw[i] == null) {
+                wrapped[i] = null;
+            } else {
+                // Modyfikacja formatu wideo HEVC (BT.2020/HLG/PQ) dotyczy wyłącznie strumieni MPEG-TS;
+                // kontenery VOD (MKV/MP4/AVI) mają kompletne metadane i w trybie Tunneled nie mogą mieć podmienianego Format na keyframe!
+                String clsName = raw[i].getClass().getSimpleName();
+                boolean isTsExt = clsName != null && clsName.toLowerCase(Locale.ROOT).contains("ts");
+                boolean allowVideoPatch = (!vodMode) || isTsExt;
+                wrapped[i] = new HdrFixingExtractor(raw[i], gen, allowVideoPatch);
+            }
         }
         return wrapped;
     }
@@ -6294,7 +6552,7 @@ public class TvExoController {
                         }
                         if (verified > 1.0 && Math.abs(verified - measuredVideoFps) > 0.25) {
                             measuredVideoFps = verified;
-                            if (active && inFullscreen) {
+                            if (active && inFullscreen && !streamTunneled) {
                                 applyRefreshRateSyncUi(getActivity());
                             }
                             if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
@@ -7142,6 +7400,7 @@ public class TvExoController {
         sb.append(" • ").append(isSw ? "SW" : "HW").append("(")
                 .append(streamTunneled ? "EXO TUN" : "EXO");
         if (!decShort.isEmpty()) sb.append("/").append(decShort);
+        if ("pcm_ffmpeg".equals(audioDecodeMode)) sb.append("/PCM");
         sb.append(") • ").append(ibSourceTag);
         appendAllDecoderPings(sb);
         return sb;
@@ -7551,9 +7810,15 @@ public class TvExoController {
         return topHudBar != null && topHudBar.getVisibility() == View.VISIBLE;
     }
 
+    public static void setVodBadge(final String badge) {
+        String clean = (badge != null) ? badge.trim().toUpperCase(Locale.ROOT) : "";
+        vodBadge = clean.isEmpty() ? "REC" : clean;
+    }
+
     public static void setVodMode(final boolean enabled) {
         vodMode = enabled;
         if (!enabled) {
+            vodBadge = "REC";
             pausedState = false;
             pendingSeekMs = -1L;
         }
@@ -7687,7 +7952,7 @@ public class TvExoController {
                             showTopPillUi("PAUZA  •  " + fmtHmsMs(getPositionMs()), 2600);
                         } else {
                             exoPlayer.play();
-                            lastStatus = vodMode ? "EXO: REC" : "EXO: LIVE";
+                            lastStatus = vodMode ? ("EXO: " + vodBadge) : "EXO: LIVE";
                             showTopPillUi("WZNOWIONO", 1800);
                         }
                         refreshDynamicInfobarUi();
@@ -7732,8 +7997,8 @@ public class TvExoController {
         if (detected > 1.0 && detected < 240.0) {
             return detected;
         }
-        // Fallback wyłącznie do przełączania odświeżania HDMI (europejski DVB na Enigma2 to 25/50 Hz)
-        if (lastVideoW > 0 && lastVideoH > 0) {
+        // Fallback wyłącznie dla europejskiego DVB live (nie dla plików VOD/MKV, które mają np. 23.976/24 fps)
+        if (!vodMode && lastVideoW > 0 && lastVideoH > 0) {
             return 25.0;
         }
         return 0.0;
@@ -7744,6 +8009,11 @@ public class TvExoController {
             return;
         }
         if ("off".equals(afrMode) || !autoRefreshRate) {
+            return;
+        }
+        // W trybie EXO TUNNELED późna zmiana trybu HDMI (>2.5s po starcie) potrafi zamrozić tunelowany potok A/V
+        if (streamTunneled && hasBeenReady && firstReadyElapsedMs > 0L
+                && (SystemClock.elapsedRealtime() - firstReadyElapsedMs) > 2500L) {
             return;
         }
         boolean force50 = "force_50hz".equals(afrMode);
@@ -8161,8 +8431,17 @@ public class TvExoController {
         tabSubBtn.setGravity(Gravity.CENTER);
         tabSubBtn.setPadding(dp(a, 10), dp(a, 8), dp(a, 10), dp(a, 8));
         LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tsLp.setMargins(dp(a, 6), 0, 0, 0);
+        tsLp.setMargins(dp(a, 4), 0, dp(a, 4), 0);
         tabsRow.addView(tabSubBtn, tsLp);
+
+        tabVideoBtn = makeTv(a, 14.0f, Color.WHITE, true);
+        tabVideoBtn.setGravity(Gravity.CENTER);
+        tabVideoBtn.setPadding(dp(a, 8), dp(a, 8), dp(a, 8), dp(a, 8));
+        tabVideoBtn.setText("WIDEO (DV/HDR)");
+        tabVideoBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tvLp.setMargins(dp(a, 4), 0, 0, 0);
+        tabsRow.addView(tabVideoBtn, tvLp);
 
         trackPanel.addView(tabsRow, tabsLp);
 
@@ -8183,7 +8462,7 @@ public class TvExoController {
         ftLp.setMargins(0, dp(a, 10), 0, 0);
         trackPanel.addView(footer, ftLp);
 
-        FrameLayout.LayoutParams tpLp = new FrameLayout.LayoutParams(dp(a, 540), ViewGroup.LayoutParams.WRAP_CONTENT);
+        FrameLayout.LayoutParams tpLp = new FrameLayout.LayoutParams(dp(a, 600), ViewGroup.LayoutParams.WRAP_CONTENT);
         tpLp.gravity = Gravity.CENTER;
         content.addView(trackPanel, tpLp);
 
@@ -8255,6 +8534,9 @@ public class TvExoController {
     private static void releaseExoPlayerUi() {
         uiHandler.removeCallbacks(fpsVerifyRunnable);
         uiHandler.removeCallbacks(hlsStallWatchdogRunnable);
+        uiHandler.removeCallbacks(vodStallWatchdogRunnable);
+        vodStallSinceMs = 0L;
+        vodLastProgressPosMs = -1L;
         bufferingSinceMs = 0L;
         abortActiveHttpSourcesAsync();
         if (exoPlayer != null) {
@@ -8412,26 +8694,33 @@ public class TvExoController {
                 .build();
         trackSelector.setParameters(tsp);
 
+        int extAudioMode = "pcm_ffmpeg".equals(audioDecodeMode)
+                ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
         DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(activity)
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setExtensionRendererMode(extAudioMode)
                 .setEnableDecoderFallback(true);
 
-        int minBuf = isHls ? 6000 : (isE2iProxy ? 3500 : 1500);
-        int maxBuf = isHls ? 30000 : (isE2iProxy ? 7500 : 10000);
-        int playBuf = isHls ? 2000 : (isE2iProxy ? 1500 : 1000);
-        int rebuf = isHls ? 2500 : (isE2iProxy ? 2000 : 1500);
-        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+        int minBuf = vodMode ? 15000 : (isHls ? 6000 : (isE2iProxy ? 3500 : 1500));
+        int maxBuf = vodMode ? 45000 : (isHls ? 30000 : (isE2iProxy ? 7500 : 10000));
+        int playBuf = vodMode ? 2500 : (isHls ? 2000 : (isE2iProxy ? 1500 : 1000));
+        int rebuf = vodMode ? 4000 : (isHls ? 2500 : (isE2iProxy ? 2000 : 1500));
+        DefaultLoadControl.Builder lcBuilder = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(minBuf, maxBuf, playBuf, rebuf)
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build();
+                .setTargetBufferBytes(C.LENGTH_UNSET)
+                .setPrioritizeTimeOverSizeThresholds(true);
+        if (vodMode) {
+            lcBuilder.setBackBuffer(5000, false);
+        }
+        DefaultLoadControl loadControl = lcBuilder.build();
 
         String uaStr = isHls
                 ? "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                 : "EnigmaTV-ExoPlayer";
         final DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setUserAgent(uaStr)
-                .setConnectTimeoutMs(isE2iProxy ? 12000 : (isHls ? 10000 : 6000))
-                .setReadTimeoutMs(isE2iProxy ? 28000 : (isHls ? 15000 : 8000))
+                .setConnectTimeoutMs(vodMode ? 15000 : (isE2iProxy ? 12000 : (isHls ? 10000 : 6000)))
+                .setReadTimeoutMs(vodMode ? 30000 : (isE2iProxy ? 28000 : (isHls ? 15000 : 8000)))
                 .setAllowCrossProtocolRedirects(true)
                 .setTransferListener(createNetworkTransferListener(gen));
         Map<String, String> headers = new HashMap<String, String>();
@@ -8491,11 +8780,17 @@ public class TvExoController {
         DefaultMediaSourceFactory mediaSourceFactory =
                 new DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory);
 
+        AudioAttributes audioAttrs = new AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(vodMode ? C.AUDIO_CONTENT_TYPE_MOVIE : C.AUDIO_CONTENT_TYPE_UNKNOWN)
+                .build();
+
         ExoPlayer player = new ExoPlayer.Builder(activity)
                 .setRenderersFactory(renderersFactory)
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(mediaSourceFactory)
+                .setAudioAttributes(audioAttrs, false)
                 .build();
 
         setPlayerSourceUi(player, cleanUrl, isHls, dataSourceFactory);
@@ -8523,7 +8818,7 @@ public class TvExoController {
                         firstReadyElapsedMs = SystemClock.elapsedRealtime();
                     }
                     playbackState = 2;
-                    lastStatus = pausedState ? "EXO: PAUZA" : (vodMode ? "EXO: REC" : "EXO: LIVE");
+                    lastStatus = pausedState ? "EXO: PAUZA" : (vodMode ? ("EXO: " + vodBadge) : "EXO: LIVE");
                     if (pendingSeekMs > 0L && exoPlayer != null) {
                         long targetMs = pendingSeekMs;
                         pendingSeekMs = -1L;
@@ -8538,6 +8833,10 @@ public class TvExoController {
                     if (isHls && !vodMode) {
                         uiHandler.removeCallbacks(hlsStallWatchdogRunnable);
                         uiHandler.postDelayed(hlsStallWatchdogRunnable, 2000L);
+                    }
+                    if (vodMode) {
+                        uiHandler.removeCallbacks(vodStallWatchdogRunnable);
+                        uiHandler.postDelayed(vodStallWatchdogRunnable, 2500L);
                     }
                     if (active && inFullscreen) {
                         applyRefreshRateSyncUi(getActivity());
@@ -8572,7 +8871,7 @@ public class TvExoController {
                 if (isPlaying) {
                     pausedState = false;
                     playbackState = 2;
-                    lastStatus = vodMode ? "EXO: REC" : "EXO: LIVE";
+                    lastStatus = vodMode ? ("EXO: " + vodBadge) : "EXO: LIVE";
                 }
             }
 
@@ -8654,8 +8953,67 @@ public class TvExoController {
             @Override
             public void onTracksChanged(Tracks tracks) {
                 if (gen != playbackGen) return;
+                if ((pendingRestoreAudioId != null || pendingRestoreSubId != null) && exoPlayer != null && tracks != null) {
+                    String wantAudio = pendingRestoreAudioId;
+                    String wantSub = pendingRestoreSubId;
+                    pendingRestoreAudioId = null;
+                    pendingRestoreSubId = null;
+                    try {
+                        TrackSelectionParameters.Builder b = exoPlayer.getTrackSelectionParameters().buildUpon();
+                        boolean changed = false;
+                        if (wantAudio != null) {
+                            if ("__OFF__".equals(wantAudio)) {
+                                b.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
+                                b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true);
+                                changed = true;
+                            } else if (!wantAudio.isEmpty()) {
+                                for (Tracks.Group grp : tracks.getGroups()) {
+                                    if (grp.getType() != C.TRACK_TYPE_AUDIO) continue;
+                                    for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                                        Format f = grp.getTrackFormat(tIdx);
+                                        if (f != null && wantAudio.equals(f.id) && grp.isTrackSupported(tIdx)) {
+                                            b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false);
+                                            b.setOverrideForType(new TrackSelectionOverride(grp.getMediaTrackGroup(), tIdx));
+                                            changed = true;
+                                            break;
+                                        }
+                                    }
+                                    if (changed) break;
+                                }
+                            }
+                        }
+                        if (wantSub != null) {
+                            if ("__OFF__".equals(wantSub)) {
+                                b.clearOverridesOfType(C.TRACK_TYPE_TEXT);
+                                b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true);
+                                changed = true;
+                            } else if (!wantSub.isEmpty()) {
+                                for (Tracks.Group grp : tracks.getGroups()) {
+                                    if (grp.getType() != C.TRACK_TYPE_TEXT) continue;
+                                    for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                                        Format f = grp.getTrackFormat(tIdx);
+                                        if (f != null && wantSub.equals(f.id) && grp.isTrackSupported(tIdx)) {
+                                            b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false);
+                                            b.setOverrideForType(new TrackSelectionOverride(grp.getMediaTrackGroup(), tIdx));
+                                            changed = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (changed) {
+                            exoPlayer.setTrackSelectionParameters(b.build());
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "restore track overrides failed", t);
+                    }
+                }
                 if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                     refreshDynamicInfobarUi();
+                }
+                if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE) {
+                    refreshTopHudUi();
                 }
             }
 
@@ -8680,6 +9038,9 @@ public class TvExoController {
                     lastVideoFormat = format;
                     if (format.frameRate > 1.0f && format.frameRate < 240.0f) {
                         lastVideoFps = snapStandardFps((double) format.frameRate);
+                        if (active && inFullscreen) {
+                            applyRefreshRateSyncUi(getActivity());
+                        }
                     }
                     if (format.width > 0 && format.height > 0 && lastVideoW <= 0) {
                         lastVideoW = format.width;
@@ -8851,10 +9212,16 @@ public class TvExoController {
     private static String mapMimeCodec(String mime, String codecs) {
         String m = mime != null ? mime.trim().toLowerCase(Locale.ROOT) : "";
         String c = codecs != null ? codecs.trim().toLowerCase(Locale.ROOT) : "";
+        if (m.contains("dolby-vision") || c.startsWith("dvhe") || c.startsWith("dvh1")
+                || c.startsWith("dav1") || c.startsWith("dvav") || c.startsWith("dva1")) {
+            if (c.startsWith("dav1")) return "AV1";
+            if (c.startsWith("dvav") || c.startsWith("dva1")) return "H.264";
+            return "H.265/HEVC";
+        }
         if (m.contains("avc") || c.startsWith("avc")) return "H.264";
         if (m.contains("hevc") || c.startsWith("hvc") || c.startsWith("hev")) return "H.265/HEVC";
         if (m.contains("mp2v") || m.contains("mpeg2")) return "MPEG-2";
-        if (m.contains("mp4v")) return "MPEG-4";
+        if (m.contains("mp4v") || m.contains("xvid") || m.contains("divx")) return "MPEG-4";
         if (m.contains("av01")) return "AV1";
         if (m.contains("vp9")) return "VP9";
         if (m.equals("audio/ac3") || c.startsWith("ac-3")) return "AC3";
@@ -8867,8 +9234,15 @@ public class TvExoController {
         if (m.contains("mp4a") || m.contains("aac")) return "AAC";
         if (m.contains("dts")) return "DTS";
         if (m.contains("opus")) return "OPUS";
+        if (m.contains("flac")) return "FLAC";
         if (m.contains("dvbsubs")) return "DVB Sub";
-        if (m.contains("ttml") || m.contains("cea") || m.contains("vtt") || m.contains("subrip")) return "Subtitles";
+        if (m.contains("subrip")) return "SRT";
+        if (m.contains("x-ssa") || m.contains("ass")) return "ASS/SSA";
+        if (m.contains("pgs")) return "PGS";
+        if (m.contains("vobsub")) return "VobSub";
+        if (m.contains("vtt")) return "WebVTT";
+        if (m.contains("ttml")) return "TTML";
+        if (m.contains("cea")) return "CC";
         if (!m.isEmpty() && m.contains("/")) {
             return m.substring(m.indexOf('/') + 1).toUpperCase(Locale.ROOT);
         }
@@ -8960,6 +9334,14 @@ public class TvExoController {
                     StringBuilder extra = new StringBuilder();
                     String ac = mapMimeCodec(fmt.sampleMimeType, fmt.codecs);
                     if (!ac.isEmpty()) extra.append(ac);
+                    String aM = fmt.sampleMimeType != null ? fmt.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                    String aC = fmt.codecs != null ? fmt.codecs.toLowerCase(Locale.ROOT) : "";
+                    String aL = fmt.label != null ? fmt.label.toLowerCase(Locale.ROOT) : "";
+                    if (aM.contains("eac3-joc") || aC.contains("ec+3") || aC.contains("joc")
+                            || aL.contains("atmos") || isTrackSniffedAtmos(fmt)) {
+                        if (extra.length() > 0) extra.append(" ");
+                        extra.append("Atmos");
+                    }
                     String ch = channelsTag(fmt.channelCount);
                     if (!ch.isEmpty()) {
                         if (extra.length() > 0) extra.append(" ");
@@ -9001,6 +9383,11 @@ public class TvExoController {
         } else {
             audioItems.add(new TrackItem(-1, -1, "Wyłącz dźwięk (brak ścieżki)", !anyAudioSelected, true));
         }
+        if (!customAudioMode) {
+            boolean isPcm = "pcm_ffmpeg".equals(audioDecodeMode);
+            audioItems.add(new TrackItem(-100, 0, "[TRYB] Audio: Auto (Passthrough / Atmos)", !isPcm, true));
+            audioItems.add(new TrackItem(-100, 1, "[TRYB] Audio: PCM (FFmpeg — bez Atmos)", isPcm, true));
+        }
 
         if (foundSubs.isEmpty()) {
             subItems.add(new TrackItem(-1, -1, "Brak ścieżek napisów w strumieniu", false, false));
@@ -9008,6 +9395,128 @@ public class TvExoController {
             subItems.add(new TrackItem(-1, -1, "Wyłącz napisy", !anySubSelected, true));
             subItems.addAll(foundSubs);
         }
+
+        videoModeItems.clear();
+        if (currentStreamHasDv) {
+            if (currentStreamDvProfile == 5) {
+                videoModeItems.add(new TrackItem(-200, 0, "Auto — Dolby Vision (Profil 5)", true, true));
+                videoModeItems.add(new TrackItem(-200, -1, "HDR10 niedostępny (Profil 5 bez warstwy HDR10)", false, false));
+            } else {
+                boolean isHdr10 = "hdr10".equals(hdrPlaybackMode);
+                String profTag = (currentStreamDvProfile > 0) ? (" (Profil " + currentStreamDvProfile + ")") : "";
+                videoModeItems.add(new TrackItem(-200, 0, "Auto — Dolby Vision" + profTag, !isHdr10, true));
+                videoModeItems.add(new TrackItem(-200, 1, "Wymuś HDR10 (HEVC 10-bit — bez RPU DV)", isHdr10, true));
+            }
+        }
+    }
+
+    private static boolean hasVideoModeTab() {
+        return !customAudioMode && currentStreamHasDv && !videoModeItems.isEmpty();
+    }
+
+    private static List<TrackItem> getActiveTrackList() {
+        if (trackTab == 1) return subItems;
+        if (trackTab == 2 && hasVideoModeTab()) return videoModeItems;
+        return audioItems;
+    }
+
+    private static void captureCurrentTrackIdsForRestore() {
+        pendingRestoreAudioId = null;
+        pendingRestoreSubId = null;
+        if (exoPlayer == null) return;
+        try {
+            TrackSelectionParameters tsp = exoPlayer.getTrackSelectionParameters();
+            boolean audDis = tsp.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO);
+            boolean subDis = tsp.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT);
+            if (audDis) pendingRestoreAudioId = "__OFF__";
+            if (subDis) pendingRestoreSubId = "__OFF__";
+            Tracks trks = exoPlayer.getCurrentTracks();
+            if (trks != null) {
+                for (Tracks.Group grp : trks.getGroups()) {
+                    if (grp.getType() == C.TRACK_TYPE_AUDIO && !audDis && pendingRestoreAudioId == null) {
+                        for (int i = 0; i < grp.length; i++) {
+                            if (grp.isTrackSelected(i)) {
+                                Format f = grp.getTrackFormat(i);
+                                if (f != null && f.id != null) pendingRestoreAudioId = f.id;
+                                break;
+                            }
+                        }
+                    } else if (grp.getType() == C.TRACK_TYPE_TEXT && !subDis && pendingRestoreSubId == null) {
+                        for (int i = 0; i < grp.length; i++) {
+                            if (grp.isTrackSelected(i)) {
+                                Format f = grp.getTrackFormat(i);
+                                if (f != null && f.id != null) pendingRestoreSubId = f.id;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void reopenCurrentStreamInPlaceUi(final String toastMsg) {
+        if (!active || currentUrl == null || currentUrl.isEmpty()) return;
+        final String recUrl = currentUrl;
+        final long resumeMs = vodMode ? Math.max(0L, getPositionMs()) : -1L;
+        final boolean savedHasDv = currentStreamHasDv;
+        final int savedDvProf = currentStreamDvProfile;
+        captureCurrentTrackIdsForRestore();
+
+        final int newGen = ++playbackGen;
+        releaseExoPlayerUi();
+
+        lastVideoFormat = null;
+        lastAudioFormat = null;
+        activeVideoDecoder = "";
+        activeAudioDecoder = "";
+        lastHdrTag = "";
+        lastAtmosTag = "";
+        sniffedHdrTag = "";
+        mediaFormatHdrTag = "";
+        currentStreamHasDv = savedHasDv;
+        currentStreamDvProfile = savedDvProf;
+
+        final String[] ua = extractAuthAndCleanUrl(recUrl);
+        final String cleanUrl = ua[0];
+        final String authHeader = ua[1];
+        final boolean isE2iProxy = recUrl.contains("/stream?ref=") || recUrl.contains("/stream/");
+        final boolean isDirectEnigmaDvb = isDirectEnigmaDvbUrl(cleanUrl);
+        final boolean isHls = isHlsStreamUrl(cleanUrl);
+        final boolean wantTunneled = inFullscreen && tunnelingPreferred && !isHls
+                && !"pcm_ffmpeg".equals(audioDecodeMode) && !vodTunnelFallbackUsed;
+
+        streamTunneled = wantTunneled;
+        pendingSeekMs = (resumeMs >= 1000L) ? resumeMs : -1L;
+        hasBeenReady = false;
+        playbackState = 1;
+        lastStatus = "EXO: Przełączanie trybu...";
+        if (toastMsg != null && !toastMsg.isEmpty()) {
+            showTopPillUi(toastMsg, 2800);
+        }
+
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (newGen != playbackGen || !active || !recUrl.equals(currentUrl)) return;
+                try {
+                    Activity act = getActivity();
+                    if (act == null) return;
+                    resetFpsAndCounters();
+                    resetBitrateMeter(isE2iProxy || isHls);
+                    ExoPlayer p = createExoPlayerUi(act, newGen, wantTunneled, authHeader, isE2iProxy, isDirectEnigmaDvb, isHls, cleanUrl);
+                    p.setVideoSurfaceView(videoView);
+                    p.setVolume(Math.max(0, Math.min(100, volume)) / 100.0f);
+                    p.prepare();
+                    p.play();
+                } catch (Throwable t) {
+                    playbackState = -1;
+                    lastStatus = "EXO BŁĄD: REOPEN_MODE";
+                    Log.e(TAG, "reopenCurrentStreamInPlaceUi failed", t);
+                }
+            }
+        }, 160L);
     }
 
     private static void renderTrackMenuUi(Activity a) {
@@ -9022,38 +9531,54 @@ public class TvExoController {
             if (it.groupIndex >= 0) subRealCount++;
         }
 
-        tabAudioBtn.setText("AUDIO (" + audioRealCount + ")");
-        tabSubBtn.setText("NAPISY (" + subRealCount + ")");
-
-        boolean framelessTrack = skinFrameless || "glass".equals(skinInfobarStyle);
-        if (framelessTrack) {
-            int activeAudioFill = Color.argb(82, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent));
-            int activeSubFill = Color.argb(82, Color.red(colAccentSec), Color.green(colAccentSec), Color.blue(colAccentSec));
-            int idleFill = Color.argb(26, 255, 255, 255);
-            if (trackTab == 0) {
-                tabAudioBtn.setBackground(makeRoundedBg(activeAudioFill, 0, 0, dp(a, 3)));
-                tabAudioBtn.setTextColor(Color.WHITE);
-                tabSubBtn.setBackground(makeRoundedBg(idleFill, 0, 0, dp(a, 3)));
-                tabSubBtn.setTextColor(Color.rgb(175, 190, 208));
-            } else {
-                tabSubBtn.setBackground(makeRoundedBg(activeSubFill, 0, 0, dp(a, 3)));
-                tabSubBtn.setTextColor(Color.WHITE);
-                tabAudioBtn.setBackground(makeRoundedBg(idleFill, 0, 0, dp(a, 3)));
-                tabAudioBtn.setTextColor(Color.rgb(175, 190, 208));
-            }
-        } else if (trackTab == 0) {
-            tabAudioBtn.setBackground(makeRoundedBg(Color.rgb(24, 92, 148), Color.rgb(102, 206, 250), Math.max(2, dp(a, 1.3f)), dp(a, 8)));
-            tabAudioBtn.setTextColor(Color.WHITE);
-            tabSubBtn.setBackground(makeRoundedBg(Color.argb(180, 20, 26, 38), Color.argb(110, 80, 96, 118), 1, dp(a, 8)));
-            tabSubBtn.setTextColor(Color.rgb(175, 190, 208));
-        } else {
-            tabSubBtn.setBackground(makeRoundedBg(Color.rgb(24, 112, 86), Color.rgb(76, 224, 138), Math.max(2, dp(a, 1.3f)), dp(a, 8)));
-            tabSubBtn.setTextColor(Color.WHITE);
-            tabAudioBtn.setBackground(makeRoundedBg(Color.argb(180, 20, 26, 38), Color.argb(110, 80, 96, 118), 1, dp(a, 8)));
-            tabAudioBtn.setTextColor(Color.rgb(175, 190, 208));
+        boolean showVideoTab = hasVideoModeTab();
+        if (!showVideoTab && trackTab == 2) {
+            trackTab = 0;
         }
 
-        List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+        tabAudioBtn.setText("AUDIO (" + audioRealCount + ")");
+        tabSubBtn.setText("NAPISY (" + subRealCount + ")");
+        if (tabVideoBtn != null) {
+            tabVideoBtn.setVisibility(showVideoTab ? View.VISIBLE : View.GONE);
+            tabVideoBtn.setText("hdr10".equals(hdrPlaybackMode) ? "WIDEO (HDR10)" : "WIDEO (DV/HDR)");
+        }
+        if (trackTitleView != null && !customAudioMode) {
+            trackTitleView.setText(showVideoTab ? "AUDIO, NAPISY I WIDEO (DV / HDR)" : "AUDIO I NAPISY");
+        }
+
+        boolean framelessTrack = skinFrameless || "glass".equals(skinInfobarStyle);
+        int idleFillGlass = Color.argb(26, 255, 255, 255);
+        int idleFillClassic = Color.argb(180, 20, 26, 38);
+        int idleBdClassic = Color.argb(110, 80, 96, 118);
+        int idleTxt = Color.rgb(175, 190, 208);
+
+        TextView[] tabs = new TextView[]{tabAudioBtn, tabSubBtn, tabVideoBtn};
+        int[] glassFills = new int[]{
+                Color.argb(82, Color.red(colAccent), Color.green(colAccent), Color.blue(colAccent)),
+                Color.argb(82, Color.red(colAccentSec), Color.green(colAccentSec), Color.blue(colAccentSec)),
+                Color.argb(86, 240, 185, 50)
+        };
+        int[] classicFills = new int[]{Color.rgb(24, 92, 148), Color.rgb(24, 112, 86), Color.rgb(148, 102, 18)};
+        int[] classicBds = new int[]{Color.rgb(102, 206, 250), Color.rgb(76, 224, 138), Color.rgb(250, 205, 72)};
+
+        for (int ti = 0; ti < tabs.length; ti++) {
+            TextView tb = tabs[ti];
+            if (tb == null) continue;
+            boolean isAct = (trackTab == ti);
+            if (framelessTrack) {
+                tb.setBackground(makeRoundedBg(isAct ? glassFills[ti] : idleFillGlass, 0, 0, dp(a, 3)));
+                tb.setTextColor(isAct ? Color.WHITE : idleTxt);
+            } else {
+                tb.setBackground(makeRoundedBg(
+                        isAct ? classicFills[ti] : idleFillClassic,
+                        isAct ? classicBds[ti] : idleBdClassic,
+                        isAct ? Math.max(2, dp(a, 1.3f)) : 1,
+                        dp(a, 8)));
+                tb.setTextColor(isAct ? Color.WHITE : idleTxt);
+            }
+        }
+
+        List<TrackItem> list = getActiveTrackList();
         if (trackSelIdx < 0 || trackSelIdx >= list.size()) {
             trackSelIdx = 0;
         }
@@ -9077,12 +9602,14 @@ public class TvExoController {
     }
 
     private static void highlightTrackRowsUi(Activity a) {
-        List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
-        int accColor = (trackTab == 0) ? Color.rgb(102, 206, 250) : Color.rgb(76, 224, 138);
-        int focBg = (trackTab == 0) ? Color.rgb(28, 86, 138) : Color.rgb(24, 104, 78);
+        List<TrackItem> list = getActiveTrackList();
+        int accColor = (trackTab == 0) ? Color.rgb(102, 206, 250)
+                : (trackTab == 1 ? Color.rgb(76, 224, 138) : Color.rgb(250, 205, 72));
+        int focBg = (trackTab == 0) ? Color.rgb(28, 86, 138)
+                : (trackTab == 1 ? Color.rgb(24, 104, 78) : Color.rgb(132, 92, 18));
 
         boolean framelessTrack = skinFrameless || "glass".equals(skinInfobarStyle);
-        int glassAcc = (trackTab == 0) ? colAccent : colAccentSec;
+        int glassAcc = (trackTab == 0) ? colAccent : (trackTab == 1 ? colAccentSec : colWarning);
         for (int i = 0; i < trackRowViews.size() && i < list.size(); i++) {
             TextView row = trackRowViews.get(i);
             TrackItem item = list.get(i);
@@ -9172,8 +9699,10 @@ public class TvExoController {
                         trackTitleView.setText("AUDIO I NAPISY");
                     }
                     populateTrackListsUi();
-                    trackTab = (startTab == 1) ? 1 : 0;
-                    List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+                    if (startTab == 2 && hasVideoModeTab()) trackTab = 2;
+                    else if (startTab == 1) trackTab = 1;
+                    else trackTab = 0;
+                    List<TrackItem> list = getActiveTrackList();
                     trackSelIdx = 0;
                     for (int i = 0; i < list.size(); i++) {
                         if (list.get(i).active) {
@@ -9288,7 +9817,7 @@ public class TvExoController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+                List<TrackItem> list = getActiveTrackList();
                 if (list.isEmpty()) return;
                 trackSelIdx = (trackSelIdx + delta) % list.size();
                 if (trackSelIdx < 0) trackSelIdx += list.size();
@@ -9297,14 +9826,17 @@ public class TvExoController {
         });
     }
 
-    public static void toggleTrackTab() {
+    public static void stepTrackTab(final int delta) {
         final Activity activity = getActivity();
         if (activity == null || !trackMenuOpen) return;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                trackTab = (trackTab == 0) ? 1 : 0;
-                List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+                int tabCount = hasVideoModeTab() ? 3 : 2;
+                int step = (delta < 0) ? -1 : 1;
+                trackTab = (trackTab + step) % tabCount;
+                if (trackTab < 0) trackTab += tabCount;
+                List<TrackItem> list = getActiveTrackList();
                 trackSelIdx = 0;
                 for (int i = 0; i < list.size(); i++) {
                     if (list.get(i).active) {
@@ -9317,6 +9849,10 @@ public class TvExoController {
         });
     }
 
+    public static void toggleTrackTab() {
+        stepTrackTab(1);
+    }
+
     public static void confirmTrackMenu() {
         final Activity activity = getActivity();
         if (activity == null || !trackMenuOpen) return;
@@ -9326,12 +9862,37 @@ public class TvExoController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                boolean reopened = false;
                 try {
-                    List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
+                    List<TrackItem> list = getActiveTrackList();
                     if (exoPlayer != null && trackSelIdx >= 0 && trackSelIdx < list.size()) {
                         TrackItem item = list.get(trackSelIdx);
                         if (item.selectable) {
-                            if (trackTab == 0 && wasCustomAudio) {
+                            if (item.groupIndex == -100) {
+                                String newAudioMode = (item.trackIndex == 1) ? "pcm_ffmpeg" : "auto";
+                                if (!newAudioMode.equals(audioDecodeMode)) {
+                                    audioDecodeMode = newAudioMode;
+                                    reopened = true;
+                                    reopenCurrentStreamInPlaceUi(
+                                            "pcm_ffmpeg".equals(newAudioMode)
+                                                    ? "AUDIO: PCM (FFmpeg — bez Atmos)"
+                                                    : "AUDIO: Auto (Passthrough / Atmos)");
+                                } else {
+                                    showTopPillUi("TRYB AUDIO: już aktywny", 1800);
+                                }
+                            } else if (item.groupIndex == -200) {
+                                String newHdrMode = (item.trackIndex == 1) ? "hdr10" : "auto";
+                                if (!newHdrMode.equals(hdrPlaybackMode)) {
+                                    hdrPlaybackMode = newHdrMode;
+                                    reopened = true;
+                                    reopenCurrentStreamInPlaceUi(
+                                            "hdr10".equals(newHdrMode)
+                                                    ? "WIDEO: Wymuszono HDR10 (HEVC 10-bit)"
+                                                    : "WIDEO: Auto (Dolby Vision)");
+                                } else {
+                                    showTopPillUi("WIDEO: ten tryb jest już aktywny", 1800);
+                                }
+                            } else if (trackTab == 0 && wasCustomAudio) {
                                 if (item.groupIndex >= 0) {
                                     pendingCustomAudioId = item.groupIndex;
                                     showTopPillUi("AUDIO: " + item.label, 2800);
@@ -9354,6 +9915,10 @@ public class TvExoController {
                                         b.setOverrideForType(new TrackSelectionOverride(tg, item.trackIndex));
                                     }
                                 }
+                                if (trackType == C.TRACK_TYPE_AUDIO) {
+                                    lastAudioFormat = null;
+                                    lastAtmosTag = "";
+                                }
                                 exoPlayer.setTrackSelectionParameters(b.build());
                                 showTopPillUi((trackTab == 0 ? "AUDIO: " : "NAPISY: ") + item.label, 2800);
                             }
@@ -9365,7 +9930,9 @@ public class TvExoController {
                     if (trackPanel != null) {
                         trackPanel.setVisibility(View.GONE);
                     }
-                    refreshDynamicInfobarUi();
+                    if (!reopened) {
+                        refreshDynamicInfobarUi();
+                    }
                 }
             }
         });
@@ -9519,6 +10086,9 @@ public class TvExoController {
                 String vCodecs = (hf.codecs != null) ? hf.codecs.toLowerCase(Locale.ROOT) : "";
                 String vMime = (hf.sampleMimeType != null) ? hf.sampleMimeType.toLowerCase(Locale.ROOT) : "";
                 if (vCodecs.startsWith("dvhe") || vCodecs.startsWith("dvh1") || vCodecs.startsWith("dav1") || vMime.contains("dolby-vision")) {
+                    currentStreamHasDv = true;
+                    int dvP = parseDvProfile(hf.codecs);
+                    if (dvP > 0) currentStreamDvProfile = dvP;
                     if (hdrPriority("Dolby Vision") > hdrPriority(detHdr)) detHdr = "Dolby Vision";
                 }
                 if (hf.colorInfo != null) {
@@ -9585,27 +10155,38 @@ public class TvExoController {
                     ab.append(" (").append(audioCount).append(" aud)");
                 }
                 boolean isAtmos = false;
-                Format[] aCands = new Format[]{af, lastAudioFormat, trackAf};
+                Format[] aCands = (trackAf != null)
+                        ? new Format[]{trackAf, af}
+                        : new Format[]{af, lastAudioFormat};
                 for (Format candAf : aCands) {
                     if (candAf == null) continue;
                     String aMime = (candAf.sampleMimeType != null) ? candAf.sampleMimeType.toLowerCase(Locale.ROOT) : "";
                     String aCodecs = (candAf.codecs != null) ? candAf.codecs.toLowerCase(Locale.ROOT) : "";
                     String aLabel = (candAf.label != null) ? candAf.label.toLowerCase(Locale.ROOT) : "";
-                    if (aMime.contains("eac3-joc") || aCodecs.contains("ec+3") || aCodecs.contains("joc") || aLabel.contains("atmos")) {
+                    if (aMime.contains("eac3-joc") || aCodecs.contains("ec+3") || aCodecs.contains("joc")
+                            || aLabel.contains("atmos") || isTrackSniffedAtmos(candAf)) {
                         isAtmos = true;
                         break;
                     }
                 }
-                if (!isAtmos && !sniffedAtmosTag.isEmpty()
+                if (!isAtmos && !vodMode && !sniffedAtmosTag.isEmpty()
                         && ("E-AC3".equals(ac) || "AC-4".equals(ac) || "TrueHD".equals(ac))) {
                     isAtmos = true;
+                }
+                boolean pcmForced = "pcm_ffmpeg".equals(audioDecodeMode);
+                if (pcmForced) {
+                    isAtmos = false;
                 }
                 lastAtmosTag = isAtmos ? "ATMOS" : "";
                 if (badgeAtmos && isAtmos) {
                     if (ab.length() > 0) ab.append(" ");
                     ab.append("ATMOS");
+                } else if (pcmForced) {
+                    if (ab.length() > 0) ab.append(" ");
+                    ab.append("PCM");
                 }
-                String aShort = (ac.isEmpty() ? "" : ac) + (ch.isEmpty() ? "" : (ac.isEmpty() ? ch : (" " + ch)));
+                String aShort = (ac.isEmpty() ? "" : ac) + (ch.isEmpty() ? "" : (ac.isEmpty() ? ch : (" " + ch)))
+                        + (pcmForced ? " PCM" : "");
                 lastAudioBadge = aShort;
                 if (ab.length() > 0) {
                     if (sb.length() > 0) sb.append("   |   ");
@@ -9693,7 +10274,7 @@ public class TvExoController {
                 ibLiveBadge.setText("BUFOR");
                 ibLiveBadge.setBackground(makeRoundedBg(colWarning, 0, 0, liveRad));
             } else if (vodMode) {
-                ibLiveBadge.setText("REC");
+                ibLiveBadge.setText(vodBadge);
                 ibLiveBadge.setBackground(makeRoundedBg(colAccent, 0, 0, liveRad));
             } else {
                 ibLiveBadge.setText("LIVE");
@@ -9777,7 +10358,7 @@ public class TvExoController {
             if (stTxt.contains("BŁĄD")) { stBadge = "BŁĄD"; stBg = colError; stFg = Color.WHITE; }
             else if (pausedState) { stBadge = "PAUZA"; stBg = colWarning; stFg = Color.rgb(20, 16, 6); }
             else if (stTxt.contains("Bufor") || stTxt.contains("Łączenie")) { stBadge = "BUFOR"; stBg = colWarning; stFg = Color.rgb(20, 16, 6); }
-            else if (vodMode) { stBadge = "REC"; stBg = colAccent; stFg = Color.rgb(8, 18, 28); }
+            else if (vodMode) { stBadge = vodBadge; stBg = colAccent; stFg = Color.rgb(8, 18, 28); }
             setMetrixChip(aRef, mxBadgeStatus, stBadge, stBg, 0, stFg, true);
 
             boolean isGlassNow = "glass".equals(skinInfobarStyle);
@@ -9950,7 +10531,7 @@ public class TvExoController {
         }
         // Tunneled playback na pełnym ekranie dla DVB/E2iProxy; dla HLS (.m3u8) używamy stabilnego EXO HW
         final boolean isHlsStream = isHlsStreamUrl(url);
-        final boolean wantTunneled = fullscreen && tunnelingPreferred && !isHlsStream;
+        final boolean wantTunneled = fullscreen && tunnelingPreferred && !isHlsStream && !"pcm_ffmpeg".equals(audioDecodeMode);
         final boolean samePipeline = (streamTunneled == wantTunneled);
         final boolean preSame = url.equals(currentUrl) && active && playbackState == 2 && samePipeline;
         final int reqGen = preSame ? playbackGen : ++playbackGen;
@@ -9995,6 +10576,16 @@ public class TvExoController {
                         lastAtmosTag = "";
                         sniffedHdrTag = "";
                         sniffedAtmosTag = "";
+                        sniffedAtmosTrackKeys.clear();
+                        currentStreamHasDv = false;
+                        currentStreamDvProfile = -1;
+                        hdrPlaybackMode = "auto";
+                        audioDecodeMode = "auto";
+                        pendingRestoreAudioId = null;
+                        pendingRestoreSubId = null;
+                        vodTunnelFallbackUsed = false;
+                        vodStallSinceMs = 0L;
+                        vodLastProgressPosMs = -1L;
                         sniffedBt2020 = false;
                         mediaFormatHdrTag = "";
                         streamPmtInfo = "";
@@ -10324,6 +10915,14 @@ public class TvExoController {
                 lastAtmosTag = "";
                 sniffedHdrTag = "";
                 sniffedAtmosTag = "";
+                sniffedAtmosTrackKeys.clear();
+                currentStreamHasDv = false;
+                currentStreamDvProfile = -1;
+                hdrPlaybackMode = "auto";
+                audioDecodeMode = "auto";
+                pendingRestoreAudioId = null;
+                pendingRestoreSubId = null;
+                vodTunnelFallbackUsed = false;
                 sniffedBt2020 = false;
                 mediaFormatHdrTag = "";
                 streamPmtInfo = "";
@@ -10391,6 +10990,14 @@ public class TvExoController {
                 lastAtmosTag = "";
                 sniffedHdrTag = "";
                 sniffedAtmosTag = "";
+                sniffedAtmosTrackKeys.clear();
+                currentStreamHasDv = false;
+                currentStreamDvProfile = -1;
+                hdrPlaybackMode = "auto";
+                audioDecodeMode = "auto";
+                pendingRestoreAudioId = null;
+                pendingRestoreSubId = null;
+                vodTunnelFallbackUsed = false;
                 sniffedBt2020 = false;
                 mediaFormatHdrTag = "";
                 streamPmtInfo = "";

@@ -4,9 +4,9 @@ package.name = enigma2tv
 package.domain = pl.dom.enigma
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json
-source.exclude_dirs = venv, tests, bin, .buildozer, .git, backup_v1.0, backup_v1.1, backup_v1.2, backup_v1.3, backup_v1.4, backup_v1.51, backup_v1.52, backup_v1.6, backup_v1.7, backup_v1.71, backup_v1.8, backup_v1.81, backup_v1.9, backup_v1.91, backup_v1.95, backup_v2.0, backup_v2.1, backup_v2.2, backup_v2.3, backup_v2.4, backup_v2.5, backup_v2.6, backup_v2.7, backup_v2.8, backup_v2.9, backup_v3.0, backup_v3.1, screenshots, .github
-version = 3.1
-android.numeric_version = 1024310
+source.exclude_dirs = venv, tests, bin, .buildozer, .git, _backup, screenshots, .github, __pycache__
+version = 3.2
+android.numeric_version = 1024320
 
 requirements = python3,kivy,pyjnius,openssl,certifi
 icon.filename = %(source.dir)s/icon.png
