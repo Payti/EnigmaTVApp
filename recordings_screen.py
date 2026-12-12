@@ -101,6 +101,17 @@ def _is_default_movie_location(filepath, current_dir, default_dir):
     return False
 
 
+NAS_VIDEO_EXTS = (
+    ".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts",
+    ".mov", ".webm", ".mpg", ".mpeg", ".vob", ".flv", ".wmv",
+)
+
+
+def _is_valid_ipv4_simple(ip_str):
+    parts = (ip_str or "").strip().split(".")
+    return len(parts) == 4 and all(p.isascii() and p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+
+
 def _infer_media_badge(filename, is_default_dir=True):
     """Zwraca etykietę typu pliku: REC dla nagrań .ts w domyślnym katalogu, a dla plików z NAS np. MKV/XVID/TS/MP4."""
     base = os.path.basename(str(filename or "").strip())
@@ -396,11 +407,12 @@ class ResumeStore:
 class ConfirmActionModal(ModalView):
     """Uniwersalne okno dialogowe z 2 przyciskami dla pilota Android TV."""
     def __init__(self, title, message, yes_label="Tak", no_label="Anuluj",
-                 on_yes=None, on_no=None, danger=False, theme=None, **kwargs):
+                 on_yes=None, on_no=None, danger=False, theme=None,
+                 pos_hint=None, size_hint_x=0.56, **kwargs):
         super().__init__(
-            size_hint=(0.56, None),
+            size_hint=(size_hint_x, None),
             height=dp(265),
-            pos_hint={"center_x": 0.5, "center_y": 0.5},
+            pos_hint=pos_hint if pos_hint is not None else {"center_x": 0.5, "center_y": 0.5},
             background_color=(0, 0, 0, 0.68),
             **kwargs,
         )
@@ -432,7 +444,7 @@ class ConfirmActionModal(ModalView):
         frame.add_widget(row)
 
         frame.add_widget(_make_lbl(
-            "◄► wybór  •  OK zatwierdź  •  WSTECZ zamknij",
+            "Lewo/Prawo wybór  •  OK zatwierdź  •  WSTECZ zamknij",
             11.5, (0.55, 0.60, 0.68, 1), halign="center", size_hint_y=None, height=dp(18), shorten=False,
         ))
         self.add_widget(frame)
@@ -891,7 +903,8 @@ class RecordingsScreen(Screen):
 
     def __init__(self, video_backend, theme_manager, resume_store,
                  get_profiles_fn, make_req_fn, clean_text_fn,
-                 get_decoder_pair_fn=None, picon_manager=None, **kwargs):
+                 get_decoder_pair_fn=None, picon_manager=None,
+                 get_nas_config_fn=None, on_open_nas_settings_fn=None, **kwargs):
         super().__init__(**kwargs)
         self.video_backend = video_backend
         self.theme = theme_manager
@@ -901,8 +914,10 @@ class RecordingsScreen(Screen):
         self.make_req_fn = make_req_fn
         self.clean_text_fn = clean_text_fn
         self.picon_manager = picon_manager
+        self.get_nas_config_fn = get_nas_config_fn
+        self.on_open_nas_settings_fn = on_open_nas_settings_fn
 
-        self.active_tab = "movies"  # "movies" | "timers"
+        self.active_tab = "movies"  # "movies" | "nas" | "timers"
         self._decoder_choice = "auto"  # "auto" | "primary" | "backup"
         self.current_dir = ""
         self.dir_stack = []
@@ -912,7 +927,17 @@ class RecordingsScreen(Screen):
         self.hdd_info_text = "Dysk: sprawdzanie..."
 
         self.movies_items = []
+        self.nas_items = []
         self.timers_items = []
+        self.nas_current_subpath = ""
+        self.nas_dir_stack = []
+        self.nas_active_export = ""
+        self.nas_exports = []
+        self.nas_export_idx = 0
+        self.nas_last_error = ""
+        self.nas_last_error_code = ""
+        self.nas_last_cfg_sig = None
+        self._nas_client_cls = None
         self.sel_idx = 0
         self.top_idx = 0
         self._req_id = 0
@@ -971,12 +996,15 @@ class RecordingsScreen(Screen):
         # === PRAWA KOLUMNA: ZAKŁADKI + LISTA + PASEK AKCJI ===
         right_col = BoxLayout(orientation="vertical", size_hint_x=0.64, spacing=dp(6))
 
-        tabs_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(10))
-        self.tab_movies_btn = _ActionBtn("NAGRANIA (HDD/NAS)", accent=(0.40, 0.78, 0.96, 1), font_size=14)
+        tabs_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(8))
+        self.tab_movies_btn = _ActionBtn("NAGRANIA", accent=(0.40, 0.78, 0.96, 1), font_size=13.5)
         self.tab_movies_btn.bind(on_release=lambda *a: self.set_tab("movies"))
-        self.tab_timers_btn = _ActionBtn("TIMERY", accent=(0.34, 0.80, 0.62, 1), font_size=14)
+        self.tab_nas_btn = _ActionBtn("NAS (NFS)", accent=(0.94, 0.76, 0.22, 1), font_size=13.5)
+        self.tab_nas_btn.bind(on_release=lambda *a: self.set_tab("nas"))
+        self.tab_timers_btn = _ActionBtn("TIMERY", accent=(0.34, 0.80, 0.62, 1), font_size=13.5)
         self.tab_timers_btn.bind(on_release=lambda *a: self.set_tab("timers"))
         tabs_row.add_widget(self.tab_movies_btn)
+        tabs_row.add_widget(self.tab_nas_btn)
         tabs_row.add_widget(self.tab_timers_btn)
         right_col.add_widget(tabs_row)
 
@@ -1077,12 +1105,16 @@ class RecordingsScreen(Screen):
         idle_bg = self.theme.color("bg_button") if self.theme else (0.07, 0.085, 0.12, 0.95)
         acc = self.theme.color("accent") if self.theme else (0.40, 0.78, 0.96, 1)
         acc2 = self.theme.color("accent_secondary") if self.theme else (0.34, 0.80, 0.62, 1)
+        warn = self.theme.color("warning") if self.theme else (0.94, 0.76, 0.22, 1)
 
         m_cnt = sum(1 for x in self.movies_items if x.get("kind") == "movie")
+        n_cnt = sum(1 for x in self.nas_items if x.get("kind") == "movie")
         t_cnt = len(self.timers_items)
         self.tab_movies_btn.lbl.text = f"NAGRANIA ({m_cnt})"
+        self.tab_nas_btn.lbl.text = f"NAS NFS ({n_cnt})" if n_cnt else "NAS (NFS)"
         self.tab_timers_btn.lbl.text = f"TIMERY ({t_cnt})"
         self.tab_movies_btn.set_focus(self.active_tab == "movies", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc, frameless=is_fl)
+        self.tab_nas_btn.set_focus(self.active_tab == "nas", focus_bg=foc_bg, idle_bg=idle_bg, accent=warn, frameless=is_fl)
         self.tab_timers_btn.set_focus(self.active_tab == "timers", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc2, frameless=is_fl)
 
         if self.active_tab == "movies":
@@ -1090,12 +1122,20 @@ class RecordingsScreen(Screen):
             self.btn_red.lbl.text = "Usuń [CZERW]"
             self.btn_green.lbl.text = "Katalog [ZIEL]"
             self.btn_blue.lbl.text = "Odśwież [NIEB]"
+            self._refresh_decoder_indicator()
+        elif self.active_tab == "nas":
+            self.panel_header_lbl.text = "NAS (NFSv3)"
+            self.btn_red.lbl.text = "Ustawienia [CZERW]"
+            self.btn_green.lbl.text = "Udział [ZIEL]"
+            self.btn_yellow.lbl.text = "Katalog gł. [ŻÓŁT]"
+            self.btn_blue.lbl.text = "Odśwież [NIEB]"
+            self._refresh_nas_indicator()
         else:
             self.panel_header_lbl.text = "ZAPLANOWANE TIMERY"
             self.btn_red.lbl.text = "Usuń [CZERW]"
             self.btn_green.lbl.text = "Wyczyść [ZIEL]"
             self.btn_blue.lbl.text = "Odśwież [NIEB]"
-        self._refresh_decoder_indicator()
+            self._refresh_decoder_indicator()
 
     def _get_decoder_pair(self):
         if self.get_decoder_pair_fn:
@@ -1144,7 +1184,323 @@ class RecordingsScreen(Screen):
             self.decoder_lbl.text = "Dekoder: brak konfiguracji"
             self.btn_yellow.lbl.text = "Dekoder [ŻÓŁT]"
 
+    def _get_nas_cfg(self):
+        raw = {}
+        if self.get_nas_config_fn:
+            try:
+                raw = self.get_nas_config_fn() or {}
+            except Exception:
+                raw = {}
+        ip = str(raw.get("nas_nfs_ip") or "").strip()
+        share = str(raw.get("nas_nfs_share") or "").strip()
+        try:
+            port = int(str(raw.get("nas_nfs_port") or "2049").strip() or "2049")
+            if not (1 <= port <= 65535):
+                port = 2049
+        except Exception:
+            port = 2049
+        try:
+            uid = int(str(raw.get("nas_nfs_uid") or "0").strip() or "0")
+            uid = max(0, min(65535, uid))
+        except Exception:
+            uid = 0
+        try:
+            gid = int(str(raw.get("nas_nfs_gid") or "0").strip() or "0")
+            gid = max(0, min(65535, gid))
+        except Exception:
+            gid = 0
+        return {"ip": ip, "share": share, "port": port, "uid": uid, "gid": gid}
+
+    def _get_nfs_client_cls(self):
+        if platform != "android":
+            return None
+        if self._nas_client_cls is None:
+            try:
+                from jnius import autoclass
+                self._nas_client_cls = autoclass("org.kivy.android.NfsV3Client")
+            except Exception as e:
+                print(f"[NFS] Nie udało się załadować NfsV3Client: {e}")
+                self._nas_client_cls = None
+        return self._nas_client_cls
+
+    def _refresh_nas_indicator(self):
+        ncfg = self._get_nas_cfg()
+        ip = ncfg["ip"]
+        port = ncfg["port"]
+        exp = self.nas_active_export or ncfg["share"]
+        if ip and _is_valid_ipv4_simple(ip):
+            self.decoder_lbl.text = f"Serwer NAS: {ip}:{port} (NFSv3)"
+            self.decoder_lbl.color = self.COLOR_YELLOW
+        elif ip:
+            self.decoder_lbl.text = f"Serwer NAS: błędny IP ({ip})"
+            self.decoder_lbl.color = self.COLOR_RED
+        else:
+            self.decoder_lbl.text = "Serwer NAS: brak konfiguracji IP"
+            self.decoder_lbl.color = self.COLOR_RED
+        self.hdd_lbl.text = f"Udział: {exp or '(brak)'}  •  UID:{ncfg['uid']} / GID:{ncfg['gid']}"
+        if exp:
+            sub = self.nas_current_subpath.strip("/")
+            full_p = f"{exp.rstrip('/')}/{sub}" if sub else exp
+            self.dir_lbl.text = full_p
+        else:
+            self.dir_lbl.text = "Ustawienia → SERWER NAS (NFS)"
+
+    def _open_nas_settings(self):
+        if self.on_open_nas_settings_fn:
+            try:
+                self.on_open_nas_settings_fn()
+                return
+            except Exception:
+                pass
+        app = App.get_running_app()
+        if app and app.root:
+            app.root.current = "settings"
+
+    def _fetch_nas_dir(self, subpath="", export_override=None, clear_cache=False):
+        self._req_id += 1
+        rid = self._req_id
+        ncfg = self._get_nas_cfg()
+        cfg_sig = (ncfg["ip"], ncfg["share"], ncfg["port"], ncfg["uid"], ncfg["gid"])
+        if self.nas_last_cfg_sig != cfg_sig:
+            self.nas_last_cfg_sig = cfg_sig
+            self.nas_active_export = ncfg["share"]
+            self.nas_exports = []
+            self.nas_export_idx = 0
+            self.nas_dir_stack.clear()
+            subpath = ""
+
+        if export_override is not None:
+            self.nas_active_export = export_override.strip()
+
+        exp = (self.nas_active_export or ncfg["share"] or "").strip()
+        ip = ncfg["ip"]
+        port = ncfg["port"]
+        uid = ncfg["uid"]
+        gid = ncfg["gid"]
+        clean_sub = (subpath or "").strip().replace("\\", "/").strip("/")
+        self.nas_current_subpath = clean_sub
+        self.nas_last_error = ""
+        self.nas_last_error_code = ""
+        self._refresh_nas_indicator()
+
+        if not ip:
+            self._on_nas_loaded(
+                rid, [], clean_sub, exp,
+                "Nie wpisano adresu IP serwera NAS (NFS).\n\nNaciśnij [CZERW] (Ustawienia), przejdź do sekcji SERWER NAS (NFS) i podaj IPv4 serwera NAS (np. 192.168.1.100) oraz ścieżkę udziału (np. /volume1/Filmy).",
+                "NO_IP",
+            )
+            return
+        if not _is_valid_ipv4_simple(ip):
+            self._on_nas_loaded(
+                rid, [], clean_sub, exp,
+                f"Nieprawidłowy adres IPv4 serwera NAS: \'{ip}\'.\n\nNaciśnij [CZERW] (Ustawienia) i popraw adres IP w sekcji SERWER NAS (NFS).",
+                "BAD_IP",
+            )
+            return
+        if platform != "android":
+            self._on_nas_loaded(
+                rid, [], clean_sub, exp,
+                "Natywny klient NFSv3 (Java/RPC) działa bezpośrednio na Android TV.\nNa komputerze użyj zakładki NAGRANIA (HDD/NAS) przez dekoder.",
+                "DESKTOP",
+            )
+            return
+
+        nfs_cls = self._get_nfs_client_cls()
+        if not nfs_cls:
+            self._on_nas_loaded(
+                rid, [], clean_sub, exp,
+                "Nie udało się uruchomić natywnej klasy NfsV3Client w aplikacji.",
+                "ERR",
+            )
+            return
+
+        self.status_lbl.text = f"Łączenie z NAS {ip}:{port}..."
+
+        def _worker():
+            used_exp = exp
+            try:
+                if clear_cache:
+                    try:
+                        nfs_cls.clearMountCache()
+                    except Exception:
+                        pass
+
+                # Jeśli ścieżka udziału nie jest wpisana, spróbuj automatycznie pobrać listę eksportów z NAS
+                if not used_exp:
+                    exp_raw = str(nfs_cls.listExportsJson(ip) or "{}")
+                    exp_obj = json.loads(exp_raw)
+                    if exp_obj.get("ok") and exp_obj.get("exports"):
+                        exps_found = [str(x).strip() for x in exp_obj.get("exports") if str(x).strip()]
+                        if exps_found:
+                            used_exp = exps_found[0]
+                            self.nas_exports = exps_found
+                            self.nas_export_idx = 0
+                    if not used_exp:
+                        err_m = exp_obj.get("error") or (
+                            f"Brak ścieżki udziału NFS dla {ip} oraz serwer nie zwrócił listy eksportów.\n\n"
+                            "Naciśnij [CZERW] (Ustawienia) i wpisz ścieżkę udziału (np. /volume1/Filmy)."
+                        )
+                        Clock.schedule_once(lambda dt: self._on_nas_loaded(rid, [], clean_sub, "", err_m, exp_obj.get("code") or "NO_SHARE"))
+                        return
+
+                raw_str = str(nfs_cls.listDirectoryJson(ip, int(port), used_exp, clean_sub, int(uid), int(gid)) or "{}")
+                data = json.loads(raw_str)
+                if not data.get("ok"):
+                    code = str(data.get("code") or "ERR")
+                    msg = str(data.get("error") or "Błąd połączenia z serwerem NAS (NFS).")
+                    if code == "INSECURE":
+                        msg += "\n\nPodpowiedź NAS (Synology/QNAP/Linux):\n• Włącz opcję \'insecure\' (zezwól na porty > 1024)\n• Dodaj IP telewizora do uprawnień NFS (odczyt)"
+                    elif code == "ACCES":
+                        msg += "\n\nPodpowiedź: sprawdź UID/GID (np. 0/0 lub Squash: mapuj wszystkich na admin/guest) w ustawieniach NFS na NAS."
+                    Clock.schedule_once(lambda dt: self._on_nas_loaded(rid, [], clean_sub, used_exp, msg, code))
+                    return
+
+                norm_exp = str(data.get("export") or used_exp)
+                norm_sub = str(data.get("path") or clean_sub).strip("/")
+                entries = data.get("entries") or []
+                items = []
+                if norm_sub:
+                    parent_sub = norm_sub.rsplit("/", 1)[0] if "/" in norm_sub else ""
+                    items.append({
+                        "kind": "parent",
+                        "is_nas": True,
+                        "title": "..  Katalog nadrzędny",
+                        "dirname": parent_sub,
+                    })
+
+                dirs_list = []
+                files_list = []
+                for ent in entries:
+                    if not isinstance(ent, dict):
+                        continue
+                    name = str(ent.get("name") or "").strip()
+                    if not name or name.startswith(".") or name in ("@eaDir", "#recycle", "$RECYCLE.BIN", "System Volume Information"):
+                        continue
+                    etype = ent.get("type")
+                    child_rel = f"{norm_sub}/{name}" if norm_sub else name
+                    if etype == "dir":
+                        dirs_list.append({
+                            "kind": "dir",
+                            "is_nas": True,
+                            "title": name,
+                            "dirname": child_rel,
+                        })
+                    elif etype == "file":
+                        low = name.lower()
+                        if not low.endswith(NAS_VIDEO_EXTS):
+                            continue
+                        fsize = int(ent.get("size") or 0)
+                        mtime = int(ent.get("mtime") or 0)
+                        badge = _infer_media_badge(name, is_default_dir=False)
+                        title = os.path.splitext(name)[0] or name
+                        full_key = f"nfs://{ip}:{port}{norm_exp}/{child_rel}"
+                        nfs_uri = str(nfs_cls.buildNfsUri(ip, int(port), norm_exp, child_rel, int(uid), int(gid)) or "")
+                        files_list.append({
+                            "kind": "movie",
+                            "is_nas": True,
+                            "is_default_dir": False,
+                            "title": title,
+                            "channel": f"NAS ({ip})",
+                            "description": f"Plik NFSv3: {norm_exp}/{child_rel}",
+                            "filename": full_key,
+                            "nfs_uri": nfs_uri,
+                            "rel_path": child_rel,
+                            "export_path": norm_exp,
+                            "sref": "",
+                            "begin_ts": mtime,
+                            "length_str": "",
+                            "dur_sec": 0,
+                            "filesize": fsize,
+                            "filesize_readable": _fmt_filesize(fsize),
+                            "media_badge": badge,
+                        })
+
+                dirs_list.sort(key=lambda x: x["title"].lower())
+                files_list.sort(key=lambda x: x["title"].lower())
+                items.extend(dirs_list)
+                items.extend(files_list)
+                Clock.schedule_once(lambda dt: self._on_nas_loaded(rid, items, norm_sub, norm_exp, "", ""))
+            except Exception as e:
+                err_txt = f"Wyjątek klienta NFSv3: {e}"
+                Clock.schedule_once(lambda dt: self._on_nas_loaded(rid, [], clean_sub, used_exp, err_txt, "ERR"))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_nas_loaded(self, rid, items, used_sub, used_exp, err, err_code):
+        if rid != self._req_id:
+            return
+        if used_exp:
+            self.nas_active_export = used_exp
+        self.nas_current_subpath = used_sub or ""
+        self.nas_items = items
+        self.nas_last_error = err or ""
+        self.nas_last_error_code = err_code or ""
+        self.sel_idx = 0
+        self.top_idx = 0
+        if err:
+            first_line = err.splitlines()[0].strip()
+            self.status_lbl.text = first_line[:95]
+            self.status_lbl.color = self.COLOR_RED
+        else:
+            self.status_lbl.color = self.theme.color("accent") if self.theme else (0.40, 0.78, 0.96, 1)
+            mc = sum(1 for x in items if x.get("kind") == "movie")
+            dc = sum(1 for x in items if x.get("kind") == "dir")
+            self.status_lbl.text = f"NAS (NFS): {mc} plików wideo, {dc} folderów"
+        self._refresh_tabs_ui()
+        self._render_list()
+        self._render_details()
+
+    def _cycle_nas_export(self):
+        ncfg = self._get_nas_cfg()
+        ip = ncfg["ip"]
+        if not ip or not _is_valid_ipv4_simple(ip):
+            self.status_lbl.text = "Najpierw wpisz poprawny IP serwera NAS w Ustawieniach [CZERW]."
+            return
+        if len(self.nas_exports) > 1:
+            self.nas_export_idx = (self.nas_export_idx + 1) % len(self.nas_exports)
+            self.nas_dir_stack.clear()
+            self._fetch_nas_dir("", export_override=self.nas_exports[self.nas_export_idx])
+            return
+        nfs_cls = self._get_nfs_client_cls()
+        if not nfs_cls:
+            self.status_lbl.text = "Lista udziałów NFS dostępna tylko na Android TV."
+            return
+        self.status_lbl.text = f"Pobieram listę udziałów NFS z {ip}..."
+
+        def _worker():
+            try:
+                raw = str(nfs_cls.listExportsJson(ip) or "{}")
+                obj = json.loads(raw)
+                exps = [str(x).strip() for x in (obj.get("exports") or []) if str(x).strip()] if obj.get("ok") else []
+                err_m = "" if obj.get("ok") else str(obj.get("error") or "Nie udało się pobrać listy udziałów NFS.")
+            except Exception as e:
+                exps, err_m = [], f"Błąd odczytu udziałów: {e}"
+
+            def _done(dt):
+                if err_m:
+                    self.status_lbl.text = err_m[:95]
+                    return
+                if not exps:
+                    self.status_lbl.text = "Serwer NAS nie udostępnił listy eksportów NFS."
+                    return
+                self.nas_exports = exps
+                cur = (self.nas_active_export or ncfg["share"] or "").strip()
+                if cur in exps and len(exps) > 1:
+                    self.nas_export_idx = (exps.index(cur) + 1) % len(exps)
+                else:
+                    self.nas_export_idx = 0
+                chosen = exps[self.nas_export_idx]
+                self.nas_dir_stack.clear()
+                self._fetch_nas_dir("", export_override=chosen)
+            Clock.schedule_once(_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _on_yellow_action(self):
+        if self.active_tab == "nas":
+            self.nas_dir_stack.clear()
+            self._fetch_nas_dir("")
+            return
         primary, backup = self._get_decoder_pair()
         if not primary or not backup:
             self.status_lbl.text = "Brak skonfigurowanego dekodera zapasowego w Ustawieniach."
@@ -1177,6 +1533,9 @@ class RecordingsScreen(Screen):
         self.refresh_current_tab()
 
     def _on_blue_action(self):
+        if self.active_tab == "nas":
+            self._fetch_nas_dir(self.nas_current_subpath, clear_cache=True)
+            return
         self._fetch_hdd_and_locations()
         self.refresh_current_tab()
 
@@ -1184,21 +1543,24 @@ class RecordingsScreen(Screen):
         self.video_backend.hide()
 
     def open_tab(self, tab="movies"):
-        self.active_tab = "timers" if tab == "timers" else "movies"
+        self.active_tab = tab if tab in ("movies", "nas", "timers") else "movies"
         self.sel_idx = 0
         self.top_idx = 0
         self._refresh_tabs_ui()
         self.refresh_current_tab()
-        self._fetch_hdd_and_locations()
+        if self.active_tab != "nas":
+            self._fetch_hdd_and_locations()
 
     def set_tab(self, tab):
-        if tab not in ("movies", "timers"):
+        if tab not in ("movies", "nas", "timers"):
             return
         self.active_tab = tab
         self.sel_idx = 0
         self.top_idx = 0
         self._refresh_tabs_ui()
         self.refresh_current_tab()
+        if tab != "nas" and not self.locations:
+            self._fetch_hdd_and_locations()
 
     def go_back(self):
         app = App.get_running_app()
@@ -1206,11 +1568,17 @@ class RecordingsScreen(Screen):
             app.root.current = "main"
 
     def _current_items(self):
-        return self.movies_items if self.active_tab == "movies" else self.timers_items
+        if self.active_tab == "movies":
+            return self.movies_items
+        if self.active_tab == "nas":
+            return self.nas_items
+        return self.timers_items
 
     def refresh_current_tab(self):
         if self.active_tab == "movies":
             self._fetch_movies(self.current_dir)
+        elif self.active_tab == "nas":
+            self._fetch_nas_dir(self.nas_current_subpath)
         else:
             self._fetch_timers()
 
@@ -1545,11 +1913,34 @@ class RecordingsScreen(Screen):
     def _render_details(self):
         items = self._current_items()
         if not items or self.sel_idx >= len(items):
-            self.det_title_lbl.text = "Brak elementów"
-            self.det_meta_lbl.text = ""
+            if self.active_tab == "nas" and self.nas_last_error:
+                err_titles = {
+                    "NO_IP": "BRAK ADRESU IP NAS (NFS)",
+                    "BAD_IP": "BŁĘDNY ADRES IP NAS",
+                    "NO_SHARE": "BRAK ŚCIEŻKI UDZIAŁU NFS",
+                    "INSECURE": "ODMOWA DOSTĘPU NFS (INSECURE)",
+                    "NOENT": "NIE ZNALEZIONO UDZIAŁU NFS",
+                    "ACCES": "BRAK UPRAWNIEŃ ODCZYTU NFS",
+                    "CONN": "SERWER NAS NIEOSIĄGALNY",
+                    "TIMEOUT": "PRZEKROCZONO CZAS POŁĄCZENIA NAS",
+                    "DESKTOP": "KLIENT NFSv3 (ANDROID TV)",
+                }
+                self.det_title_lbl.text = err_titles.get(self.nas_last_error_code, "BŁĄD POŁĄCZENIA NAS (NFS)")
+                self.det_meta_lbl.text = f"Kod: {self.nas_last_error_code or 'ERR'}  •  [CZERW] Ustawienia  •  [NIEB] Ponów"
+                self.det_resume_bar.set_progress(0.0, visible=False)
+                self.det_resume_lbl.text = ""
+                self.det_desc_lbl.text = self.nas_last_error
+                return
+            self.det_title_lbl.text = "Brak plików wideo w folderze" if self.active_tab == "nas" else "Brak elementów"
+            self.det_meta_lbl.text = self.dir_lbl.text if self.active_tab == "nas" else ""
             self.det_resume_bar.set_progress(0.0, visible=False)
             self.det_resume_lbl.text = ""
-            self.det_desc_lbl.text = "Użyj ◄► aby zmienić zakładkę lub NIEBIESKI aby odświeżyć."
+            self.det_desc_lbl.text = (
+                "Obsługiwane formaty wideo: MKV, MP4, AVI, TS, M2TS, MOV, WEBM.\n"
+                "Użyj [ZIEL] aby zmienić udział NFS, [CZERW] aby otworzyć Ustawienia lub [NIEB] aby odświeżyć."
+                if self.active_tab == "nas"
+                else "Użyj ◄► aby zmienić zakładkę lub NIEBIESKI aby odświeżyć."
+            )
             return
 
         it = items[self.sel_idx]
@@ -1652,6 +2043,8 @@ class RecordingsScreen(Screen):
         self._render_details()
 
     def _build_movie_stream_url(self, movie_item):
+        if movie_item.get("is_nas") and movie_item.get("nfs_uri"):
+            return movie_item["nfs_uri"]
         prof = self._active_profile
         if not prof:
             profs = self.get_profiles_fn()
@@ -1686,10 +2079,18 @@ class RecordingsScreen(Screen):
         kind = it.get("kind")
 
         if kind == "parent":
+            if self.active_tab == "nas" or it.get("is_nas"):
+                prev_sub = self.nas_dir_stack.pop() if self.nas_dir_stack else it.get("dirname", "")
+                self._fetch_nas_dir(prev_sub)
+                return
             prev_dir = self.dir_stack.pop() if self.dir_stack else ""
             self._fetch_movies(prev_dir)
             return
         if kind == "dir":
+            if self.active_tab == "nas" or it.get("is_nas"):
+                self.nas_dir_stack.append(self.nas_current_subpath)
+                self._fetch_nas_dir(it.get("dirname", ""))
+                return
             self.dir_stack.append(self.current_dir)
             self._fetch_movies(it.get("dirname", ""))
             return
@@ -1723,6 +2124,9 @@ class RecordingsScreen(Screen):
         modal.open()
 
     def _on_green_action(self):
+        if self.active_tab == "nas":
+            self._cycle_nas_export()
+            return
         if self.active_tab == "movies":
             if len(self.locations) > 1:
                 self.loc_idx = (self.loc_idx + 1) % len(self.locations)
@@ -1741,6 +2145,9 @@ class RecordingsScreen(Screen):
             ))
 
     def _on_red_action(self):
+        if self.active_tab == "nas":
+            self._open_nas_settings()
+            return
         items = self._current_items()
         if not items or self.sel_idx >= len(items):
             return
@@ -1900,6 +2307,13 @@ class RecordingsScreen(Screen):
             if self.active_tab == "movies" and self.dir_stack:
                 self._fetch_movies(self.dir_stack.pop())
                 return True
+            if self.active_tab == "nas" and self.nas_dir_stack:
+                self._fetch_nas_dir(self.nas_dir_stack.pop())
+                return True
+            if self.active_tab == "nas" and self.nas_current_subpath:
+                parent_sub = self.nas_current_subpath.rsplit("/", 1)[0] if "/" in self.nas_current_subpath else ""
+                self._fetch_nas_dir(parent_sub)
+                return True
             self.go_back()
             return True
         if key == 273:
@@ -1915,7 +2329,10 @@ class RecordingsScreen(Screen):
             self.move_selection(self.VISIBLE_ROWS)
             return True
         if key in (275, 276):
-            self.set_tab("timers" if self.active_tab == "movies" else "movies")
+            order = ("movies", "nas", "timers")
+            cur_i = order.index(self.active_tab) if self.active_tab in order else 0
+            step = 1 if key == 275 else -1
+            self.set_tab(order[(cur_i + step) % len(order)])
             return True
         if key in (13, 271, 23):
             self._activate_selected()

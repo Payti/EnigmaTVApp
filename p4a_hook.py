@@ -545,10 +545,34 @@ public class TvVlcController {
     private static volatile int pingPrimaryMs = -2;
     private static volatile String pingBackupIp = "";
     private static volatile int pingBackupMs = -2;
+    private static volatile String pingNasIp = "";
+    private static volatile int pingNasMs = -2;
 
     private static volatile String lastHdrTag = "";
     private static volatile String lastAtmosTag = "";
     private static volatile float lastBitrateMbps = 0f;
+
+    // Ujednolicony pomiar bitrate w oknie przesuwnym (jak TvExoController: 4 s SAT/pliki, 6 s IPTV/HLS)
+    private static final int BITRATE_BUCKETS = 24;
+    private static final long BITRATE_BUCKET_MS = 250L;
+    private static final Object bitrateLock = new Object();
+    private static final long[] brBucketBytes = new long[BITRATE_BUCKETS];
+    private static final long[] brBucketSlot = new long[BITRATE_BUCKETS];
+    private static volatile long streamStartElapsedMs = 0L;
+    private static volatile boolean currentStreamBurst = false;
+    private static volatile boolean currentStreamNfs = false;
+    private static volatile boolean seenAnyBytes = false;
+    private static volatile long prevStatReadBytesU32 = -1L;
+    private static volatile long prevStatDemuxBytesU32 = -1L;
+
+    // Cache refleksji dla IMedia.getStats() (odczyt co 250 ms bez alokacji refleksyjnych)
+    private static volatile Method cachedGetStatsMethod = null;
+    private static volatile Class<?> cachedStatsClass = null;
+    private static volatile Field fStatReadBytes = null;
+    private static volatile Field fStatDemuxReadBytes = null;
+    private static volatile Field fStatInputBitrate = null;
+    private static volatile Field fStatDemuxBitrate = null;
+    private static volatile Field fStatLostPictures = null;
 
     private static LinearLayout quickZapBar;
     private static FrameLayout qzPiconWrap;
@@ -645,6 +669,15 @@ public class TvVlcController {
         public void run() {
             if (quickZapBar != null) {
                 quickZapBar.setVisibility(View.GONE);
+            }
+        }
+    };
+    private static final Runnable vlcBitratePollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (active && !currentStreamNfs && mediaPlayer != null) {
+                pollVlcStatsNow();
+                uiHandler.postDelayed(this, BITRATE_BUCKET_MS);
             }
         }
     };
@@ -811,6 +844,25 @@ public class TvVlcController {
         return url.toLowerCase(Locale.ROOT).contains(".m3u8");
     }
 
+    private static boolean isDirectEnigmaDvbUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String low = url.toLowerCase(Locale.ROOT);
+        if (low.startsWith("e2nfs://") || low.contains(".m3u8")
+                || low.contains("/stream?ref=") || low.contains("/stream/")
+                || low.contains("/file?file=")) {
+            return false;
+        }
+        try {
+            Uri uri = Uri.parse(url);
+            String path = uri.getPath();
+            if (path != null) {
+                return path.startsWith("/1:0:") || path.startsWith("/1:1:");
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     // Usuwa "user:haslo@" z adresu przed zapisaniem go do logcat
     private static String redactUrl(String url) {
         if (url == null) {
@@ -965,10 +1017,18 @@ public class TvVlcController {
 
     public static void updateDecoderPing(final String primaryIp, final int primaryMs,
                                          final String backupIp, final int backupMs) {
+        updateDecoderPing(primaryIp, primaryMs, backupIp, backupMs, pingNasIp, pingNasMs);
+    }
+
+    public static void updateDecoderPing(final String primaryIp, final int primaryMs,
+                                         final String backupIp, final int backupMs,
+                                         final String nasIp, final int nasMs) {
         pingPrimaryIp = (primaryIp != null) ? primaryIp.trim() : "";
         pingPrimaryMs = primaryMs;
         pingBackupIp = (backupIp != null) ? backupIp.trim() : "";
         pingBackupMs = backupMs;
+        pingNasIp = (nasIp != null) ? nasIp.trim() : "";
+        pingNasMs = nasMs;
         final Activity activity = getActivity();
         if (activity != null && topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && getEffectiveHudLevel() == 2) {
             activity.runOnUiThread(new Runnable() {
@@ -985,6 +1045,8 @@ public class TvVlcController {
         pingPrimaryMs = -2;
         pingBackupIp = "";
         pingBackupMs = -2;
+        pingNasIp = "";
+        pingNasMs = -2;
     }
 
     private static void appendDecoderPingSpan(SpannableStringBuilder ssb, String label, String ip, int ms) {
@@ -1009,7 +1071,8 @@ public class TvVlcController {
     private static void appendAllDecoderPings(SpannableStringBuilder ssb) {
         String pIp = pingPrimaryIp;
         String bIp = pingBackupIp;
-        if ((pIp == null || pIp.isEmpty()) && (bIp == null || bIp.isEmpty())) {
+        String nIp = pingNasIp;
+        if ((pIp == null || pIp.isEmpty()) && (bIp == null || bIp.isEmpty()) && (nIp == null || nIp.isEmpty())) {
             return;
         }
         ssb.append("   |   ");
@@ -1023,6 +1086,13 @@ public class TvVlcController {
                 ssb.append("  •  ");
             }
             appendDecoderPingSpan(ssb, "ZAPAS", bIp, pingBackupMs);
+            added = true;
+        }
+        if (nIp != null && !nIp.isEmpty()) {
+            if (added) {
+                ssb.append("  •  ");
+            }
+            appendDecoderPingSpan(ssb, "NAS", nIp, pingNasMs);
         }
     }
 
@@ -1497,32 +1567,206 @@ public class TvVlcController {
         return 0.0;
     }
 
-    private static float sampleBitrateForGraph() {
-        if (mediaPlayer == null || !active) return 0f;
+    private static void resetBitrateMeter(boolean burstMode, boolean nfsMode) {
+        synchronized (bitrateLock) {
+            for (int i = 0; i < BITRATE_BUCKETS; i++) {
+                brBucketBytes[i] = 0L;
+                brBucketSlot[i] = -1L;
+            }
+            streamStartElapsedMs = 0L;
+            currentStreamBurst = burstMode;
+            currentStreamNfs = nfsMode;
+            seenAnyBytes = false;
+            prevStatReadBytesU32 = -1L;
+            prevStatDemuxBytesU32 = -1L;
+        }
+        lastBitrateMbps = 0f;
+    }
+
+    private static void recordNetworkBytes(long bytes) {
+        if (bytes <= 0L) return;
+        long nowMs = SystemClock.elapsedRealtime();
+        long slot = nowMs / BITRATE_BUCKET_MS;
+        int idx = (int) (slot % BITRATE_BUCKETS);
+        synchronized (bitrateLock) {
+            if (streamStartElapsedMs <= 0L) {
+                streamStartElapsedMs = nowMs;
+            }
+            if (brBucketSlot[idx] != slot) {
+                brBucketSlot[idx] = slot;
+                brBucketBytes[idx] = 0L;
+            }
+            brBucketBytes[idx] += bytes;
+            seenAnyBytes = true;
+        }
+    }
+
+    static void recordBridgeBytes(int bytes) {
+        if (bytes > 0 && currentStreamNfs) {
+            recordNetworkBytes((long) bytes);
+        }
+    }
+
+    private static void ensureStatsReflection(Object st) {
+        if (st == null) return;
+        Class<?> cls = st.getClass();
+        if (cls == cachedStatsClass) return;
+        try { fStatReadBytes = cls.getField("readBytes"); } catch (Throwable ignored) { fStatReadBytes = null; }
+        try { fStatDemuxReadBytes = cls.getField("demuxReadBytes"); } catch (Throwable ignored) { fStatDemuxReadBytes = null; }
+        try { fStatInputBitrate = cls.getField("inputBitrate"); } catch (Throwable ignored) { fStatInputBitrate = null; }
+        try { fStatDemuxBitrate = cls.getField("demuxBitrate"); } catch (Throwable ignored) { fStatDemuxBitrate = null; }
+        try { fStatLostPictures = cls.getField("lostPictures"); } catch (Throwable ignored) { fStatLostPictures = null; }
+        cachedStatsClass = cls;
+    }
+
+    private static Object fetchVlcStatsObj(IMedia m) {
+        if (m == null) return null;
+        try {
+            Method gm = cachedGetStatsMethod;
+            if (gm == null || !gm.getDeclaringClass().isAssignableFrom(m.getClass())) {
+                gm = m.getClass().getMethod("getStats");
+                cachedGetStatsMethod = gm;
+            }
+            return gm.invoke(m);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static long computeU32Delta(long curU32, long prevU32) {
+        if (prevU32 < 0L) {
+            return (curU32 > 0L && curU32 <= 64L * 1024L * 1024L) ? curU32 : 0L;
+        }
+        if (curU32 == prevU32) {
+            return 0L;
+        }
+        if (curU32 > prevU32) {
+            long d = curU32 - prevU32;
+            return (d <= 128L * 1024L * 1024L) ? d : 0L;
+        }
+        // Zabezpieczenie przed zawinięciem 32-bitowego licznika (po 4 GiB) oraz resetem po rekonekcie
+        if (prevU32 >= 0xF0000000L && curU32 < 0x10000000L) {
+            long d = (0x100000000L - prevU32) + curU32;
+            return (d <= 128L * 1024L * 1024L) ? d : 0L;
+        }
+        return (curU32 <= 64L * 1024L * 1024L) ? curU32 : 0L;
+    }
+
+    private static void ingestVlcStats(Object st) {
+        if (st == null) return;
+        ensureStatsReflection(st);
+        try {
+            if (fStatLostPictures != null) {
+                int lost = fStatLostPictures.getInt(st);
+                if (lost >= 0) lastVlcLostPics = lost;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!currentStreamNfs) {
+            long delta = 0L;
+            synchronized (bitrateLock) {
+                boolean hasRead = false;
+                long curReadU32 = 0L;
+                if (fStatReadBytes != null) {
+                    try {
+                        curReadU32 = ((long) fStatReadBytes.getInt(st)) & 0xFFFFFFFFL;
+                        hasRead = true;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (hasRead && (curReadU32 > 0L || prevStatReadBytesU32 >= 0L)) {
+                    delta = computeU32Delta(curReadU32, prevStatReadBytesU32);
+                    prevStatReadBytesU32 = curReadU32;
+                } else if (fStatDemuxReadBytes != null) {
+                    try {
+                        long curDemuxU32 = ((long) fStatDemuxReadBytes.getInt(st)) & 0xFFFFFFFFL;
+                        if (curDemuxU32 > 0L || prevStatDemuxBytesU32 >= 0L) {
+                            delta = computeU32Delta(curDemuxU32, prevStatDemuxBytesU32);
+                            prevStatDemuxBytesU32 = curDemuxU32;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (delta > 0L) {
+                recordNetworkBytes(delta);
+            }
+        }
+    }
+
+    private static Object pollVlcStatsNow() {
+        if (mediaPlayer == null || !active) return null;
         IMedia m = null;
         try {
             m = mediaPlayer.getMedia();
-            if (m != null) {
-                Method gm = m.getClass().getMethod("getStats");
-                Object st = gm.invoke(m);
-                if (st != null) {
-                    float br = readFloatField(st, "demuxBitrate");
-                    if (br <= 0.0001f) br = readFloatField(st, "inputBitrate");
-                    float mbps = (br > 0.0001f) ? (br * 8.0f) : 0.0f;
-                    lastBitrateMbps = mbps;
-                    int lost = readIntField(st, "lostPictures");
-                    if (lost >= 0) lastVlcLostPics = lost;
-                    sampleVlcFpsFromStats(st);
-                    return mbps;
-                }
+            Object st = fetchVlcStatsObj(m);
+            if (st != null) {
+                ingestVlcStats(st);
             }
+            return st;
         } catch (Throwable ignored) {
+            return null;
         } finally {
             if (m != null) {
                 try { m.release(); } catch (Throwable ignored) {}
             }
         }
-        return lastBitrateMbps;
+    }
+
+    private static float sampleMeasuredBitrateMbps(Object fallbackStats) {
+        long nowMs = SystemClock.elapsedRealtime();
+        long curSlot = nowMs / BITRATE_BUCKET_MS;
+        long partialMs = nowMs - (curSlot * BITRATE_BUCKET_MS);
+        long totalBytes = 0L;
+        long spanMs = 0L;
+        boolean hasByteSamples;
+        synchronized (bitrateLock) {
+            hasByteSamples = seenAnyBytes;
+            if (hasByteSamples && streamStartElapsedMs > 0L) {
+                long windowSlots = currentStreamBurst ? 24L : 16L;
+                long minSlot = curSlot - windowSlots + 1L;
+                for (int i = 0; i < BITRATE_BUCKETS; i++) {
+                    long s = brBucketSlot[i];
+                    if (s >= minSlot && s <= curSlot) {
+                        totalBytes += brBucketBytes[i];
+                    }
+                }
+                long coveredMs = (windowSlots - 1L) * BITRATE_BUCKET_MS + partialMs;
+                long elapsedSinceStart = Math.max(0L, nowMs - streamStartElapsedMs);
+                long minFloor = currentStreamBurst ? 1500L : 750L;
+                spanMs = Math.min(coveredMs, Math.max(minFloor, elapsedSinceStart));
+            }
+        }
+        if (hasByteSamples) {
+            if (totalBytes <= 0L || spanMs <= 0L) {
+                return 0f;
+            }
+            return (totalBytes * 8.0f) / ((spanMs / 1000.0f) * 1000000.0f);
+        }
+        if (fallbackStats != null) {
+            ensureStatsReflection(fallbackStats);
+            float br = 0f;
+            try {
+                if (fStatDemuxBitrate != null) br = fStatDemuxBitrate.getFloat(fallbackStats);
+                if (br <= 0.0001f && fStatInputBitrate != null) br = fStatInputBitrate.getFloat(fallbackStats);
+            } catch (Throwable ignored) {
+                br = readFloatField(fallbackStats, "demuxBitrate");
+                if (br <= 0.0001f) br = readFloatField(fallbackStats, "inputBitrate");
+            }
+            return (br > 0.0001f) ? (br * 8.0f) : 0.0f;
+        }
+        return 0f;
+    }
+
+    private static float sampleBitrateForGraph() {
+        if (mediaPlayer == null || !active) return 0f;
+        Object st = pollVlcStatsNow();
+        if (st != null) {
+            sampleVlcFpsFromStats(st);
+        }
+        float mbps = sampleMeasuredBitrateMbps(st);
+        lastBitrateMbps = mbps;
+        return mbps;
     }
 
     private static String buildMiniHudLine() {
@@ -1551,6 +1795,8 @@ public class TvVlcController {
         if (badgeHz && currentDisplayHz > 10f) {
             sb.append(" @").append(Math.round(currentDisplayHz)).append("Hz");
         }
+        float mbps = sampleMeasuredBitrateMbps(null);
+        if (seenAnyBytes) lastBitrateMbps = mbps;
         if (badgeBitrate) {
             if (sb.length() > 0) sb.append("  •  ");
             if (lastBitrateMbps >= 1.0f) {
@@ -1565,6 +1811,9 @@ public class TvVlcController {
     }
 
     private static CharSequence buildStreamHealthLine() {
+        if (seenAnyBytes) {
+            lastBitrateMbps = sampleMeasuredBitrateMbps(null);
+        }
         SpannableStringBuilder sb = new SpannableStringBuilder("ZDROWIE: ");
         if (lastBitrateMbps >= 1.0f) {
             sb.append(String.format(Locale.US, "%.1f Mbps", lastBitrateMbps));
@@ -3484,15 +3733,11 @@ public class TvVlcController {
                 }
             }
 
-            Object vlcStats = null;
-            if (m != null) {
-                try {
-                    Method gm = m.getClass().getMethod("getStats");
-                    vlcStats = gm.invoke(m);
-                    if (vlcStats != null && lastVideoFps <= 1.0) {
-                        sampleVlcFpsFromStats(vlcStats);
-                    }
-                } catch (Throwable ignored) {
+            Object vlcStats = fetchVlcStatsObj(m);
+            if (vlcStats != null) {
+                ingestVlcStats(vlcStats);
+                if (lastVideoFps <= 1.0) {
+                    sampleVlcFpsFromStats(vlcStats);
                 }
             }
 
@@ -3601,34 +3846,20 @@ public class TvVlcController {
                 sb.append("SUB: ").append(selSubId != -1 ? "WŁ/" : "").append(subCount);
             }
 
-            if (vlcStats != null) {
-                try {
-                    Object st = vlcStats;
-                    if (st != null) {
-                        float br = readFloatField(st, "demuxBitrate");
-                        if (br <= 0.0001f) {
-                            br = readFloatField(st, "inputBitrate");
-                        }
-                        float mbps = (br > 0.0001f) ? (br * 8.0f) : 0.0f;
-                        lastBitrateMbps = mbps;
-                        if (sb.length() > 0) sb.append("   |   ");
-                        if (mbps >= 1.0f) {
-                            sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
-                        } else if (mbps >= 0.05f) {
-                            sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
-                        } else {
-                            sb.append("0.0 Mbps");
-                        }
-                        int lost = readIntField(st, "lostPictures");
-                        if (lost >= 0) {
-                            lastVlcLostPics = lost;
-                            if (badgeDrop) {
-                                if (sb.length() > 0) sb.append("  •  ");
-                                sb.append("Drop: ").append(lost);
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
+            if (vlcStats != null || seenAnyBytes) {
+                float mbps = sampleMeasuredBitrateMbps(vlcStats);
+                lastBitrateMbps = mbps;
+                if (sb.length() > 0) sb.append("   |   ");
+                if (mbps >= 1.0f) {
+                    sb.append(String.format(Locale.US, "%.1f Mbps", mbps));
+                } else if (mbps >= 0.05f) {
+                    sb.append(String.format(Locale.US, "%.0f kbps", mbps * 1000.0f));
+                } else {
+                    sb.append("0.0 Mbps");
+                }
+                if (badgeDrop) {
+                    if (sb.length() > 0) sb.append("  •  ");
+                    sb.append("Drop: ").append(lastVlcLostPics);
                 }
             }
 
@@ -4017,7 +4248,21 @@ public class TvVlcController {
                         streamDeintPipeline = wantDeint;
                         currentStreamDeintMode = targetDeintMode;
                         lastStatus = "VLC: Łączenie...";
-                        Media media = new Media(libVlc, Uri.parse(url));
+                        String effectiveUrl = url;
+                        boolean isNfsBridge = url.startsWith("e2nfs://");
+                        boolean isE2iProxyPre = url.contains("/stream?ref=") || url.contains("/stream/");
+                        boolean isHlsPre = isHlsStreamUrl(url);
+                        boolean isDirectDvbPre = isDirectEnigmaDvbUrl(url);
+                        boolean isVodFilePre = isNfsBridge || vodMode || url.contains("/file?file=");
+                        boolean isBurstPre = !isVodFilePre && (isE2iProxyPre || isHlsPre || !isDirectDvbPre);
+                        uiHandler.removeCallbacks(vlcBitratePollRunnable);
+                        resetBitrateMeter(isBurstPre, isNfsBridge);
+                        if (isNfsBridge) {
+                            NfsHttpBridge.stopActiveStreams();
+                            effectiveUrl = NfsHttpBridge.registerStream(url);
+                            Log.i(TAG, "VLC NFS bridge -> " + effectiveUrl);
+                        }
+                        Media media = new Media(libVlc, Uri.parse(effectiveUrl));
                         if (wantDeint) {
                             // Jawne dekodowanie programowe (avcodec) + filtr deinterlace:
                             // zapewnia prawdziwe 25i->50p także na Amlogic (Mi Box 4K), gdzie OMX nie spada sam na SW.
@@ -4036,10 +4281,13 @@ public class TvVlcController {
                         boolean isE2iProxy = url.contains("/stream?ref=") || url.contains("/stream/");
                         boolean isHls = isHlsStreamUrl(url);
                         boolean isKnownUhd = uhdStreamKeys.contains(uKey);
-                        int cacheMs = isHls ? 5000 : (isKnownUhd ? 3000 : (isE2iProxy ? 2500 : 1800));
+                        int cacheMs = (isNfsBridge || vodMode) ? 12000 : (isHls ? 5000 : (isKnownUhd ? 4000 : (isE2iProxy ? 2500 : 1800)));
                         lastCacheMs = cacheMs;
                         media.addOption(":network-caching=" + cacheMs);
                         media.addOption(":live-caching=" + cacheMs);
+                        if (isNfsBridge || vodMode) {
+                            media.addOption(":file-caching=" + cacheMs);
+                        }
                         if (isHls) {
                             media.addOption(":adaptive-logic=highest");
                             media.addOption(":http-reconnect");
@@ -4052,6 +4300,10 @@ public class TvVlcController {
                         mediaPlayer.play();
                         mediaPlayer.setVolume(volume);
                         active = true;
+                        if (!isNfsBridge) {
+                            uiHandler.removeCallbacks(vlcBitratePollRunnable);
+                            uiHandler.postDelayed(vlcBitratePollRunnable, BITRATE_BUCKET_MS);
+                        }
                     }
                 } catch (Throwable t) {
                     playbackState = -1;
@@ -4267,7 +4519,10 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
                 uiHandler.removeCallbacks(hudTickRunnable);
+                uiHandler.removeCallbacks(vlcBitratePollRunnable);
+                resetBitrateMeter(false, false);
                 try {
+                    NfsHttpBridge.stopActiveStreams();
                     if (mediaPlayer != null) {
                         mediaPlayer.stop();
                         IVLCVout vout = mediaPlayer.getVLCVout();
@@ -4322,6 +4577,8 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
                 uiHandler.removeCallbacks(hudTickRunnable);
+                uiHandler.removeCallbacks(vlcBitratePollRunnable);
+                resetBitrateMeter(false, false);
                 try {
                     if (topHudBar != null) topHudBar.setVisibility(View.GONE);
                     if (quickZapBar != null) {
@@ -4330,6 +4587,7 @@ public class TvVlcController {
                     }
                     if (topHudGraph != null) topHudGraph.clearSamples();
                     clearSignalInfo();
+                    NfsHttpBridge.stopActiveStreams();
                     if (mediaPlayer != null) {
                         mediaPlayer.stop();
                         IVLCVout vout = mediaPlayer.getVLCVout();
@@ -4376,8 +4634,11 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
                 uiHandler.removeCallbacks(hudTickRunnable);
+                uiHandler.removeCallbacks(vlcBitratePollRunnable);
                 uiHandler.removeCallbacks(hideQuickZapRunnable);
+                resetBitrateMeter(false, false);
                 try {
+                    NfsHttpBridge.shutdown();
                     if (mediaPlayer != null) {
                         mediaPlayer.stop();
                         IVLCVout vout = mediaPlayer.getVLCVout();
@@ -4486,6 +4747,8 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.Extractor;
@@ -4521,6 +4784,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 public class TvExoController {
     private static final String TAG = "TvExoController";
@@ -4822,6 +5087,8 @@ public class TvExoController {
     private static volatile int pingPrimaryMs = -2;
     private static volatile String pingBackupIp = "";
     private static volatile int pingBackupMs = -2;
+    private static volatile String pingNasIp = "";
+    private static volatile int pingNasMs = -2;
 
     private static volatile String lastHdrTag = "";
     private static volatile String lastAtmosTag = "";
@@ -6610,6 +6877,20 @@ public class TvExoController {
             public void run() {
                 for (DataSource ds : snapshot) {
                     if (ds == null) continue;
+                    if (ds instanceof NfsDataSource) {
+                        try {
+                            ((NfsDataSource) ds).abortNow();
+                        } catch (Throwable ignored) {
+                        }
+                        continue;
+                    }
+                    if (ds instanceof BufferedReadAheadDataSource) {
+                        try {
+                            ((BufferedReadAheadDataSource) ds).abortNow();
+                        } catch (Throwable ignored) {
+                        }
+                        continue;
+                    }
                     try {
                         Class<?> cls = ds.getClass();
                         while (cls != null && cls != Object.class) {
@@ -6652,7 +6933,7 @@ public class TvExoController {
             return false;
         }
         String low = url.toLowerCase(Locale.ROOT);
-        if (low.contains(".m3u8") || low.contains("/stream?ref=") || low.contains("/stream/")) {
+        if (low.startsWith("e2nfs://") || low.contains(".m3u8") || low.contains("/stream?ref=") || low.contains("/stream/")) {
             return false;
         }
         try {
@@ -6861,10 +7142,18 @@ public class TvExoController {
 
     public static void updateDecoderPing(final String primaryIp, final int primaryMs,
                                          final String backupIp, final int backupMs) {
+        updateDecoderPing(primaryIp, primaryMs, backupIp, backupMs, pingNasIp, pingNasMs);
+    }
+
+    public static void updateDecoderPing(final String primaryIp, final int primaryMs,
+                                         final String backupIp, final int backupMs,
+                                         final String nasIp, final int nasMs) {
         pingPrimaryIp = (primaryIp != null) ? primaryIp.trim() : "";
         pingPrimaryMs = primaryMs;
         pingBackupIp = (backupIp != null) ? backupIp.trim() : "";
         pingBackupMs = backupMs;
+        pingNasIp = (nasIp != null) ? nasIp.trim() : "";
+        pingNasMs = nasMs;
         final Activity activity = getActivity();
         if (activity != null && topHudBar != null && topHudBar.getVisibility() == View.VISIBLE && getEffectiveHudLevel() == 2) {
             activity.runOnUiThread(new Runnable() {
@@ -6881,6 +7170,8 @@ public class TvExoController {
         pingPrimaryMs = -2;
         pingBackupIp = "";
         pingBackupMs = -2;
+        pingNasIp = "";
+        pingNasMs = -2;
     }
 
     private static void appendDecoderPingSpan(SpannableStringBuilder ssb, String label, String ip, int ms) {
@@ -6905,7 +7196,8 @@ public class TvExoController {
     private static void appendAllDecoderPings(SpannableStringBuilder ssb) {
         String pIp = pingPrimaryIp;
         String bIp = pingBackupIp;
-        if ((pIp == null || pIp.isEmpty()) && (bIp == null || bIp.isEmpty())) {
+        String nIp = pingNasIp;
+        if ((pIp == null || pIp.isEmpty()) && (bIp == null || bIp.isEmpty()) && (nIp == null || nIp.isEmpty())) {
             return;
         }
         ssb.append("   |   ");
@@ -6919,6 +7211,13 @@ public class TvExoController {
                 ssb.append("  •  ");
             }
             appendDecoderPingSpan(ssb, "ZAPAS", bIp, pingBackupMs);
+            added = true;
+        }
+        if (nIp != null && !nIp.isEmpty()) {
+            if (added) {
+                ssb.append("  •  ");
+            }
+            appendDecoderPingSpan(ssb, "NAS", nIp, pingNasMs);
         }
     }
 
@@ -8682,6 +8981,248 @@ public class TvExoController {
         return true;
     }
 
+    private static class BufferedReadAheadDataSource implements DataSource {
+        private static final int CHUNK_SIZE = 262144; // 256 KB
+
+        private static class Chunk {
+            final byte[] data;
+            final int len;
+            final boolean eof;
+            final IOException err;
+
+            Chunk(byte[] data, int len, boolean eof, IOException err) {
+                this.data = data;
+                this.len = len;
+                this.eof = eof;
+                this.err = err;
+            }
+        }
+
+        private final DataSource inner;
+        private final int maxQueueChunks;
+        private ArrayBlockingQueue<Chunk> queue;
+        private ArrayBlockingQueue<byte[]> freePool;
+        private volatile boolean closed = false;
+        private volatile boolean readerStarted = false;
+        private Thread readerThread = null;
+        private Chunk curChunk = null;
+        private int curOff = 0;
+
+        BufferedReadAheadDataSource(DataSource inner) {
+            this.inner = inner;
+            long maxHeap = Runtime.getRuntime().maxMemory();
+            long budget = Math.max(16L * 1024L * 1024L, Math.min(32L * 1024L * 1024L, (maxHeap * 6L) / 100L));
+            this.maxQueueChunks = Math.max(48, Math.min(128, (int) (budget / CHUNK_SIZE)));
+        }
+
+        @Override
+        public void addTransferListener(TransferListener transferListener) {
+            inner.addTransferListener(transferListener);
+        }
+
+        @Override
+        public long open(DataSpec dataSpec) throws IOException {
+            stopReader();
+            closed = false;
+            curChunk = null;
+            curOff = 0;
+            queue = new ArrayBlockingQueue<Chunk>(maxQueueChunks);
+            freePool = new ArrayBlockingQueue<byte[]>(maxQueueChunks + 2);
+            return inner.open(dataSpec);
+        }
+
+        private void recycleBuffer(byte[] b) {
+            ArrayBlockingQueue<byte[]> fp = this.freePool;
+            if (b != null && fp != null && b.length == CHUNK_SIZE) {
+                fp.offer(b);
+            }
+        }
+
+        private void ensureReaderStarted() {
+            if (readerStarted || closed) return;
+            readerStarted = true;
+            final ArrayBlockingQueue<Chunk> q = this.queue;
+            final ArrayBlockingQueue<byte[]> fp = this.freePool;
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    int allocated = 0;
+                    int maxAlloc = maxQueueChunks + 2;
+                    try {
+                        while (!closed) {
+                            byte[] buf = fp.poll();
+                            if (buf == null) {
+                                if (allocated < maxAlloc) {
+                                    buf = new byte[CHUNK_SIZE];
+                                    allocated++;
+                                } else {
+                                    buf = fp.poll(200L, TimeUnit.MILLISECONDS);
+                                    if (buf == null) continue;
+                                }
+                            }
+                            int filled = 0;
+                            boolean hitEof = false;
+                            while (filled < CHUNK_SIZE && !closed) {
+                                int n = inner.read(buf, filled, CHUNK_SIZE - filled);
+                                if (n == C.RESULT_END_OF_INPUT || n < 0) {
+                                    hitEof = true;
+                                    break;
+                                }
+                                if (n > 0) {
+                                    filled += n;
+                                    if (filled >= 65536 && q.isEmpty()) {
+                                        break;
+                                    }
+                                }
+                            }
+                            if (filled > 0) {
+                                Chunk c = new Chunk(buf, filled, false, null);
+                                boolean pushed = false;
+                                while (!closed) {
+                                    if (q.offer(c, 200L, TimeUnit.MILLISECONDS)) {
+                                        pushed = true;
+                                        break;
+                                    }
+                                }
+                                if (!pushed) {
+                                    fp.offer(buf);
+                                }
+                            } else {
+                                fp.offer(buf);
+                            }
+                            if (hitEof) {
+                                Chunk eofC = new Chunk(null, 0, true, null);
+                                while (!closed) {
+                                    if (q.offer(eofC, 200L, TimeUnit.MILLISECONDS)) break;
+                                }
+                                break;
+                            }
+                        }
+                    } catch (InterruptedException ignored) {
+                    } catch (IOException ioe) {
+                        if (!closed) {
+                            q.offer(new Chunk(null, 0, false, ioe));
+                        }
+                    } catch (Throwable t) {
+                        if (!closed) {
+                            q.offer(new Chunk(null, 0, false, new IOException("Read-ahead error: " + t.getMessage(), t)));
+                        }
+                    }
+                }
+            }, "HttpVodReadAhead");
+            t.setDaemon(true);
+            this.readerThread = t;
+            t.start();
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            if (length == 0) return 0;
+            if (closed) return C.RESULT_END_OF_INPUT;
+            ensureReaderStarted();
+            while (curChunk == null || curOff >= curChunk.len) {
+                if (curChunk != null) {
+                    recycleBuffer(curChunk.data);
+                    curChunk = null;
+                    curOff = 0;
+                }
+                if (closed) return C.RESULT_END_OF_INPUT;
+                Chunk next;
+                try {
+                    next = queue.poll(500L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Read interrupted", ie);
+                }
+                if (next == null) {
+                    if (closed) return C.RESULT_END_OF_INPUT;
+                    continue;
+                }
+                if (next.err != null) {
+                    throw next.err;
+                }
+                if (next.eof) {
+                    return C.RESULT_END_OF_INPUT;
+                }
+                curChunk = next;
+                curOff = 0;
+            }
+            int avail = curChunk.len - curOff;
+            int take = Math.min(length, avail);
+            System.arraycopy(curChunk.data, curOff, buffer, offset, take);
+            curOff += take;
+            if (curOff >= curChunk.len) {
+                recycleBuffer(curChunk.data);
+                curChunk = null;
+                curOff = 0;
+            }
+            return take;
+        }
+
+        @Override
+        public Uri getUri() {
+            return inner.getUri();
+        }
+
+        @Override
+        public Map<String, List<String>> getResponseHeaders() {
+            return inner.getResponseHeaders();
+        }
+
+        private void stopReader() {
+            closed = true;
+            readerStarted = false;
+            Thread t = this.readerThread;
+            this.readerThread = null;
+            if (t != null) {
+                t.interrupt();
+            }
+            ArrayBlockingQueue<Chunk> q = this.queue;
+            if (q != null) {
+                q.clear();
+            }
+            ArrayBlockingQueue<byte[]> fp = this.freePool;
+            if (fp != null) {
+                fp.clear();
+            }
+            curChunk = null;
+            curOff = 0;
+        }
+
+        public void abortNow() {
+            stopReader();
+            try {
+                Class<?> cls = inner.getClass();
+                while (cls != null && cls != Object.class) {
+                    for (Field f : cls.getDeclaredFields()) {
+                        Class<?> ft = f.getType();
+                        if (HttpURLConnection.class.isAssignableFrom(ft)
+                                || InputStream.class.isAssignableFrom(ft)) {
+                            try {
+                                f.setAccessible(true);
+                                Object val = f.get(inner);
+                                if (val instanceof HttpURLConnection) {
+                                    ((HttpURLConnection) val).disconnect();
+                                } else if (val instanceof InputStream) {
+                                    ((InputStream) val).close();
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                    cls = cls.getSuperclass();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            stopReader();
+            inner.close();
+        }
+    }
+
     private static ExoPlayer createExoPlayerUi(final Activity activity, final int gen,
                                                final boolean wantTunneled, final String authHeader,
                                                final boolean isE2iProxy, final boolean isDirectEnigmaDvb,
@@ -8701,16 +9242,26 @@ public class TvExoController {
                 .setExtensionRendererMode(extAudioMode)
                 .setEnableDecoderFallback(true);
 
-        int minBuf = vodMode ? 15000 : (isHls ? 6000 : (isE2iProxy ? 3500 : 1500));
-        int maxBuf = vodMode ? 45000 : (isHls ? 30000 : (isE2iProxy ? 7500 : 10000));
-        int playBuf = vodMode ? 2500 : (isHls ? 2000 : (isE2iProxy ? 1500 : 1000));
-        int rebuf = vodMode ? 4000 : (isHls ? 2500 : (isE2iProxy ? 2000 : 1500));
+        int minBuf = vodMode ? 45000 : (isHls ? 6000 : (isE2iProxy ? 3500 : 1500));
+        int maxBuf = vodMode ? 90000 : (isHls ? 30000 : (isE2iProxy ? 7500 : 10000));
+        int playBuf = vodMode ? 4000 : (isHls ? 2000 : (isE2iProxy ? 1500 : 1000));
+        int rebuf = vodMode ? 8000 : (isHls ? 2500 : (isE2iProxy ? 2000 : 1500));
+        long maxHeap = Runtime.getRuntime().maxMemory();
+        int vodTargetBytes = (int) Math.max(
+                128L * 1024L * 1024L,
+                Math.min(280L * 1024L * 1024L, (maxHeap * 54L) / 100L)
+        );
+        DefaultAllocator allocator = new DefaultAllocator(true, vodMode ? 131072 : C.DEFAULT_BUFFER_SEGMENT_SIZE);
         DefaultLoadControl.Builder lcBuilder = new DefaultLoadControl.Builder()
+                .setAllocator(allocator)
                 .setBufferDurationsMs(minBuf, maxBuf, playBuf, rebuf)
-                .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setPrioritizeTimeOverSizeThresholds(true);
+                .setTargetBufferBytes(vodMode ? vodTargetBytes : C.LENGTH_UNSET)
+                .setPrioritizeTimeOverSizeThresholds(!vodMode);
         if (vodMode) {
-            lcBuilder.setBackBuffer(5000, false);
+            lcBuilder.setBackBuffer(0, false);
+            Log.i(TAG, "VOD LoadControl: min=" + minBuf + "ms max=" + maxBuf + "ms play=" + playBuf
+                    + "ms rebuf=" + rebuf + "ms targetBytes=" + (vodTargetBytes / (1024 * 1024))
+                    + "MB alloc=128KB (maxHeap=" + (maxHeap / (1024 * 1024)) + "MB)");
         }
         DefaultLoadControl loadControl = lcBuilder.build();
 
@@ -8732,10 +9283,22 @@ public class TvExoController {
         }
         httpFactory.setDefaultRequestProperties(headers);
 
+        final boolean isNfsStream = (cleanUrl != null && cleanUrl.startsWith("e2nfs://"));
         DataSource.Factory trackedHttpFactory = new DataSource.Factory() {
             @Override
             public DataSource createDataSource() {
+                if (isNfsStream) {
+                    NfsDataSource nds = new NfsDataSource();
+                    nds.addTransferListener(createNetworkTransferListener(gen));
+                    trackActiveHttpSource(nds);
+                    return nds;
+                }
                 DefaultHttpDataSource ds = httpFactory.createDataSource();
+                if (vodMode && !isHls) {
+                    BufferedReadAheadDataSource bds = new BufferedReadAheadDataSource(ds);
+                    trackActiveHttpSource(bds);
+                    return bds;
+                }
                 trackActiveHttpSource(ds);
                 if (isDirectEnigmaDvb) {
                     return new PmtSnifferDataSource(ds, gen);
@@ -8743,7 +9306,9 @@ public class TvExoController {
                 return ds;
             }
         };
-        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(activity, trackedHttpFactory);
+        DataSource.Factory dataSourceFactory = isNfsStream
+                ? trackedHttpFactory
+                : new DefaultDataSource.Factory(activity, trackedHttpFactory);
 
         final DefaultExtractorsFactory baseExtractorsFactory = new DefaultExtractorsFactory()
                 .setTsExtractorFlags(
@@ -8793,7 +9358,14 @@ public class TvExoController {
                 .setAudioAttributes(audioAttrs, false)
                 .build();
 
-        setPlayerSourceUi(player, cleanUrl, isHls, dataSourceFactory);
+        if (vodMode && !isHls) {
+            ProgressiveMediaSource progSource = new ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
+                    .setContinueLoadingCheckIntervalBytes(2 * 1024 * 1024)
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(cleanUrl)));
+            player.setMediaSource(progSource);
+        } else {
+            setPlayerSourceUi(player, cleanUrl, isHls, dataSourceFactory);
+        }
 
         player.addListener(new Player.Listener() {
             @Override
@@ -11057,6 +11629,8 @@ def _patch_manifest(manifest_file):
         extras.append('android:usesCleartextTraffic="true"')
     if "hardwareAccelerated" not in text:
         extras.append('android:hardwareAccelerated="true"')
+    if "largeHeap" not in text:
+        extras.append('android:largeHeap="true"')
     if "android:banner=" not in text:
         extras.append('android:banner="@drawable/banner"')
     if extras:
@@ -11097,6 +11671,2106 @@ def _patch_manifest(manifest_file):
     manifest_file.write_text(text, encoding="utf-8")
     print(f"[HOOK] Zaktualizowano manifest dla Android TV + APK Update: {manifest_file}")
 
+
+
+NFS_V3_CLIENT_JAVA = r'''package org.kivy.android;
+
+import android.net.Uri;
+import android.os.SystemClock;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Enigma2 TV v3.3 — Lekki natywny klient NFSv3 (ONC RPC v2 / XDR over TCP, RFC 1813 / 1831 / 1833).
+ * Zero zewnętrznych zależności Gradle; używany przez NfsDataSource (ExoPlayer), NfsHttpBridge (LibVLC)
+ * oraz przeglądarkę plików NAS (pyjnius).
+ */
+public class NfsV3Client {
+    private static final String TAG = "NfsV3Client";
+
+    private static final int RPC_CALL = 0;
+    private static final int RPC_REPLY = 1;
+    private static final int RPC_VERSION = 2;
+    private static final int AUTH_NONE = 0;
+    private static final int AUTH_UNIX = 1;
+
+    private static final int PROG_PORTMAP = 100000;
+    private static final int VERS_PORTMAP = 2;
+    private static final int PMAPPROC_GETPORT = 3;
+    private static final int IPPROTO_TCP = 6;
+
+    private static final int PROG_MOUNT = 100005;
+    private static final int VERS_MOUNT3 = 3;
+    private static final int MOUNTPROC3_MNT = 1;
+    private static final int MOUNTPROC3_EXPORT = 5;
+
+    private static final int PROG_NFS = 100003;
+    private static final int VERS_NFS3 = 3;
+    private static final int NFSPROC3_GETATTR = 1;
+    private static final int NFSPROC3_LOOKUP = 3;
+    private static final int NFSPROC3_READ = 6;
+    private static final int NFSPROC3_READDIR = 16;
+    private static final int NFSPROC3_READDIRPLUS = 17;
+    private static final int NFSPROC3_FSINFO = 19;
+
+    public static final int NF3REG = 1;
+    public static final int NF3DIR = 2;
+    public static final int NF3LNK = 5;
+
+    private static final int NFS3_OK = 0;
+    private static final int NFS3ERR_NOENT = 2;
+    private static final int NFS3ERR_ACCES = 13;
+    private static final int NFS3ERR_NOTDIR = 20;
+    private static final int NFS3ERR_STALE = 70;
+    private static final int NFS3ERR_NOTSUPP = 10004;
+
+    private static final int CONNECT_TIMEOUT_MS = 6000;
+    private static final int READ_TIMEOUT_MS = 14000;
+    private static final long MOUNT_CACHE_TTL_MS = 600000L; // 10 min
+
+    private static final AtomicInteger xidGen = new AtomicInteger((int) (System.currentTimeMillis() & 0x3FFFFFFF) + 100);
+    private static final Map<String, MountInfo> mountCache = new ConcurrentHashMap<String, MountInfo>();
+    private static final Map<String, CachedFileInfo> fileCache = new ConcurrentHashMap<String, CachedFileInfo>();
+    private static final long FILE_CACHE_TTL_MS = 15000L;
+
+    private static class CachedFileInfo {
+        final byte[] fh;
+        final long size;
+        final long cachedAtMs;
+
+        CachedFileInfo(byte[] fh, long size) {
+            this.fh = fh;
+            this.size = size;
+            this.cachedAtMs = SystemClock.elapsedRealtime();
+        }
+    }
+
+    public static class NfsException extends IOException {
+        public final String code;
+
+        public NfsException(String code, String message) {
+            super(message);
+            this.code = code != null ? code : "ERR";
+        }
+
+        public NfsException(String code, String message, Throwable cause) {
+            super(message, cause);
+            this.code = code != null ? code : "ERR";
+        }
+    }
+
+    public static class ParsedNfsUri {
+        public final String host;
+        public final int nfsPort;
+        public final String exportPath;
+        public final String relPath;
+        public final int uid;
+        public final int gid;
+        public final String fileName;
+
+        ParsedNfsUri(String host, int nfsPort, String exportPath, String relPath, int uid, int gid, String fileName) {
+            this.host = host;
+            this.nfsPort = nfsPort;
+            this.exportPath = exportPath;
+            this.relPath = relPath;
+            this.uid = uid;
+            this.gid = gid;
+            this.fileName = fileName;
+        }
+    }
+
+    public static class Fattr3 {
+        public int type;
+        public long size;
+        public long mtimeSec;
+        public long fileid;
+    }
+
+    public static class DirEntry {
+        public final String name;
+        public final int type;
+        public final long size;
+        public final long mtimeSec;
+
+        DirEntry(String name, int type, long size, long mtimeSec) {
+            this.name = name;
+            this.type = type;
+            this.size = size;
+            this.mtimeSec = mtimeSec;
+        }
+    }
+
+    private static class MountInfo {
+        final int nfsPort;
+        final int mountPort;
+        final byte[] rootFh;
+        final int readChunk;
+        final long cachedAtMs;
+
+        MountInfo(int nfsPort, int mountPort, byte[] rootFh, int readChunk) {
+            this.nfsPort = nfsPort;
+            this.mountPort = mountPort;
+            this.rootFh = rootFh;
+            this.readChunk = readChunk;
+            this.cachedAtMs = SystemClock.elapsedRealtime();
+        }
+    }
+
+    private static class LookupResult {
+        final byte[] fh;
+        final Fattr3 attr;
+
+        LookupResult(byte[] fh, Fattr3 attr) {
+            this.fh = fh;
+            this.attr = attr;
+        }
+    }
+
+    // === LEKKI KODEK XDR (BIG-ENDIAN, WYRÓWNANIE 4-BAJTOWE) ===
+    private static class XdrWriter {
+        private final ByteArrayOutputStream bos;
+        private final DataOutputStream dos;
+
+        XdrWriter(int cap) {
+            bos = new ByteArrayOutputStream(cap);
+            dos = new DataOutputStream(bos);
+        }
+
+        void writeInt(int v) {
+            try {
+                dos.writeInt(v);
+            } catch (IOException ignored) {
+            }
+        }
+
+        void writeLong(long v) {
+            try {
+                dos.writeLong(v);
+            } catch (IOException ignored) {
+            }
+        }
+
+        void writeRawFixed(byte[] data) {
+            try {
+                dos.write(data);
+                int pad = (4 - (data.length & 3)) & 3;
+                for (int i = 0; i < pad; i++) dos.writeByte(0);
+            } catch (IOException ignored) {
+            }
+        }
+
+        void writeOpaque(byte[] data) {
+            if (data == null) {
+                writeInt(0);
+                return;
+            }
+            writeInt(data.length);
+            writeRawFixed(data);
+        }
+
+        void writeString(String s) {
+            try {
+                byte[] b = (s != null ? s : "").getBytes("UTF-8");
+                writeOpaque(b);
+            } catch (Exception ignored) {
+                writeInt(0);
+            }
+        }
+
+        byte[] toByteArray() {
+            return bos.toByteArray();
+        }
+    }
+
+    private static class XdrReader {
+        private final byte[] buf;
+        private int pos;
+        private final int end;
+
+        XdrReader(byte[] data) {
+            this(data, data != null ? data.length : 0);
+        }
+
+        XdrReader(byte[] data, int len) {
+            this.buf = data != null ? data : new byte[0];
+            this.pos = 0;
+            this.end = Math.max(0, Math.min(len, this.buf.length));
+        }
+
+        private void ensure(int n) throws NfsException {
+            if (n < 0 || pos + n > end) {
+                throw new NfsException("PROTO", "Niekompletna odpowiedź RPC/XDR z serwera NAS.");
+            }
+        }
+
+        int readInt() throws NfsException {
+            ensure(4);
+            int v = ((buf[pos] & 0xFF) << 24)
+                    | ((buf[pos + 1] & 0xFF) << 16)
+                    | ((buf[pos + 2] & 0xFF) << 8)
+                    | (buf[pos + 3] & 0xFF);
+            pos += 4;
+            return v;
+        }
+
+        long readLong() throws NfsException {
+            long hi = readInt() & 0xFFFFFFFFL;
+            long lo = readInt() & 0xFFFFFFFFL;
+            return (hi << 32) | lo;
+        }
+
+        boolean readBool() throws NfsException {
+            return readInt() != 0;
+        }
+
+        void skipBytes(int n) throws NfsException {
+            ensure(n);
+            pos += n;
+        }
+
+        byte[] readFixedOpaque(int len) throws NfsException {
+            ensure(len);
+            byte[] out = new byte[len];
+            System.arraycopy(buf, pos, out, 0, len);
+            pos += len;
+            int pad = (4 - (len & 3)) & 3;
+            if (pad > 0) skipBytes(pad);
+            return out;
+        }
+
+        byte[] readOpaque() throws NfsException {
+            int len = readInt();
+            if (len < 0 || len > 8 * 1024 * 1024) {
+                throw new NfsException("PROTO", "Nieprawidłowa długość bloku XDR: " + len);
+            }
+            return readFixedOpaque(len);
+        }
+
+        void skipOpaque() throws NfsException {
+            int len = readInt();
+            if (len < 0 || len > 8 * 1024 * 1024) {
+                throw new NfsException("PROTO", "Nieprawidłowa długość bloku XDR: " + len);
+            }
+            int pad = (4 - (len & 3)) & 3;
+            skipBytes(len + pad);
+        }
+
+        byte[] getBackingArray() {
+            return buf;
+        }
+
+        int[] readOpaqueSlice() throws NfsException {
+            int len = readInt();
+            if (len < 0 || len > 8 * 1024 * 1024) {
+                throw new NfsException("PROTO", "Nieprawidłowa długość bloku XDR: " + len);
+            }
+            ensure(len);
+            int startOff = pos;
+            pos += len;
+            int pad = (4 - (len & 3)) & 3;
+            if (pad > 0) skipBytes(pad);
+            return new int[]{startOff, len};
+        }
+
+        String readString() throws NfsException {
+            byte[] b = readOpaque();
+            try {
+                return new String(b, "UTF-8");
+            } catch (Exception e) {
+                return new String(b);
+            }
+        }
+    }
+
+    private static class RpcRecord {
+        final byte[] data;
+        final int len;
+        final boolean pooled;
+
+        RpcRecord(byte[] data, int len, boolean pooled) {
+            this.data = data;
+            this.len = len;
+            this.pooled = pooled;
+        }
+    }
+
+    // === POŁĄCZENIE ONC RPC / TCP (ZERO-COPY DIRECT READ + PIPELINING) ===
+    private static class RpcTcpConn {
+        private Socket socket;
+        private InputStream rawIn;
+        private BufferedOutputStream out;
+        private final byte[] hdr4 = new byte[4];
+
+        void connect(String host, int port, int connectTimeoutMs, int readTimeoutMs) throws NfsException {
+            close();
+            try {
+                Socket s = new Socket();
+                s.setTcpNoDelay(true);
+                try {
+                    s.setReceiveBufferSize(2 * 1024 * 1024);
+                    s.setSendBufferSize(128 * 1024);
+                } catch (Throwable ignored) {
+                }
+                s.connect(new InetSocketAddress(host, port), connectTimeoutMs);
+                s.setSoTimeout(readTimeoutMs);
+                this.socket = s;
+                this.rawIn = s.getInputStream();
+                this.out = new BufferedOutputStream(s.getOutputStream(), 16384);
+            } catch (SocketTimeoutException e) {
+                throw new NfsException("TIMEOUT", "Przekroczono czas połączenia z NAS " + host + ":" + port + ".", e);
+            } catch (IOException e) {
+                throw new NfsException("CONN", "Nie można połączyć się z NAS " + host + ":" + port + " (" + e.getMessage() + ").", e);
+            }
+        }
+
+        boolean isOpen() {
+            return socket != null && !socket.isClosed() && socket.isConnected();
+        }
+
+        void writeRawFrame(byte[] frame, int len, boolean flushNow) throws NfsException {
+            BufferedOutputStream o = this.out;
+            if (!isOpen() || o == null) {
+                throw new NfsException("CONN", "Połączenie RPC z serwerem NAS jest zamknięte.");
+            }
+            try {
+                o.write(frame, 0, len);
+                if (flushNow) {
+                    o.flush();
+                }
+            } catch (SocketTimeoutException e) {
+                close();
+                throw new NfsException("TIMEOUT", "Serwer NAS nie odpowiedział w wyznaczonym czasie.", e);
+            } catch (IOException e) {
+                close();
+                throw new NfsException("CONN", "Błąd wysyłania RPC do NAS: " + e.getMessage(), e);
+            }
+        }
+
+        int sendCallAsync(int prog, int vers, int proc, int uid, int gid, byte[] args, boolean flushNow) throws NfsException {
+            BufferedOutputStream o = this.out;
+            if (!isOpen() || o == null) {
+                throw new NfsException("CONN", "Połączenie RPC z serwerem NAS jest zamknięte.");
+            }
+            int xid = xidGen.incrementAndGet();
+            byte[] payload = buildRpcCallPacket(xid, prog, vers, proc, uid, gid, args);
+            int rm = 0x80000000 | payload.length;
+            try {
+                o.write((rm >>> 24) & 0xFF);
+                o.write((rm >>> 16) & 0xFF);
+                o.write((rm >>> 8) & 0xFF);
+                o.write(rm & 0xFF);
+                o.write(payload);
+                if (flushNow) {
+                    o.flush();
+                }
+                return xid;
+            } catch (SocketTimeoutException e) {
+                close();
+                throw new NfsException("TIMEOUT", "Serwer NAS nie odpowiedział w wyznaczonym czasie.", e);
+            } catch (IOException e) {
+                close();
+                throw new NfsException("CONN", "Błąd wysyłania RPC do NAS: " + e.getMessage(), e);
+            }
+        }
+
+        void flushOut() throws NfsException {
+            BufferedOutputStream o = this.out;
+            if (o == null) return;
+            try {
+                o.flush();
+            } catch (IOException e) {
+                close();
+                throw new NfsException("CONN", "Błąd transmisji z serwerem NAS: " + e.getMessage(), e);
+            }
+        }
+
+        RpcRecord readRecordInto(byte[] targetPoolBuf) throws NfsException {
+            InputStream in = this.rawIn;
+            if (!isOpen() || in == null) {
+                throw new NfsException("CONN", "Połączenie RPC z serwerem NAS jest zamknięte.");
+            }
+            try {
+                return readRpcTcpRecordInto(in, hdr4, targetPoolBuf);
+            } catch (NfsException e) {
+                throw e;
+            } catch (SocketTimeoutException e) {
+                close();
+                throw new NfsException("TIMEOUT", "Serwer NAS nie odpowiedział w wyznaczonym czasie.", e);
+            } catch (EOFException e) {
+                close();
+                throw new NfsException("CONN", "Serwer NAS zamknął połączenie (sprawdź opcję 'insecure' w NFS).", e);
+            } catch (IOException e) {
+                close();
+                throw new NfsException("CONN", "Błąd transmisji z serwerem NAS: " + e.getMessage(), e);
+            }
+        }
+
+        synchronized XdrReader call(int prog, int vers, int proc, int uid, int gid, byte[] args) throws NfsException {
+            int xid = sendCallAsync(prog, vers, proc, uid, gid, args, true);
+            RpcRecord rec = readRecordInto(null);
+            int[] rxXid = new int[1];
+            XdrReader r = parseRpcReplyHeaderAny(rec.data, rec.len, rxXid);
+            if (rxXid[0] != xid) {
+                throw new NfsException("PROTO", "Niezgodny nagłówek odpowiedzi RPC (xid=" + rxXid[0] + ").");
+            }
+            return r;
+        }
+
+        void close() {
+            Socket s = this.socket;
+            this.socket = null;
+            this.rawIn = null;
+            this.out = null;
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static byte[] buildRpcCallPacket(int xid, int prog, int vers, int proc, int uid, int gid, byte[] args) {
+        XdrWriter w = new XdrWriter(96 + (args != null ? args.length : 0));
+        w.writeInt(xid);
+        w.writeInt(RPC_CALL);
+        w.writeInt(RPC_VERSION);
+        w.writeInt(prog);
+        w.writeInt(vers);
+        w.writeInt(proc);
+
+        if (prog == PROG_PORTMAP) {
+            w.writeInt(AUTH_NONE);
+            w.writeInt(0);
+        } else {
+            XdrWriter auth = new XdrWriter(48);
+            auth.writeInt((int) (System.currentTimeMillis() / 1000L));
+            auth.writeString("enigma2tv");
+            auth.writeInt(uid);
+            auth.writeInt(gid);
+            auth.writeInt(1); // liczba grup dodatkowych
+            auth.writeInt(gid);
+            w.writeInt(AUTH_UNIX);
+            w.writeOpaque(auth.toByteArray());
+        }
+        w.writeInt(AUTH_NONE);
+        w.writeInt(0);
+
+        if (args != null && args.length > 0) {
+            try {
+                w.dos.write(args);
+            } catch (IOException ignored) {
+            }
+        }
+        return w.toByteArray();
+    }
+
+    private static void readExact(InputStream in, byte[] dst, int off, int len) throws IOException {
+        int pos = 0;
+        while (pos < len) {
+            int n = in.read(dst, off + pos, len - pos);
+            if (n < 0) {
+                throw new EOFException("EOF podczas odczytu z gniazda NFS");
+            }
+            pos += n;
+        }
+    }
+
+    private static RpcRecord readRpcTcpRecordInto(InputStream in, byte[] hdr4, byte[] targetPoolBuf) throws IOException {
+        ByteArrayOutputStream full = null;
+        int totalInPool = 0;
+        while (true) {
+            readExact(in, hdr4, 0, 4);
+            int hdr = ((hdr4[0] & 0xFF) << 24)
+                    | ((hdr4[1] & 0xFF) << 16)
+                    | ((hdr4[2] & 0xFF) << 8)
+                    | (hdr4[3] & 0xFF);
+            boolean last = (hdr & 0x80000000) != 0;
+            int fragLen = hdr & 0x7FFFFFFF;
+            if (fragLen < 0 || fragLen > 8 * 1024 * 1024) {
+                throw new NfsException("PROTO", "Nieprawidłowy rozmiar fragmentu RPC: " + fragLen);
+            }
+            if (full == null && targetPoolBuf != null && (totalInPool + fragLen) <= targetPoolBuf.length) {
+                if (fragLen > 0) {
+                    readExact(in, targetPoolBuf, totalInPool, fragLen);
+                    totalInPool += fragLen;
+                }
+                if (last) {
+                    return new RpcRecord(targetPoolBuf, totalInPool, true);
+                }
+                continue;
+            }
+            if (full == null) {
+                if (last && totalInPool == 0) {
+                    byte[] single = new byte[fragLen];
+                    if (fragLen > 0) {
+                        readExact(in, single, 0, fragLen);
+                    }
+                    return new RpcRecord(single, fragLen, false);
+                }
+                full = new ByteArrayOutputStream(Math.max(4096, totalInPool + fragLen * 2));
+                if (totalInPool > 0 && targetPoolBuf != null) {
+                    full.write(targetPoolBuf, 0, totalInPool);
+                }
+            }
+            if (fragLen > 0) {
+                byte[] chunk = new byte[fragLen];
+                readExact(in, chunk, 0, fragLen);
+                full.write(chunk);
+            }
+            if (last) {
+                byte[] out = full.toByteArray();
+                return new RpcRecord(out, out.length, false);
+            }
+        }
+    }
+
+    private static XdrReader parseRpcReplyHeaderAny(byte[] replyBytes, int replyLen, int[] outXid) throws NfsException {
+        XdrReader r = new XdrReader(replyBytes, replyLen);
+        int xid = r.readInt();
+        if (outXid != null && outXid.length > 0) {
+            outXid[0] = xid;
+        }
+        int msgType = r.readInt();
+        if (msgType != RPC_REPLY) {
+            throw new NfsException("PROTO", "Niezgodny typ odpowiedzi RPC (msgType=" + msgType + ").");
+        }
+        int replyStat = r.readInt();
+        if (replyStat != 0) {
+            int rejectStat = r.readInt();
+            if (rejectStat == 1) {
+                int authStat = r.readInt();
+                throw new NfsException("INSECURE",
+                        "Serwer NAS odrzucił autoryzację RPC (kod=" + authStat
+                                + "). Włącz na NAS opcję 'insecure' (porty > 1024) i sprawdź uprawnienia IP.");
+            }
+            throw new NfsException("PROTO", "Serwer NAS odrzucił zapytanie RPC (reject=" + rejectStat + ").");
+        }
+        // Pomiń verifier (flavor + opaque)
+        r.readInt();
+        r.skipOpaque();
+        int acceptStat = r.readInt();
+        if (acceptStat != 0) {
+            if (acceptStat == 1 || acceptStat == 2) {
+                throw new NfsException("PROTO", "Usługa NFSv3 nie jest aktywna lub ma inną wersję na serwerze NAS (stat=" + acceptStat + ").");
+            }
+            throw new NfsException("PROTO", "Błąd wykonania RPC na serwerze NAS (accept=" + acceptStat + ").");
+        }
+        return r;
+    }
+
+    private static XdrReader parseRpcReplyHeader(byte[] replyBytes, int expectedXid) throws NfsException {
+        int[] rx = new int[1];
+        XdrReader r = parseRpcReplyHeaderAny(replyBytes, replyBytes != null ? replyBytes.length : 0, rx);
+        if (rx[0] != expectedXid) {
+            throw new NfsException("PROTO", "Niezgodny nagłówek odpowiedzi RPC (xid=" + rx[0] + ").");
+        }
+        return r;
+    }
+
+    private static Fattr3 readFattr3(XdrReader r) throws NfsException {
+        Fattr3 a = new Fattr3();
+        a.type = r.readInt();       // 4
+        r.skipBytes(16);            // mode(4), nlink(4), uid(4), gid(4)
+        a.size = r.readLong();      // 8
+        r.skipBytes(24);            // used(8), rdev(8), fsid(8)
+        a.fileid = r.readLong();    // 8
+        r.skipBytes(8);             // atime(8)
+        a.mtimeSec = r.readInt() & 0xFFFFFFFFL; // mtime.sec(4)
+        r.skipBytes(12);            // mtime.nsec(4), ctime(8)
+        return a;
+    }
+
+    private static Fattr3 readPostOpAttr(XdrReader r) throws NfsException {
+        boolean present = r.readBool();
+        return present ? readFattr3(r) : null;
+    }
+
+    // === PORTMAPPER (TCP 111 + FALLBACK UDP 111) ===
+    private static int queryPortmap(String host, int prog, int vers) throws NfsException {
+        XdrWriter args = new XdrWriter(16);
+        args.writeInt(prog);
+        args.writeInt(vers);
+        args.writeInt(IPPROTO_TCP);
+        args.writeInt(0);
+        byte[] argBytes = args.toByteArray();
+
+        // 1. Próba przez TCP port 111
+        RpcTcpConn conn = new RpcTcpConn();
+        try {
+            conn.connect(host, 111, 3500, 4500);
+            XdrReader r = conn.call(PROG_PORTMAP, VERS_PORTMAP, PMAPPROC_GETPORT, 0, 0, argBytes);
+            int port = r.readInt();
+            if (port > 0 && port <= 65535) {
+                return port;
+            }
+            return 0;
+        } catch (NfsException tcpErr) {
+            // 2. Fallback na UDP port 111 (np. starszy portmap / BusyBox)
+            DatagramSocket ds = null;
+            try {
+                int xid = xidGen.incrementAndGet();
+                byte[] pkt = buildRpcCallPacket(xid, PROG_PORTMAP, VERS_PORTMAP, PMAPPROC_GETPORT, 0, 0, argBytes);
+                ds = new DatagramSocket();
+                ds.setSoTimeout(3000);
+                InetAddress addr = InetAddress.getByName(host);
+                ds.send(new DatagramPacket(pkt, pkt.length, addr, 111));
+                byte[] rbuf = new byte[512];
+                DatagramPacket resp = new DatagramPacket(rbuf, rbuf.length);
+                ds.receive(resp);
+                byte[] exact = new byte[resp.getLength()];
+                System.arraycopy(rbuf, 0, exact, 0, exact.length);
+                XdrReader r = parseRpcReplyHeader(exact, xid);
+                int port = r.readInt();
+                return (port > 0 && port <= 65535) ? port : 0;
+            } catch (Throwable udpErr) {
+                throw tcpErr;
+            } finally {
+                if (ds != null) {
+                    try { ds.close(); } catch (Throwable ignored) {}
+                }
+            }
+        } finally {
+            conn.close();
+        }
+    }
+
+    private static List<String> fetchExportsInternal(String host, int mountPort) {
+        List<String> out = new ArrayList<String>();
+        RpcTcpConn conn = new RpcTcpConn();
+        try {
+            int mp = (mountPort > 0) ? mountPort : queryPortmap(host, PROG_MOUNT, VERS_MOUNT3);
+            if (mp <= 0) return out;
+            conn.connect(host, mp, 3500, 5000);
+            XdrReader r = conn.call(PROG_MOUNT, VERS_MOUNT3, MOUNTPROC3_EXPORT, 0, 0, null);
+            int guard = 0;
+            while (r.readBool() && guard < 128) {
+                guard++;
+                String dir = r.readString();
+                if (dir != null && !dir.isEmpty()) {
+                    out.add(dir);
+                }
+                int gGuard = 0;
+                while (r.readBool() && gGuard < 64) {
+                    gGuard++;
+                    r.readString();
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            conn.close();
+        }
+        return out;
+    }
+
+    private static String normalizeExportPath(String path) {
+        String p = (path != null) ? path.trim().replace('\\', '/') : "";
+        while (p.contains("//")) p = p.replace("//", "/");
+        if (!p.startsWith("/")) p = "/" + p;
+        if (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
+        return p;
+    }
+
+    private static String normalizeRelPath(String path) {
+        String p = (path != null) ? path.trim().replace('\\', '/') : "";
+        while (p.contains("//")) p = p.replace("//", "/");
+        while (p.startsWith("/")) p = p.substring(1);
+        while (p.endsWith("/")) p = p.substring(0, p.length() - 1);
+        return p;
+    }
+
+    private static String mountCacheKey(String host, int nfsPort, String exportPath, int uid, int gid) {
+        return host.trim().toLowerCase(Locale.ROOT) + "|" + nfsPort + "|" + normalizeExportPath(exportPath) + "|" + uid + "|" + gid;
+    }
+
+    public static void clearMountCache() {
+        mountCache.clear();
+        fileCache.clear();
+    }
+
+    private static MountInfo ensureMounted(String host, int requestedNfsPort, String exportPath, int uid, int gid, boolean forceRefresh) throws NfsException {
+        if (host == null || host.trim().isEmpty()) {
+            throw new NfsException("BAD_CFG", "Brak skonfigurowanego adresu IP serwera NAS (NFS) w Ustawieniach.");
+        }
+        String cleanHost = host.trim();
+        String normExp = normalizeExportPath(exportPath);
+        if (exportPath == null || exportPath.trim().isEmpty() || "/".equals(normExp) && (exportPath == null || exportPath.trim().isEmpty())) {
+            throw new NfsException("BAD_CFG", "Brak ścieżki udziału NFS w Ustawieniach (np. /volume1/Filmy).");
+        }
+        String key = mountCacheKey(cleanHost, requestedNfsPort, normExp, uid, gid);
+        if (!forceRefresh) {
+            MountInfo cached = mountCache.get(key);
+            if (cached != null && (SystemClock.elapsedRealtime() - cached.cachedAtMs) < MOUNT_CACHE_TTL_MS) {
+                return cached;
+            }
+        }
+
+        int mountPort = queryPortmap(cleanHost, PROG_MOUNT, VERS_MOUNT3);
+        if (mountPort <= 0) {
+            throw new NfsException("CONN", "Serwer NAS (" + cleanHost + ") nie udostępnia usługi MOUNTv3 (sprawdź czy włączono NFSv3).");
+        }
+
+        int nfsPort = requestedNfsPort;
+        if (nfsPort <= 0 || nfsPort == 2049) {
+            try {
+                int pmNfs = queryPortmap(cleanHost, PROG_NFS, VERS_NFS3);
+                nfsPort = (pmNfs > 0) ? pmNfs : 2049;
+            } catch (Throwable ignored) {
+                nfsPort = 2049;
+            }
+        }
+
+        byte[] rootFh;
+        RpcTcpConn mConn = new RpcTcpConn();
+        try {
+            mConn.connect(cleanHost, mountPort, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+            XdrWriter args = new XdrWriter(64);
+            args.writeString(normExp);
+            XdrReader r = mConn.call(PROG_MOUNT, VERS_MOUNT3, MOUNTPROC3_MNT, uid, gid, args.toByteArray());
+            int status = r.readInt();
+            if (status != 0) {
+                if (status == 13) {
+                    throw new NfsException("INSECURE",
+                            "Odmowa montowania udziału '" + normExp + "' (MNT3ERR_ACCES). "
+                                    + "Na NAS włącz opcję 'insecure' (porty > 1024) i dodaj adres IP telewizora do uprawnień NFS.");
+                } else if (status == 2) {
+                    List<String> exps = fetchExportsInternal(cleanHost, mountPort);
+                    String hint = exps.isEmpty() ? "" : (" Dostępne udziały: " + joinList(exps, ", "));
+                    throw new NfsException("NOENT", "Udział NFS '" + normExp + "' nie istnieje na serwerze " + cleanHost + "." + hint);
+                }
+                throw new NfsException("MOUNT_ERR", "Błąd montowania udziału NFS '" + normExp + "' (kod MOUNT=" + status + ").");
+            }
+            rootFh = r.readOpaque();
+            if (rootFh == null || rootFh.length == 0) {
+                throw new NfsException("PROTO", "Serwer NAS zwrócił pusty uchwyt udziału NFS.");
+            }
+        } finally {
+            mConn.close();
+        }
+
+        // Odczytaj optymalny rozmiar bloku READ z FSINFO (max 256 KB — zero alokacji w Large Object Space ART)
+        int readChunk = 262144;
+        RpcTcpConn nConn = new RpcTcpConn();
+        try {
+            nConn.connect(cleanHost, nfsPort, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+            XdrWriter fsArgs = new XdrWriter(72);
+            fsArgs.writeOpaque(rootFh);
+            XdrReader fr = nConn.call(PROG_NFS, VERS_NFS3, NFSPROC3_FSINFO, uid, gid, fsArgs.toByteArray());
+            int st = fr.readInt();
+            readPostOpAttr(fr);
+            if (st == NFS3_OK) {
+                int rtmax = fr.readInt();
+                int rtpref = fr.readInt();
+                int cand = (rtpref >= 65536 && rtpref <= 262144) ? rtpref : ((rtmax > 0) ? Math.min(262144, rtmax) : 262144);
+                if (cand >= 8192) {
+                    readChunk = Math.max(32768, Math.min(262144, cand));
+                }
+                if (rtmax > 0 && readChunk > rtmax) {
+                    readChunk = Math.max(4096, rtmax);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            nConn.close();
+        }
+
+        MountInfo mi = new MountInfo(nfsPort, mountPort, rootFh, readChunk);
+        mountCache.put(key, mi);
+        Log.i(TAG, "Mounted NFSv3 " + cleanHost + ":" + nfsPort + normExp + " (mountPort=" + mountPort + ", chunk=" + readChunk + ")");
+        return mi;
+    }
+
+    private static String joinList(List<String> items, String sep) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(sep);
+            sb.append(items.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static String mapNfsStatusMessage(int status, String context) {
+        if (status == NFS3ERR_ACCES || status == 1) {
+            return "Brak uprawnień dostępu do " + context + " (NFS3ERR_ACCES). Sprawdź UID/GID oraz opcję 'insecure' na NAS.";
+        }
+        if (status == NFS3ERR_NOENT) {
+            return "Nie znaleziono zasobu na NAS: " + context + " (NFS3ERR_NOENT).";
+        }
+        if (status == NFS3ERR_NOTDIR) {
+            return "Wskazana ścieżka nie jest katalogiem: " + context + ".";
+        }
+        if (status == NFS3ERR_STALE) {
+            return "Uchwyt NFS wygasł (NFS3ERR_STALE) — odśwież listę.";
+        }
+        return "Błąd NFSv3 (kod=" + status + ") dla: " + context;
+    }
+
+    private static Fattr3 nfsGetAttr(RpcTcpConn conn, byte[] fh, int uid, int gid) throws NfsException {
+        XdrWriter w = new XdrWriter(72);
+        w.writeOpaque(fh);
+        XdrReader r = conn.call(PROG_NFS, VERS_NFS3, NFSPROC3_GETATTR, uid, gid, w.toByteArray());
+        int st = r.readInt();
+        if (st != NFS3_OK) {
+            throw new NfsException(st == NFS3ERR_ACCES ? "ACCES" : (st == NFS3ERR_STALE ? "STALE" : "NFS_ERR"),
+                    mapNfsStatusMessage(st, "GETATTR"));
+        }
+        return readFattr3(r);
+    }
+
+    private static LookupResult nfsLookupSegment(RpcTcpConn conn, byte[] dirFh, String name, int uid, int gid) throws NfsException {
+        XdrWriter w = new XdrWriter(80 + name.length() * 3);
+        w.writeOpaque(dirFh);
+        w.writeString(name);
+        XdrReader r = conn.call(PROG_NFS, VERS_NFS3, NFSPROC3_LOOKUP, uid, gid, w.toByteArray());
+        int st = r.readInt();
+        if (st != NFS3_OK) {
+            String code = (st == NFS3ERR_NOENT) ? "NOENT"
+                    : (st == NFS3ERR_ACCES ? "ACCES" : (st == NFS3ERR_STALE ? "STALE" : "NFS_ERR"));
+            throw new NfsException(code, mapNfsStatusMessage(st, name));
+        }
+        byte[] objFh = r.readOpaque();
+        Fattr3 objAttr = readPostOpAttr(r);
+        if (objAttr == null) {
+            objAttr = nfsGetAttr(conn, objFh, uid, gid);
+        }
+        return new LookupResult(objFh, objAttr);
+    }
+
+    private static LookupResult resolvePath(RpcTcpConn conn, byte[] rootFh, String relPath, int uid, int gid) throws NfsException {
+        String norm = normalizeRelPath(relPath);
+        if (norm.isEmpty()) {
+            Fattr3 attr = nfsGetAttr(conn, rootFh, uid, gid);
+            return new LookupResult(rootFh, attr);
+        }
+        byte[] curFh = rootFh;
+        Fattr3 curAttr = null;
+        String[] parts = norm.split("/");
+        for (int i = 0; i < parts.length; i++) {
+            String seg = parts[i];
+            if (seg == null || seg.isEmpty() || ".".equals(seg)) continue;
+            LookupResult lr = nfsLookupSegment(conn, curFh, seg, uid, gid);
+            curFh = lr.fh;
+            curAttr = lr.attr;
+        }
+        if (curAttr == null) {
+            curAttr = nfsGetAttr(conn, curFh, uid, gid);
+        }
+        return new LookupResult(curFh, curAttr);
+    }
+
+    private static List<DirEntry> readDirEntries(RpcTcpConn conn, byte[] dirFh, int uid, int gid) throws NfsException {
+        List<DirEntry> entries = new ArrayList<DirEntry>();
+        long cookie = 0L;
+        byte[] cookieVerf = new byte[8];
+        boolean usePlus = true;
+        int pages = 0;
+
+        while (pages < 120 && entries.size() < 2500) {
+            pages++;
+            if (usePlus) {
+                XdrWriter w = new XdrWriter(96);
+                w.writeOpaque(dirFh);
+                w.writeLong(cookie);
+                w.writeRawFixed(cookieVerf);
+                w.writeInt(16384);
+                w.writeInt(65536);
+                XdrReader r = conn.call(PROG_NFS, VERS_NFS3, NFSPROC3_READDIRPLUS, uid, gid, w.toByteArray());
+                int st = r.readInt();
+                readPostOpAttr(r);
+                if (st == NFS3ERR_NOTSUPP) {
+                    usePlus = false;
+                    cookie = 0L;
+                    cookieVerf = new byte[8];
+                    entries.clear();
+                    pages = 0;
+                    continue;
+                }
+                if (st != NFS3_OK) {
+                    String code = (st == NFS3ERR_ACCES) ? "ACCES" : (st == NFS3ERR_STALE ? "STALE" : "NFS_ERR");
+                    throw new NfsException(code, mapNfsStatusMessage(st, "READDIRPLUS"));
+                }
+                cookieVerf = r.readFixedOpaque(8);
+                int guard = 0;
+                while (r.readBool() && guard < 1000) {
+                    guard++;
+                    r.readLong(); // fileid
+                    String name = r.readString();
+                    cookie = r.readLong();
+                    Fattr3 attr = readPostOpAttr(r);
+                    boolean hasFh = r.readBool();
+                    if (hasFh) {
+                        r.skipOpaque();
+                    }
+                    if (name == null || name.isEmpty() || ".".equals(name) || "..".equals(name)) {
+                        continue;
+                    }
+                    if (attr == null) {
+                        try {
+                            attr = nfsLookupSegment(conn, dirFh, name, uid, gid).attr;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (attr != null) {
+                        entries.add(new DirEntry(name, attr.type, attr.size, attr.mtimeSec));
+                    }
+                }
+                boolean eof = r.readBool();
+                if (eof || guard == 0) break;
+            } else {
+                XdrWriter w = new XdrWriter(96);
+                w.writeOpaque(dirFh);
+                w.writeLong(cookie);
+                w.writeRawFixed(cookieVerf);
+                w.writeInt(32768);
+                XdrReader r = conn.call(PROG_NFS, VERS_NFS3, NFSPROC3_READDIR, uid, gid, w.toByteArray());
+                int st = r.readInt();
+                readPostOpAttr(r);
+                if (st != NFS3_OK) {
+                    String code = (st == NFS3ERR_ACCES) ? "ACCES" : (st == NFS3ERR_STALE ? "STALE" : "NFS_ERR");
+                    throw new NfsException(code, mapNfsStatusMessage(st, "READDIR"));
+                }
+                cookieVerf = r.readFixedOpaque(8);
+                List<String> pageNames = new ArrayList<String>();
+                int guard = 0;
+                while (r.readBool() && guard < 1000) {
+                    guard++;
+                    r.readLong(); // fileid
+                    String name = r.readString();
+                    cookie = r.readLong();
+                    if (name != null && !name.isEmpty() && !".".equals(name) && !"..".equals(name)) {
+                        pageNames.add(name);
+                    }
+                }
+                boolean eof = r.readBool();
+                for (String name : pageNames) {
+                    try {
+                        Fattr3 attr = nfsLookupSegment(conn, dirFh, name, uid, gid).attr;
+                        if (attr != null) {
+                            entries.add(new DirEntry(name, attr.type, attr.size, attr.mtimeSec));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (eof || guard == 0) break;
+            }
+        }
+        return entries;
+    }
+
+    // === PUBLICZNY INTERFEJS DLA PYTHONA (PYJNIUS) ===
+    public static String buildNfsUri(String host, int nfsPort, String exportPath, String relPath, int uid, int gid) {
+        try {
+            String h = host != null ? host.trim() : "";
+            int p = (nfsPort > 0 && nfsPort <= 65535) ? nfsPort : 2049;
+            String normExp = normalizeExportPath(exportPath);
+            String normRel = normalizeRelPath(relPath);
+            String baseName = normRel;
+            int slash = baseName.lastIndexOf('/');
+            if (slash >= 0) baseName = baseName.substring(slash + 1);
+            if (baseName.isEmpty()) baseName = "stream.mkv";
+            String encName = URLEncoder.encode(baseName, "UTF-8").replace("+", "%20");
+            String encExp = URLEncoder.encode(normExp, "UTF-8");
+            String encPath = URLEncoder.encode(normRel, "UTF-8");
+            return "e2nfs://" + h + ":" + p + "/" + encName
+                    + "?export=" + encExp + "&path=" + encPath + "&uid=" + uid + "&gid=" + gid;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static ParsedNfsUri parseNfsUri(String rawUrl) throws NfsException {
+        if (rawUrl == null || !rawUrl.startsWith("e2nfs://")) {
+            throw new NfsException("BAD_CFG", "Nieprawidłowy adres e2nfs://");
+        }
+        Uri uri = Uri.parse(rawUrl);
+        String host = uri.getHost();
+        if (host == null || host.trim().isEmpty()) {
+            throw new NfsException("BAD_CFG", "Brak adresu IP serwera NAS w adresie e2nfs://.");
+        }
+        int port = uri.getPort();
+        if (port <= 0 || port > 65535) port = 2049;
+        String exp = uri.getQueryParameter("export");
+        String rel = uri.getQueryParameter("path");
+        int uid = 0;
+        int gid = 0;
+        try {
+            String uStr = uri.getQueryParameter("uid");
+            if (uStr != null && !uStr.isEmpty()) uid = Integer.parseInt(uStr.trim());
+        } catch (Throwable ignored) {
+        }
+        try {
+            String gStr = uri.getQueryParameter("gid");
+            if (gStr != null && !gStr.isEmpty()) gid = Integer.parseInt(gStr.trim());
+        } catch (Throwable ignored) {
+        }
+        String fname = "";
+        String uPath = uri.getPath();
+        if (uPath != null && uPath.length() > 1) {
+            fname = uPath.substring(1);
+        }
+        return new ParsedNfsUri(host.trim(), port, normalizeExportPath(exp), normalizeRelPath(rel), uid, gid, fname);
+    }
+
+    public static String listDirectoryJson(String host, int nfsPort, String exportPath, String subPath, int uid, int gid) {
+        JSONObject out = new JSONObject();
+        RpcTcpConn conn = new RpcTcpConn();
+        try {
+            MountInfo mi = ensureMounted(host, nfsPort, exportPath, uid, gid, false);
+            conn.connect(host.trim(), mi.nfsPort, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+            LookupResult dirRes;
+            try {
+                dirRes = resolvePath(conn, mi.rootFh, subPath, uid, gid);
+            } catch (NfsException staleEx) {
+                if ("STALE".equals(staleEx.code)) {
+                    mi = ensureMounted(host, nfsPort, exportPath, uid, gid, true);
+                    conn.connect(host.trim(), mi.nfsPort, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+                    dirRes = resolvePath(conn, mi.rootFh, subPath, uid, gid);
+                } else {
+                    throw staleEx;
+                }
+            }
+            if (dirRes.attr != null && dirRes.attr.type != NF3DIR) {
+                throw new NfsException("NOTDIR", "Wskazana ścieżka na NAS nie jest katalogiem.");
+            }
+            List<DirEntry> entries = readDirEntries(conn, dirRes.fh, uid, gid);
+            Collections.sort(entries, new Comparator<DirEntry>() {
+                @Override
+                public int compare(DirEntry a, DirEntry b) {
+                    boolean aDir = (a.type == NF3DIR);
+                    boolean bDir = (b.type == NF3DIR);
+                    if (aDir != bDir) return aDir ? -1 : 1;
+                    return a.name.compareToIgnoreCase(b.name);
+                }
+            });
+            JSONArray arr = new JSONArray();
+            for (DirEntry e : entries) {
+                if (e.type != NF3DIR && e.type != NF3REG) continue;
+                JSONObject jo = new JSONObject();
+                jo.put("name", e.name);
+                jo.put("type", e.type == NF3DIR ? "dir" : "file");
+                jo.put("size", e.size);
+                jo.put("mtime", e.mtimeSec);
+                arr.put(jo);
+            }
+            out.put("ok", true);
+            out.put("export", normalizeExportPath(exportPath));
+            out.put("path", normalizeRelPath(subPath));
+            out.put("nfs_port", mi.nfsPort);
+            out.put("mount_port", mi.mountPort);
+            out.put("chunk_size", mi.readChunk);
+            out.put("entries", arr);
+        } catch (NfsException e) {
+            try {
+                out.put("ok", false);
+                out.put("code", e.code);
+                out.put("error", e.getMessage());
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("code", "ERR");
+                out.put("error", "Błąd odczytu NAS (NFS): " + t.getMessage());
+            } catch (Throwable ignored) {
+            }
+        } finally {
+            conn.close();
+        }
+        return out.toString();
+    }
+
+    public static String listExportsJson(String host) {
+        JSONObject out = new JSONObject();
+        try {
+            if (host == null || host.trim().isEmpty()) {
+                throw new NfsException("BAD_CFG", "Brak adresu IP serwera NAS.");
+            }
+            String cleanHost = host.trim();
+            int mp = queryPortmap(cleanHost, PROG_MOUNT, VERS_MOUNT3);
+            if (mp <= 0) {
+                throw new NfsException("CONN", "Usługa MOUNTv3 nie odpowiada na serwerze " + cleanHost + ".");
+            }
+            List<String> exps = fetchExportsInternal(cleanHost, mp);
+            JSONArray arr = new JSONArray();
+            for (String e : exps) arr.put(e);
+            out.put("ok", true);
+            out.put("exports", arr);
+        } catch (NfsException e) {
+            try {
+                out.put("ok", false);
+                out.put("code", e.code);
+                out.put("error", e.getMessage());
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("code", "ERR");
+                out.put("error", "Błąd odczytu udziałów NAS: " + t.getMessage());
+            } catch (Throwable ignored) {
+            }
+        }
+        return out.toString();
+    }
+
+    // === ZERO-GC ASYNCHRONICZNY ODCZYT NFSv3 (6x PIPELINING TCP, PULA BUFORÓW 256 KB, READ-AHEAD 24-36 MB) ===
+    public static class NfsFileStream {
+        private static final int MAX_IN_FLIGHT = 6;
+        private static final int RPC_HDR_SLACK = 1024;
+
+        private static class PendingReq {
+            final long fileOffset;
+            final int reqLen;
+
+            PendingReq(long fileOffset, int reqLen) {
+                this.fileOffset = fileOffset;
+                this.reqLen = reqLen;
+            }
+        }
+
+        private static class ReadChunk {
+            final byte[] data;
+            final int off;
+            final int len;
+            final int reqLen;
+            final long fileStart;
+            final boolean eof;
+            final boolean pooled;
+            final IOException err;
+
+            ReadChunk(byte[] data, int off, int len, int reqLen, long fileStart, boolean eof, boolean pooled, IOException err) {
+                this.data = data;
+                this.off = off;
+                this.len = len;
+                this.reqLen = reqLen;
+                this.fileStart = fileStart;
+                this.eof = eof;
+                this.pooled = pooled;
+                this.err = err;
+            }
+        }
+
+        private final ParsedNfsUri info;
+        private final RpcTcpConn conn = new RpcTcpConn();
+        private byte[] fileFh;
+        private long fileSize = -1L;
+        private int nfsPort = 2049;
+        private int chunkSize = 262144;
+        private int poolBufSize = 262144 + RPC_HDR_SLACK;
+        private long filePos = 0L;
+
+        private ArrayBlockingQueue<ReadChunk> queue = null;
+        private ArrayBlockingQueue<byte[]> freePool = null;
+        private final Object spaceLock = new Object();
+        private int maxQueueChunks = 96;
+        private volatile boolean closed = false;
+        private volatile boolean prefetchRunning = false;
+        private volatile boolean prefetchStop = false;
+        private Thread prefetchThread = null;
+        private ReadChunk curChunk = null;
+
+        public NfsFileStream(ParsedNfsUri info) {
+            this.info = info;
+        }
+
+        private static void putIntBE(byte[] b, int off, int v) {
+            b[off] = (byte) ((v >>> 24) & 0xFF);
+            b[off + 1] = (byte) ((v >>> 16) & 0xFF);
+            b[off + 2] = (byte) ((v >>> 8) & 0xFF);
+            b[off + 3] = (byte) (v & 0xFF);
+        }
+
+        private static void putLongBE(byte[] b, int off, long v) {
+            b[off] = (byte) ((v >>> 56) & 0xFF);
+            b[off + 1] = (byte) ((v >>> 48) & 0xFF);
+            b[off + 2] = (byte) ((v >>> 40) & 0xFF);
+            b[off + 3] = (byte) ((v >>> 32) & 0xFF);
+            b[off + 4] = (byte) ((v >>> 24) & 0xFF);
+            b[off + 5] = (byte) ((v >>> 16) & 0xFF);
+            b[off + 6] = (byte) ((v >>> 8) & 0xFF);
+            b[off + 7] = (byte) (v & 0xFF);
+        }
+
+        private byte[] buildReadRequestTemplate() {
+            XdrWriter args = new XdrWriter(84);
+            args.writeOpaque(fileFh);
+            args.writeLong(0L);
+            args.writeInt(0);
+            byte[] payload = buildRpcCallPacket(0, PROG_NFS, VERS_NFS3, NFSPROC3_READ, info.uid, info.gid, args.toByteArray());
+            byte[] frame = new byte[4 + payload.length];
+            putIntBE(frame, 0, 0x80000000 | payload.length);
+            System.arraycopy(payload, 0, frame, 4, payload.length);
+            return frame;
+        }
+
+        public void open(long startOffset) throws NfsException {
+            stopPrefetcher(false);
+            closed = false;
+            MountInfo mi = ensureMounted(info.host, info.nfsPort, info.exportPath, info.uid, info.gid, false);
+            this.nfsPort = mi.nfsPort;
+            this.chunkSize = Math.max(32768, Math.min(262144, mi.readChunk));
+            this.poolBufSize = this.chunkSize + RPC_HDR_SLACK;
+            conn.connect(info.host, this.nfsPort, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+
+            String fKey = info.host + ":" + this.nfsPort + "|" + info.exportPath + "|" + info.relPath + "|" + info.uid + ":" + info.gid;
+            CachedFileInfo cfi = fileCache.get(fKey);
+            if (cfi != null && (SystemClock.elapsedRealtime() - cfi.cachedAtMs) < FILE_CACHE_TTL_MS) {
+                this.fileFh = cfi.fh;
+                this.fileSize = cfi.size;
+            } else {
+                LookupResult res;
+                try {
+                    res = resolvePath(conn, mi.rootFh, info.relPath, info.uid, info.gid);
+                } catch (NfsException staleEx) {
+                    if ("STALE".equals(staleEx.code)) {
+                        fileCache.remove(fKey);
+                        mi = ensureMounted(info.host, info.nfsPort, info.exportPath, info.uid, info.gid, true);
+                        this.nfsPort = mi.nfsPort;
+                        this.chunkSize = Math.max(32768, Math.min(262144, mi.readChunk));
+                        this.poolBufSize = this.chunkSize + RPC_HDR_SLACK;
+                        conn.connect(info.host, this.nfsPort, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+                        res = resolvePath(conn, mi.rootFh, info.relPath, info.uid, info.gid);
+                    } else {
+                        throw staleEx;
+                    }
+                }
+                if (res.attr == null || res.attr.type != NF3REG) {
+                    throw new NfsException("NOTFILE", "Wskazany obiekt na NAS nie jest plikiem.");
+                }
+                this.fileFh = res.fh;
+                this.fileSize = Math.max(0L, res.attr.size);
+                if (fileCache.size() > 32) {
+                    fileCache.clear();
+                }
+                fileCache.put(fKey, new CachedFileInfo(this.fileFh, this.fileSize));
+            }
+            this.filePos = Math.max(0L, Math.min(startOffset, this.fileSize));
+            this.curChunk = null;
+
+            long maxHeap = Runtime.getRuntime().maxMemory();
+            long raBudget = Math.max(18L * 1024L * 1024L, Math.min(36L * 1024L * 1024L, (maxHeap * 8L) / 100L));
+            this.maxQueueChunks = Math.max(48, Math.min(144, (int) (raBudget / (long) this.chunkSize)));
+            Log.i(TAG, "NfsFileStream open: size=" + (this.fileSize / (1024 * 1024))
+                    + "MB chunk=" + (this.chunkSize / 1024) + "KB raQueue=" + this.maxQueueChunks
+                    + " (" + ((long) this.maxQueueChunks * this.chunkSize / (1024 * 1024)) + "MB)");
+        }
+
+        public long getFileSize() {
+            return fileSize;
+        }
+
+        private void recycleChunk(ReadChunk c) {
+            if (c != null && c.pooled && c.data != null) {
+                ArrayBlockingQueue<byte[]> fp = this.freePool;
+                if (fp != null && c.data.length == poolBufSize) {
+                    fp.offer(c.data);
+                }
+            }
+        }
+
+        private void notifySpace() {
+            synchronized (spaceLock) {
+                spaceLock.notifyAll();
+            }
+        }
+
+        public void seek(long newPos) {
+            long target = Math.max(0L, Math.min(newPos, fileSize >= 0L ? fileSize : newPos));
+            ReadChunk c = this.curChunk;
+            if (c != null && !c.eof && c.err == null
+                    && target >= c.fileStart && target < (c.fileStart + c.len)) {
+                this.filePos = target;
+                return;
+            }
+            stopPrefetcher(true);
+            recycleChunk(this.curChunk);
+            this.curChunk = null;
+            this.filePos = target;
+        }
+
+        private void stopPrefetcher(boolean closeConnForRestart) {
+            prefetchStop = true;
+            prefetchRunning = false;
+            notifySpace();
+            Thread t = this.prefetchThread;
+            this.prefetchThread = null;
+            if (closeConnForRestart) {
+                conn.close();
+            }
+            if (t != null) {
+                t.interrupt();
+                try {
+                    t.join(400L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            ArrayBlockingQueue<ReadChunk> q = this.queue;
+            if (q != null) {
+                q.clear();
+            }
+            ArrayBlockingQueue<byte[]> fp = this.freePool;
+            if (fp != null) {
+                fp.clear();
+            }
+            this.queue = null;
+            this.freePool = null;
+        }
+
+        private void ensurePrefetcherStarted() {
+            if (prefetchRunning || closed) return;
+            prefetchStop = false;
+            prefetchRunning = true;
+            final long startOff = this.filePos;
+            final ArrayBlockingQueue<ReadChunk> q = new ArrayBlockingQueue<ReadChunk>(maxQueueChunks + MAX_IN_FLIGHT + 2);
+            final ArrayBlockingQueue<byte[]> fp = new ArrayBlockingQueue<byte[]>(maxQueueChunks + MAX_IN_FLIGHT + 4);
+            this.queue = q;
+            this.freePool = fp;
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    runPrefetchLoop(startOff, q, fp);
+                }
+            }, "NfsPrefetch");
+            t.setDaemon(true);
+            this.prefetchThread = t;
+            t.start();
+        }
+
+        private void runPrefetchLoop(long startOffset, ArrayBlockingQueue<ReadChunk> q, ArrayBlockingQueue<byte[]> fp) {
+            long deliverOffset = startOffset;
+            long sendOffset = startOffset;
+            int activeChunk = this.chunkSize;
+            int chunkSeq = 0;
+            int reconnectAttempts = 0;
+            int allocatedPoolBufs = 0;
+            int maxPoolBufs = maxQueueChunks + MAX_IN_FLIGHT + 2;
+            byte[] reqFrame = buildReadRequestTemplate();
+            int offPos = reqFrame.length - 12;
+            int cntPos = reqFrame.length - 4;
+
+            HashMap<Integer, PendingReq> inFlight = new HashMap<Integer, PendingReq>(16);
+            TreeMap<Long, ReadChunk> reorder = new TreeMap<Long, ReadChunk>();
+            int[] rxXid = new int[1];
+
+            try {
+                while (!closed && !prefetchStop) {
+                    if (fileSize >= 0L && deliverOffset >= fileSize) {
+                        q.offer(new ReadChunk(null, 0, 0, 0, deliverOffset, true, false, null));
+                        return;
+                    }
+
+                    try {
+                        if (!conn.isOpen()) {
+                            conn.connect(info.host, nfsPort, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+                        }
+
+                        // Szybki rozbieg (64 KB -> 128 KB -> 6x 256 KB równolegle w locie)
+                        int windowLimit = (chunkSeq == 0) ? 1 : (chunkSeq == 1 ? 2 : MAX_IN_FLIGHT);
+                        boolean sentAny = false;
+                        while (!closed && !prefetchStop
+                                && inFlight.size() < windowLimit
+                                && (q.size() + reorder.size() + inFlight.size()) < maxQueueChunks
+                                && (fileSize < 0L || sendOffset < fileSize)) {
+                            int wantSize = (chunkSeq == 0)
+                                    ? Math.min(65536, activeChunk)
+                                    : (chunkSeq == 1 ? Math.min(131072, activeChunk) : activeChunk);
+                            if (fileSize >= 0L) {
+                                long rem = fileSize - sendOffset;
+                                if (rem <= 0L) break;
+                                if (rem < (long) wantSize) wantSize = (int) rem;
+                            }
+                            int xid = xidGen.incrementAndGet();
+                            putIntBE(reqFrame, 4, xid);
+                            putLongBE(reqFrame, offPos, sendOffset);
+                            putIntBE(reqFrame, cntPos, wantSize);
+                            conn.writeRawFrame(reqFrame, reqFrame.length, false);
+                            inFlight.put(xid, new PendingReq(sendOffset, wantSize));
+                            sendOffset += (long) wantSize;
+                            chunkSeq++;
+                            sentAny = true;
+                        }
+                        if (sentAny) {
+                            conn.flushOut();
+                        }
+
+                        if (inFlight.isEmpty()) {
+                            synchronized (spaceLock) {
+                                if (!closed && !prefetchStop
+                                        && (q.size() + reorder.size()) >= maxQueueChunks) {
+                                    spaceLock.wait(80L);
+                                }
+                            }
+                            continue;
+                        }
+
+                        byte[] targetBuf = fp.poll();
+                        if (targetBuf == null && allocatedPoolBufs < maxPoolBufs) {
+                            targetBuf = new byte[poolBufSize];
+                            allocatedPoolBufs++;
+                        }
+                        RpcRecord rec = conn.readRecordInto(targetBuf);
+                        if (targetBuf != null && rec.data != targetBuf) {
+                            fp.offer(targetBuf);
+                        }
+
+                        XdrReader r = parseRpcReplyHeaderAny(rec.data, rec.len, rxXid);
+                        PendingReq req = inFlight.remove(rxXid[0]);
+                        if (req == null) {
+                            if (rec.pooled) fp.offer(rec.data);
+                            continue;
+                        }
+                        int st = r.readInt();
+                        readPostOpAttr(r);
+                        if (st != NFS3_OK) {
+                            if (rec.pooled) fp.offer(rec.data);
+                            if (st == 70) {
+                                clearMountCache();
+                            }
+                            throw new NfsException("NFS_ERR", mapNfsStatusMessage(st, info.fileName));
+                        }
+                        r.readInt(); // count
+                        boolean isEof = r.readBool();
+                        int[] slice = r.readOpaqueSlice();
+                        int dataOff = slice[0];
+                        int dataLen = slice[1];
+                        reconnectAttempts = 0;
+
+                        ReadChunk rc = new ReadChunk(r.getBackingArray(), dataOff, dataLen, req.reqLen, req.fileOffset, isEof, rec.pooled, null);
+                        reorder.put(req.fileOffset, rc);
+
+                        boolean shortNonEof = false;
+                        int adaptedLen = activeChunk;
+                        while (!closed && !prefetchStop && reorder.containsKey(deliverOffset)) {
+                            ReadChunk next = reorder.remove(deliverOffset);
+                            if (next.len > 0) {
+                                ReadChunk outC = new ReadChunk(next.data, next.off, next.len, next.reqLen, next.fileStart, false, next.pooled, null);
+                                if (!q.offer(outC)) {
+                                    recycleChunk(outC);
+                                }
+                                deliverOffset += (long) next.len;
+                            } else {
+                                recycleChunk(next);
+                            }
+                            if (next.eof || (next.len == 0)) {
+                                q.offer(new ReadChunk(null, 0, 0, 0, deliverOffset, true, false, null));
+                                for (ReadChunk leftover : reorder.values()) {
+                                    recycleChunk(leftover);
+                                }
+                                reorder.clear();
+                                return;
+                            }
+                            if (next.len < next.reqLen && (fileSize < 0L || deliverOffset < fileSize)) {
+                                shortNonEof = true;
+                                adaptedLen = Math.max(32768, Math.min(activeChunk, next.len));
+                                break;
+                            }
+                        }
+
+                        if (shortNonEof) {
+                            // Serwer obciął blok READ — natychmiast dostosuj activeChunk, aby już nigdy nie marnować pasma!
+                            if (adaptedLen < activeChunk) {
+                                activeChunk = adaptedLen;
+                                this.chunkSize = adaptedLen;
+                                Log.i(TAG, "NfsFileStream adapted chunkSize -> " + (activeChunk / 1024) + "KB");
+                            }
+                            while (!inFlight.isEmpty() && !closed && !prefetchStop) {
+                                byte[] tmpB = fp.poll();
+                                RpcRecord disc = conn.readRecordInto(tmpB);
+                                int[] dXid = new int[1];
+                                try {
+                                    parseRpcReplyHeaderAny(disc.data, disc.len, dXid);
+                                    inFlight.remove(dXid[0]);
+                                } catch (Throwable ignored) {
+                                    inFlight.clear();
+                                }
+                                if (disc.pooled) {
+                                    fp.offer(disc.data);
+                                } else if (tmpB != null) {
+                                    fp.offer(tmpB);
+                                }
+                            }
+                            for (ReadChunk leftover : reorder.values()) {
+                                recycleChunk(leftover);
+                            }
+                            reorder.clear();
+                            sendOffset = deliverOffset;
+                        }
+                    } catch (NfsException ne) {
+                        if (!closed && !prefetchStop && reconnectAttempts < 2
+                                && ("CONN".equals(ne.code) || "TIMEOUT".equals(ne.code))) {
+                            reconnectAttempts++;
+                            conn.close();
+                            inFlight.clear();
+                            for (ReadChunk leftover : reorder.values()) {
+                                recycleChunk(leftover);
+                            }
+                            reorder.clear();
+                            sendOffset = deliverOffset;
+                            continue;
+                        }
+                        if (!closed && !prefetchStop) {
+                            q.offer(new ReadChunk(null, 0, 0, 0, deliverOffset, false, false, ne));
+                        }
+                        return;
+                    }
+                }
+            } catch (InterruptedException ignored) {
+            } catch (Throwable t) {
+                if (!closed && !prefetchStop) {
+                    q.offer(new ReadChunk(null, 0, 0, 0, deliverOffset, false, false,
+                            new IOException("Błąd odczytu NFSv3: " + t.getMessage(), t)));
+                }
+            } finally {
+                prefetchRunning = false;
+            }
+        }
+
+        public int read(byte[] dst, int offset, int length) throws IOException {
+            if (closed) return -1;
+            if (length <= 0) return 0;
+            if (fileSize >= 0L && filePos >= fileSize) return -1;
+
+            ReadChunk c = this.curChunk;
+            if (c != null && !c.eof && c.err == null
+                    && filePos >= c.fileStart && filePos < (c.fileStart + c.len)) {
+                int rel = (int) (filePos - c.fileStart);
+                int avail = c.len - rel;
+                int take = Math.min(length, avail);
+                System.arraycopy(c.data, c.off + rel, dst, offset, take);
+                filePos += take;
+                if (filePos >= c.fileStart + c.len) {
+                    recycleChunk(c);
+                    this.curChunk = null;
+                    notifySpace();
+                }
+                return take;
+            }
+
+            if (c != null) {
+                recycleChunk(c);
+                this.curChunk = null;
+                notifySpace();
+            }
+            ensurePrefetcherStarted();
+            ArrayBlockingQueue<ReadChunk> q = this.queue;
+            if (q == null) return -1;
+
+            while (!closed) {
+                ReadChunk next;
+                try {
+                    next = q.poll(500L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Przerwano odczyt NFSv3", ie);
+                }
+                if (next == null) {
+                    if (closed) return -1;
+                    if (!prefetchRunning && q.isEmpty()) {
+                        return -1;
+                    }
+                    continue;
+                }
+                if (next.err != null) {
+                    recycleChunk(next);
+                    throw next.err;
+                }
+                if (next.eof || next.len <= 0) {
+                    recycleChunk(next);
+                    return -1;
+                }
+                int rel = (int) Math.max(0L, filePos - next.fileStart);
+                if (rel >= next.len) {
+                    recycleChunk(next);
+                    notifySpace();
+                    continue;
+                }
+                int take = Math.min(length, next.len - rel);
+                System.arraycopy(next.data, next.off + rel, dst, offset, take);
+                filePos += take;
+                if (filePos >= next.fileStart + next.len) {
+                    recycleChunk(next);
+                    this.curChunk = null;
+                    notifySpace();
+                } else {
+                    this.curChunk = next;
+                }
+                return take;
+            }
+            return -1;
+        }
+
+        public void close() {
+            closed = true;
+            stopPrefetcher(true);
+            curChunk = null;
+        }
+    }
+
+    public static NfsFileStream openFile(String e2nfsUrl, long startOffset) throws NfsException {
+        ParsedNfsUri parsed = parseNfsUri(e2nfsUrl);
+        NfsFileStream stream = new NfsFileStream(parsed);
+        stream.open(startOffset);
+        return stream;
+    }
+}
+'''
+
+NFS_DATA_SOURCE_JAVA = r'''package org.kivy.android;
+
+import android.net.Uri;
+
+import androidx.media3.common.C;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.TransferListener;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Enigma2 TV v3.3 — Natywny DataSource Media3 (ExoPlayer HW i Tunneled) czytający bezpośrednio z NfsV3Client.
+ */
+public class NfsDataSource implements DataSource {
+    private final List<TransferListener> listeners = new ArrayList<TransferListener>();
+    private NfsV3Client.NfsFileStream stream = null;
+    private DataSpec activeSpec = null;
+    private Uri activeUri = null;
+    private long bytesRemaining = C.LENGTH_UNSET;
+    private boolean opened = false;
+
+    @Override
+    public void addTransferListener(TransferListener transferListener) {
+        if (transferListener != null && !listeners.contains(transferListener)) {
+            listeners.add(transferListener);
+        }
+    }
+
+    @Override
+    public long open(DataSpec dataSpec) throws IOException {
+        close();
+        if (dataSpec == null || dataSpec.uri == null) {
+            throw new IOException("Brak adresu URI dla NfsDataSource.");
+        }
+        this.activeSpec = dataSpec;
+        this.activeUri = dataSpec.uri;
+        for (int i = 0; i < listeners.size(); i++) {
+            listeners.get(i).onTransferInitializing(this, dataSpec, true);
+        }
+
+        long pos = Math.max(0L, dataSpec.position);
+        NfsV3Client.NfsFileStream fs = NfsV3Client.openFile(dataSpec.uri.toString(), pos);
+        this.stream = fs;
+        long totalSize = fs.getFileSize();
+        long available = (totalSize >= 0L) ? Math.max(0L, totalSize - pos) : C.LENGTH_UNSET;
+        if (dataSpec.length != C.LENGTH_UNSET) {
+            this.bytesRemaining = (available == C.LENGTH_UNSET)
+                    ? dataSpec.length
+                    : Math.min(available, dataSpec.length);
+        } else {
+            this.bytesRemaining = available;
+        }
+        this.opened = true;
+        for (int i = 0; i < listeners.size(); i++) {
+            listeners.get(i).onTransferStart(this, dataSpec, true);
+        }
+        return this.bytesRemaining;
+    }
+
+    @Override
+    public int read(byte[] buffer, int offset, int length) throws IOException {
+        if (length == 0) {
+            return 0;
+        }
+        if (bytesRemaining == 0L) {
+            return C.RESULT_END_OF_INPUT;
+        }
+        NfsV3Client.NfsFileStream fs = this.stream;
+        if (fs == null) {
+            return C.RESULT_END_OF_INPUT;
+        }
+        int toRead = length;
+        if (bytesRemaining != C.LENGTH_UNSET && bytesRemaining < (long) toRead) {
+            toRead = (int) bytesRemaining;
+        }
+        int n = fs.read(buffer, offset, toRead);
+        if (n <= 0) {
+            return C.RESULT_END_OF_INPUT;
+        }
+        if (bytesRemaining != C.LENGTH_UNSET) {
+            bytesRemaining -= (long) n;
+        }
+        DataSpec spec = this.activeSpec;
+        if (spec != null) {
+            for (int i = 0; i < listeners.size(); i++) {
+                listeners.get(i).onBytesTransferred(this, spec, true, n);
+            }
+        }
+        return n;
+    }
+
+    @Override
+    public Uri getUri() {
+        return activeUri;
+    }
+
+    @Override
+    public Map<String, List<String>> getResponseHeaders() {
+        return Collections.emptyMap();
+    }
+
+    public void abortNow() {
+        NfsV3Client.NfsFileStream fs = this.stream;
+        if (fs != null) {
+            try {
+                fs.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void close() throws IOException {
+        NfsV3Client.NfsFileStream fs = this.stream;
+        this.stream = null;
+        if (fs != null) {
+            try {
+                fs.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        DataSpec spec = this.activeSpec;
+        boolean wasOpened = this.opened;
+        this.opened = false;
+        this.activeSpec = null;
+        this.activeUri = null;
+        this.bytesRemaining = C.LENGTH_UNSET;
+        if (wasOpened && spec != null) {
+            for (int i = 0; i < listeners.size(); i++) {
+                listeners.get(i).onTransferEnd(this, spec, true);
+            }
+        }
+    }
+}
+'''
+
+NFS_HTTP_BRIDGE_JAVA = r'''package org.kivy.android;
+
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Enigma2 TV v3.3 — Ultralekki lokalny most HTTP (127.0.0.1, Range 206) w 100% w Javie
+ * udostępniający strumień z NfsV3Client dla silnika LibVLC 3.6 (bez narzutu Pythona).
+ */
+public class NfsHttpBridge {
+    private static final String TAG = "NfsHttpBridge";
+
+    private static final Object lock = new Object();
+    private static ServerSocket serverSocket = null;
+    private static volatile int listenPort = 0;
+    private static volatile boolean running = false;
+    private static final AtomicInteger tokenGen = new AtomicInteger(1);
+    private static final AtomicLong totalBytesServed = new AtomicLong(0L);
+    private static volatile String activeToken = "";
+    private static final Map<String, String> tokenToNfsUrl = new ConcurrentHashMap<String, String>();
+    private static final List<Socket> activeClients = Collections.synchronizedList(new ArrayList<Socket>());
+
+    public static long getTotalBytesServed() {
+        return totalBytesServed.get();
+    }
+
+    public static void resetByteCounter() {
+        totalBytesServed.set(0L);
+    }
+
+    private static void ensureStarted() throws IOException {
+        synchronized (lock) {
+            if (running && serverSocket != null && !serverSocket.isClosed() && listenPort > 0) {
+                return;
+            }
+            ServerSocket ss = new ServerSocket(0, 12, InetAddress.getByName("127.0.0.1"));
+            serverSocket = ss;
+            listenPort = ss.getLocalPort();
+            running = true;
+            Thread acceptThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    acceptLoop(ss);
+                }
+            }, "NfsHttpBridgeAccept");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+            Log.i(TAG, "Started local NFS HTTP bridge on 127.0.0.1:" + listenPort);
+        }
+    }
+
+    public static String registerStream(String e2nfsUrl) throws IOException {
+        ensureStarted();
+        String tok = "s" + tokenGen.incrementAndGet();
+        if (tokenToNfsUrl.size() > 16) {
+            tokenToNfsUrl.clear();
+        }
+        tokenToNfsUrl.put(tok, e2nfsUrl);
+        activeToken = tok;
+        totalBytesServed.set(0L);
+        String fname = "stream.mkv";
+        try {
+            NfsV3Client.ParsedNfsUri parsed = NfsV3Client.parseNfsUri(e2nfsUrl);
+            if (parsed.fileName != null && !parsed.fileName.isEmpty()) {
+                fname = parsed.fileName;
+            }
+        } catch (Throwable ignored) {
+        }
+        String encName = URLEncoder.encode(fname, "UTF-8").replace("+", "%20");
+        return "http://127.0.0.1:" + listenPort + "/nfs/" + tok + "/" + encName;
+    }
+
+    public static void stopActiveStreams() {
+        activeToken = "";
+        List<Socket> snap;
+        synchronized (activeClients) {
+            snap = new ArrayList<Socket>(activeClients);
+            activeClients.clear();
+        }
+        for (Socket s : snap) {
+            try {
+                s.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void shutdown() {
+        stopActiveStreams();
+        synchronized (lock) {
+            running = false;
+            listenPort = 0;
+            if (serverSocket != null) {
+                try {
+                    serverSocket.close();
+                } catch (Throwable ignored) {
+                }
+                serverSocket = null;
+            }
+            tokenToNfsUrl.clear();
+        }
+    }
+
+    private static void acceptLoop(ServerSocket ss) {
+        while (running && !ss.isClosed()) {
+            try {
+                final Socket client = ss.accept();
+                activeClients.add(client);
+                Thread worker = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleClient(client);
+                    }
+                }, "NfsHttpClient");
+                worker.setDaemon(true);
+                worker.start();
+            } catch (Throwable t) {
+                if (running) {
+                    Log.w(TAG, "acceptLoop error", t);
+                }
+            }
+        }
+    }
+
+    private static String guessMimeType(String fname) {
+        String low = (fname != null) ? fname.toLowerCase(Locale.ROOT) : "";
+        if (low.endsWith(".mkv")) return "video/x-matroska";
+        if (low.endsWith(".mp4") || low.endsWith(".m4v")) return "video/mp4";
+        if (low.endsWith(".ts") || low.endsWith(".m2ts")) return "video/mp2t";
+        if (low.endsWith(".avi")) return "video/x-msvideo";
+        if (low.endsWith(".mov")) return "video/quicktime";
+        if (low.endsWith(".webm")) return "video/webm";
+        return "application/octet-stream";
+    }
+
+    private static void handleClient(Socket client) {
+        NfsV3Client.NfsFileStream nfsStream = null;
+        try {
+            client.setTcpNoDelay(true);
+            try {
+                client.setSendBufferSize(1024 * 1024);
+            } catch (Throwable ignored) {
+            }
+            client.setSoTimeout(20000);
+            BufferedReader br = new BufferedReader(new InputStreamReader(client.getInputStream(), "US-ASCII"));
+            OutputStream out = client.getOutputStream();
+
+            String reqLine = br.readLine();
+            if (reqLine == null || reqLine.isEmpty()) return;
+            String[] parts = reqLine.split(" ");
+            if (parts.length < 2) return;
+            String method = parts[0].toUpperCase(Locale.ROOT);
+            String path = parts[1];
+
+            String rangeHeader = null;
+            String hdr;
+            int hdrGuard = 0;
+            while ((hdr = br.readLine()) != null && !hdr.isEmpty() && hdrGuard < 64) {
+                hdrGuard++;
+                int col = hdr.indexOf(':');
+                if (col > 0) {
+                    String k = hdr.substring(0, col).trim().toLowerCase(Locale.ROOT);
+                    if ("range".equals(k)) {
+                        rangeHeader = hdr.substring(col + 1).trim();
+                    }
+                }
+            }
+
+            // /nfs/<token>/<filename>
+            String token = "";
+            if (path.startsWith("/nfs/")) {
+                String rest = path.substring(5);
+                int sl = rest.indexOf('/');
+                token = (sl >= 0) ? rest.substring(0, sl) : rest;
+            }
+            String e2nfsUrl = tokenToNfsUrl.get(token);
+            if (e2nfsUrl == null || e2nfsUrl.isEmpty()) {
+                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes("US-ASCII"));
+                out.flush();
+                return;
+            }
+
+            NfsV3Client.ParsedNfsUri parsed = NfsV3Client.parseNfsUri(e2nfsUrl);
+            nfsStream = new NfsV3Client.NfsFileStream(parsed);
+            nfsStream.open(0L);
+            long totalSize = nfsStream.getFileSize();
+
+            long rangeStart = 0L;
+            long rangeEnd = (totalSize > 0L) ? (totalSize - 1L) : 0L;
+            boolean isPartial = false;
+
+            if (rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=") && totalSize > 0L) {
+                String spec = rangeHeader.substring(6).trim();
+                int comma = spec.indexOf(',');
+                if (comma >= 0) spec = spec.substring(0, comma).trim();
+                int dash = spec.indexOf('-');
+                if (dash >= 0) {
+                    String s1 = spec.substring(0, dash).trim();
+                    String s2 = spec.substring(dash + 1).trim();
+                    if (!s1.isEmpty()) {
+                        rangeStart = Long.parseLong(s1);
+                        if (!s2.isEmpty()) {
+                            rangeEnd = Math.min(totalSize - 1L, Long.parseLong(s2));
+                        }
+                    } else if (!s2.isEmpty()) {
+                        long suffixLen = Long.parseLong(s2);
+                        rangeStart = Math.max(0L, totalSize - suffixLen);
+                    }
+                    isPartial = true;
+                }
+            }
+
+            if (totalSize > 0L && (rangeStart < 0L || rangeStart >= totalSize || rangeEnd < rangeStart)) {
+                String resp416 = "HTTP/1.1 416 Range Not Satisfiable\r\n"
+                        + "Content-Range: bytes */" + totalSize + "\r\n"
+                        + "Content-Length: 0\r\nConnection: close\r\n\r\n";
+                out.write(resp416.getBytes("US-ASCII"));
+                out.flush();
+                return;
+            }
+
+            long contentLen = (totalSize > 0L) ? (rangeEnd - rangeStart + 1L) : 0L;
+            StringBuilder respHdr = new StringBuilder();
+            if (isPartial) {
+                respHdr.append("HTTP/1.1 206 Partial Content\r\n");
+                respHdr.append("Content-Range: bytes ").append(rangeStart).append("-").append(rangeEnd)
+                        .append("/").append(totalSize).append("\r\n");
+            } else {
+                respHdr.append("HTTP/1.1 200 OK\r\n");
+            }
+            respHdr.append("Accept-Ranges: bytes\r\n");
+            respHdr.append("Content-Type: ").append(guessMimeType(parsed.fileName)).append("\r\n");
+            respHdr.append("Content-Length: ").append(contentLen).append("\r\n");
+            respHdr.append("Connection: close\r\n\r\n");
+            out.write(respHdr.toString().getBytes("US-ASCII"));
+            out.flush();
+
+            if ("HEAD".equals(method) || contentLen <= 0L) {
+                return;
+            }
+
+            if (rangeStart > 0L) {
+                nfsStream.seek(rangeStart);
+            }
+            byte[] buf = new byte[262144];
+            long remaining = contentLen;
+            while (remaining > 0L && !client.isClosed()) {
+                int toRead = (int) Math.min((long) buf.length, remaining);
+                int n = nfsStream.read(buf, 0, toRead);
+                if (n <= 0) break;
+                out.write(buf, 0, n);
+                if (token.equals(activeToken)) {
+                    totalBytesServed.addAndGet((long) n);
+                    TvVlcController.recordBridgeBytes(n);
+                }
+                remaining -= (long) n;
+            }
+            out.flush();
+        } catch (Throwable ignored) {
+        } finally {
+            activeClients.remove(client);
+            if (nfsStream != null) {
+                try { nfsStream.close(); } catch (Throwable ignored) {}
+            }
+            try { client.close(); } catch (Throwable ignored) {}
+        }
+    }
+}
+'''
 
 def _create_file_paths(dist_dir):
     xml_dir = dist_dir / "src" / "main" / "res" / "xml"
@@ -11205,7 +13879,20 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v3.0 (Skórki + HUD + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v3.3 (Skórki + HUD + NFSv3 + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
+
+
+def _write_nfs_v3_classes(dist_dir):
+    java_dir = dist_dir / "src" / "main" / "java" / "org" / "kivy" / "android"
+    java_dir.mkdir(parents=True, exist_ok=True)
+    for fname, content in (
+        ("NfsV3Client.java", NFS_V3_CLIENT_JAVA),
+        ("NfsDataSource.java", NFS_DATA_SOURCE_JAVA),
+        ("NfsHttpBridge.java", NFS_HTTP_BRIDGE_JAVA),
+    ):
+        target = java_dir / fname
+        target.write_text(content, encoding="utf-8")
+    print(f"[HOOK] Zapisano natywny klient NFSv3 (NfsV3Client + NfsDataSource + NfsHttpBridge): {java_dir}")
 
 
 def _write_tv_exo_controller(dist_dir):
@@ -11213,7 +13900,7 @@ def _write_tv_exo_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvExoController.java"
     target.write_text(TV_EXO_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v3.0 (HW + Tunneled + Skórki + HUD + AFR 50Hz + VOD/Nagrania): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v3.3 (HW + Tunneled + NFSv3 + DV/HDR10 + Atmos + HUD): {target}")
 
 
 def _slim_gradle(dist_dir):
@@ -11314,6 +14001,7 @@ def before_apk_assemble(toolchain):
         _patch_manifest(mf)
     _copy_banner(dist_dir)
     _patch_python_activity(dist_dir)
+    _write_nfs_v3_classes(dist_dir)
     _write_tv_vlc_controller(dist_dir)
     _write_tv_exo_controller(dist_dir)
     _slim_gradle(dist_dir)

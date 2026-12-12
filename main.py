@@ -67,7 +67,7 @@ from theme_manager import (
     user_skin_filename,
     user_skin_slot_label,
 )
-from recordings_screen import RecordingsScreen, ResumeStore, TimerAddModal
+from recordings_screen import ConfirmActionModal, RecordingsScreen, ResumeStore, TimerAddModal
 from config_sync import ConfigBackupManager, ConfigBackupModal
 
 if platform not in ("android", "ios"):
@@ -75,7 +75,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "3.2"
+APP_VERSION = "3.3"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -112,6 +112,18 @@ BIGPICON_PRESETS = [
     "/usr/share/enigma2/bigpicon",
     "/media/hdd/bigpicon",
     "/picon",
+]
+
+DEFAULT_NAS_NFS_PORT = "2049"
+DEFAULT_NAS_NFS_UID = "0"
+DEFAULT_NAS_NFS_GID = "0"
+NAS_NFS_SHARE_PRESETS = [
+    "/volume1/Filmy",
+    "/volume1/video",
+    "/volume1/Media",
+    "/export/media",
+    "/mnt/nas",
+    "/share/Multimedia",
 ]
 
 VIDEO_ENGINES = [
@@ -1637,7 +1649,7 @@ class DesktopVLCBackend:
     def get_stream_pmt_info(self):
         return ""
 
-    def update_decoder_ping(self, primary_ip, primary_ms, backup_ip="", backup_ms=-2):
+    def update_decoder_ping(self, primary_ip, primary_ms, backup_ip="", backup_ms=-2, nas_ip="", nas_ms=-2):
         pass
 
     def clear_decoder_ping(self):
@@ -2038,14 +2050,21 @@ class AndroidLibVLCBackend:
                 return ""
         return ""
 
-    def update_decoder_ping(self, primary_ip, primary_ms, backup_ip="", backup_ms=-2):
+    def update_decoder_ping(self, primary_ip, primary_ms, backup_ip="", backup_ms=-2, nas_ip="", nas_ms=-2):
         if self.is_embedded and self._ctrl:
             try:
                 self._ctrl.updateDecoderPing(
-                    str(primary_ip or ""), int(primary_ms), str(backup_ip or ""), int(backup_ms)
+                    str(primary_ip or ""), int(primary_ms),
+                    str(backup_ip or ""), int(backup_ms),
+                    str(nas_ip or ""), int(nas_ms),
                 )
             except Exception:
-                pass
+                try:
+                    self._ctrl.updateDecoderPing(
+                        str(primary_ip or ""), int(primary_ms), str(backup_ip or ""), int(backup_ms)
+                    )
+                except Exception:
+                    pass
 
     def clear_decoder_ping(self):
         if self.is_embedded and self._ctrl:
@@ -4105,7 +4124,7 @@ class BouquetModal(ModalView):
     """Menu bukietów i kolorowych opcji — otwiera się po stronie listy, nie zasłania aktywnego PIG."""
     def __init__(self, bouquets, current_idx, current_pig_mode, on_select, on_pig,
                  on_toggle_pig_mode, on_epg, on_refresh, on_settings, on_exit,
-                 on_recordings=None, on_timers=None, on_cycle_skin=None,
+                 on_recordings=None, on_nas_nfs=None, on_timers=None, on_cycle_skin=None,
                  on_cycle_infobar=None, on_clear_picons=None, on_clear_zzpicons=None, on_clear_bigpicons=None,
                  current_skin_name="", current_infobar_name="", open_on_left=False, theme=None, **kwargs):
         pos_h = {"x": 0.015, "center_y": 0.5} if open_on_left else {"right": 0.98, "center_y": 0.5}
@@ -4123,6 +4142,11 @@ class BouquetModal(ModalView):
                 ">  Nagrania (HDD / NAS)", on_recordings or (lambda: None),
                 (0.06, 0.16, 0.22, 0.94), (0.26, 0.64, 0.86, 0.72),
                 (0.38, 0.82, 1.00, 1), (0.74, 0.94, 1.00, 1), (0.12, 0.34, 0.50, 0.98),
+            ),
+            (
+                ">  Odtwarzaj z NAS (NFS)", on_nas_nfs or (lambda: None),
+                (0.16, 0.12, 0.04, 0.94), (0.76, 0.56, 0.18, 0.75),
+                (0.98, 0.78, 0.28, 1), (1.00, 0.92, 0.68, 1), (0.34, 0.24, 0.07, 0.98),
             ),
             (
                 ">  Zaplanowane Timery", on_timers or (lambda: None),
@@ -4353,53 +4377,66 @@ class SettingsScreen(Screen):
     IDX_BACKUP_STREAM_AUTH = 9
     IDX_BACKUP_WEB_PORT = 10
     IDX_BACKUP_STREAM_PORT = 11
+    # Serwer NAS (NFSv3 — opcjonalny, v3.3)
+    IDX_NAS_IP = 12
+    IDX_NAS_SHARE = 13
+    IDX_NAS_PORT = 14
+    IDX_NAS_UID = 15
+    IDX_NAS_GID = 16
     # Opcje wspólne, tuner i zapping
-    IDX_E2I_PORT = 12
-    IDX_PICON = 13
-    IDX_ZZPICON = 14
-    IDX_BIGPICON = 15
-    IDX_VIDEO_ENGINE = 16
-    IDX_PIG_MODE = 17
-    IDX_DEINTERLACE = 18
-    IDX_AFR_MODE = 19
-    IDX_REMOTE_MODE = 20
-    IDX_ZAP_BEFORE_STREAM = 21
-    IDX_AUTOSTART_LAST = 22
-    IDX_QUICK_ZAP_BAR = 23
-    IDX_LONG_OK_ACTION = 24
-    # Wygląd, skórki, Infobar i HUD (v3.0)
-    IDX_SKIN = 25
-    IDX_INFOBAR_STYLE = 26
-    IDX_INFOBAR_PICON_MODE = 27
-    IDX_INFOBAR_TIMEOUT = 28
-    IDX_HUD_STYLE = 29
-    IDX_TOP_HUD = 30
-    IDX_USER_SKIN = 31
-    IDX_USER_SKIN_SLOT = 32
-    IDX_EXPORT_SKIN = 33
-    # Kopia zapasowa, cache i aktualizacje (v3.0)
-    IDX_CONFIG_SYNC = 34
-    IDX_CLEAR_PICONS = 35
-    IDX_CLEAR_ZZPICONS = 36
-    IDX_CLEAR_BIGPICONS = 37
-    IDX_CHECK_UPDATE = 38
+    IDX_E2I_PORT = 17
+    IDX_PICON = 18
+    IDX_ZZPICON = 19
+    IDX_BIGPICON = 20
+    IDX_VIDEO_ENGINE = 21
+    IDX_PIG_MODE = 22
+    IDX_DEINTERLACE = 23
+    IDX_AFR_MODE = 24
+    IDX_REMOTE_MODE = 25
+    IDX_ZAP_BEFORE_STREAM = 26
+    IDX_AUTOSTART_LAST = 27
+    IDX_QUICK_ZAP_BAR = 28
+    IDX_LONG_OK_ACTION = 29
+    # Wygląd, skórki, Infobar i HUD (v3.3)
+    IDX_SKIN = 30
+    IDX_INFOBAR_STYLE = 31
+    IDX_INFOBAR_PICON_MODE = 32
+    IDX_INFOBAR_TIMEOUT = 33
+    IDX_HUD_STYLE = 34
+    IDX_TOP_HUD = 35
+    IDX_USER_SKIN = 36
+    IDX_USER_SKIN_SLOT = 37
+    IDX_EXPORT_SKIN = 38
+    # Kopia zapasowa, cache i aktualizacje (v3.3)
+    IDX_CONFIG_SYNC = 39
+    IDX_CLEAR_PICONS = 40
+    IDX_CLEAR_ZZPICONS = 41
+    IDX_CLEAR_BIGPICONS = 42
+    IDX_CHECK_UPDATE = 43
     # Przyciski dolne
-    IDX_BTN_SAVE = 39
-    IDX_BTN_CANCEL = 40
-    IDX_BTN_EXIT = 41
+    IDX_BTN_SAVE = 44
+    IDX_BTN_CANCEL = 45
+    IDX_BTN_EXIT = 46
 
     EDITABLE_FIELDS = (
         IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
         IDX_BACKUP_IP, IDX_BACKUP_USER, IDX_BACKUP_PASS, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT,
+        IDX_NAS_IP, IDX_NAS_SHARE, IDX_NAS_PORT, IDX_NAS_UID, IDX_NAS_GID,
         IDX_E2I_PORT, IDX_PICON, IDX_ZZPICON, IDX_BIGPICON,
     )
     NUMERIC_FIELDS = (
         IDX_IP, IDX_WEB_PORT, IDX_STREAM_PORT,
         IDX_BACKUP_IP, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT,
+        IDX_NAS_IP, IDX_NAS_PORT, IDX_NAS_UID, IDX_NAS_GID,
         IDX_E2I_PORT,
     )
-    IP_FIELDS = (IDX_IP, IDX_BACKUP_IP)
-    PORT_FIELDS = (IDX_WEB_PORT, IDX_STREAM_PORT, IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT, IDX_E2I_PORT)
+    IP_FIELDS = (IDX_IP, IDX_BACKUP_IP, IDX_NAS_IP)
+    PORT_FIELDS = (
+        IDX_WEB_PORT, IDX_STREAM_PORT,
+        IDX_BACKUP_WEB_PORT, IDX_BACKUP_STREAM_PORT,
+        IDX_NAS_PORT, IDX_E2I_PORT,
+    )
+    UID_GID_FIELDS = (IDX_NAS_UID, IDX_NAS_GID)
     CHECKBOX_FIELDS = (
         IDX_STREAM_AUTH, IDX_BACKUP_STREAM_AUTH,
         IDX_ZAP_BEFORE_STREAM, IDX_AUTOSTART_LAST, IDX_QUICK_ZAP_BAR,
@@ -4417,6 +4454,11 @@ class SettingsScreen(Screen):
         IDX_BACKUP_PASS: "Hasło OpenWebif dekodera zapasowego",
         IDX_BACKUP_WEB_PORT: "Port OpenWebif dekodera zapasowego",
         IDX_BACKUP_STREAM_PORT: "Port strumienia dekodera zapasowego",
+        IDX_NAS_IP: "Adres IP serwera NAS (NFS)",
+        IDX_NAS_SHARE: "Ścieżka udziału NAS (NFS)",
+        IDX_NAS_PORT: "Port serwera NAS (NFS)",
+        IDX_NAS_UID: "NAS NFS UID (domyślnie 0)",
+        IDX_NAS_GID: "NAS NFS GID (domyślnie 0)",
         IDX_E2I_PORT: "Port E2iStreamProxy (0=wył)",
         IDX_PICON: "Ścieżka pikon (lista 220×132) w dekoderze",
         IDX_ZZPICON: "Ścieżka zzpikon (400×170) w dekoderze",
@@ -4434,6 +4476,8 @@ class SettingsScreen(Screen):
         self.picon_options = list(PICON_PRESETS)
         self.zzpicon_options = list(ZZPICON_PRESETS)
         self.bigpicon_options = list(BIGPICON_PRESETS)
+        self.nas_share_options = list(NAS_NFS_SHARE_PRESETS)
+        self._pending_focus_idx = None
         self.video_engine_key = "vlc"
         self.pig_mode_key = "follow"
         self.deinterlace_mode_key = "off"
@@ -4550,6 +4594,33 @@ class SettingsScreen(Screen):
         self.backup_stream_field = TVSettingField(
             "Port strumienia dekodera zapasowego", "8001", "[OK / ►] wpisz",
             empty_placeholder="8001 (domyślnie)",
+            size_hint_y=None, height=field_h,
+        )
+
+        # --- Sekcja 2b: Serwer NAS (NFSv3) ---
+        self.nas_ip_field = TVSettingField(
+            "Adres IP serwera NAS (NFS)", "", "[OK / ►] wpisz",
+            empty_placeholder="Brak (wyłączone)",
+            size_hint_y=None, height=field_h,
+        )
+        self.nas_share_field = TVSettingField(
+            "Ścieżka udziału NAS (NFS)", "", "[OK/►] edytuj  [◄] preset",
+            empty_placeholder="np. /volume1/Filmy",
+            size_hint_y=None, height=field_h,
+        )
+        self.nas_port_field = TVSettingField(
+            "Port serwera NAS (NFS)", DEFAULT_NAS_NFS_PORT, "[OK / ►] wpisz",
+            empty_placeholder="2049 (domyślnie)",
+            size_hint_y=None, height=field_h,
+        )
+        self.nas_uid_field = TVSettingField(
+            "NAS NFS UID (użytkownik)", DEFAULT_NAS_NFS_UID, "[OK / ►] wpisz",
+            empty_placeholder="0 (root/anon)",
+            size_hint_y=None, height=field_h,
+        )
+        self.nas_gid_field = TVSettingField(
+            "NAS NFS GID (grupa)", DEFAULT_NAS_NFS_GID, "[OK / ►] wpisz",
+            empty_placeholder="0 (root/anon)",
             size_hint_y=None, height=field_h,
         )
 
@@ -4681,6 +4752,11 @@ class SettingsScreen(Screen):
             self.backup_stream_auth_field,
             self.backup_web_field,
             self.backup_stream_field,
+            self.nas_ip_field,
+            self.nas_share_field,
+            self.nas_port_field,
+            self.nas_uid_field,
+            self.nas_gid_field,
             self.e2i_proxy_field,
             self.picon_field,
             self.zzpicon_field,
@@ -4713,8 +4789,9 @@ class SettingsScreen(Screen):
         section_headers = {
             self.IDX_IP: ("──  DEKODER PODSTAWOWY  ──", C_CYAN),
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
+            self.IDX_NAS_IP: ("──  SERWER NAS (NFSv3 — OPCJONALNIE)  ──", (0.98, 0.78, 0.28, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.2)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.3)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):
@@ -4866,6 +4943,16 @@ class SettingsScreen(Screen):
         self.backup_web_field.text = str(cfg.get("backup_web_port", "80") or "80")
         self.backup_stream_field.text = str(cfg.get("backup_stream_port", "8001") or "8001")
 
+        self.nas_ip_field.text = str(cfg.get("nas_nfs_ip", "") or "").strip()
+        nshare = str(cfg.get("nas_nfs_share", "") or "").strip()
+        self.nas_share_options = list(NAS_NFS_SHARE_PRESETS)
+        if nshare and nshare not in self.nas_share_options:
+            self.nas_share_options.insert(0, nshare)
+        self.nas_share_field.text = nshare
+        self.nas_port_field.text = str(cfg.get("nas_nfs_port", DEFAULT_NAS_NFS_PORT) or DEFAULT_NAS_NFS_PORT)
+        self.nas_uid_field.text = str(cfg.get("nas_nfs_uid", DEFAULT_NAS_NFS_UID) if cfg.get("nas_nfs_uid") not in (None, "") else DEFAULT_NAS_NFS_UID)
+        self.nas_gid_field.text = str(cfg.get("nas_nfs_gid", DEFAULT_NAS_NFS_GID) if cfg.get("nas_nfs_gid") not in (None, "") else DEFAULT_NAS_NFS_GID)
+
         self.e2i_proxy_field.text = str(cfg.get("e2i_proxy_port", DEFAULT_E2I_PROXY_PORT))
 
         pdir = cfg.get("picon_dir", DEFAULT_PICON_DIR) or DEFAULT_PICON_DIR
@@ -4932,15 +5019,20 @@ class SettingsScreen(Screen):
 
         self.status_lbl.text = ""
         self.zone = "fields"
-        self.field_idx = self.IDX_IP
-        self.active_edit_idx = self.IDX_IP
-        self._rebuild_keyboard("123")
+        target_idx = self._pending_focus_idx if (self._pending_focus_idx is not None and 0 <= self._pending_focus_idx < len(self.fields)) else self.IDX_IP
+        self._pending_focus_idx = None
+        self.field_idx = target_idx
+        self.active_edit_idx = target_idx if target_idx in self.EDITABLE_FIELDS else self.IDX_IP
+        self._rebuild_keyboard("123" if self.active_edit_idx in self.NUMERIC_FIELDS else "abc")
         self.pad_r, self.pad_c = 1, 0
         has_ip = self._has_saved_ip()
         self.cancel_btn.disabled = not has_ip
         self.cancel_btn.opacity = 1.0 if has_ip else 0.35
         self._refresh_focus()
-        Clock.schedule_once(lambda dt: setattr(self.fields_scroll, "scroll_y", 1.0), 0.05)
+        if target_idx == self.IDX_IP:
+            Clock.schedule_once(lambda dt: setattr(self.fields_scroll, "scroll_y", 1.0), 0.05)
+        else:
+            Clock.schedule_once(lambda dt: self._scroll_focused_field_into_view(), 0.08)
 
     def _update_remote_field_ui(self):
         self.remote_field.text = remote_mode_label(self.remote_mode_key)
@@ -5050,6 +5142,14 @@ class SettingsScreen(Screen):
         cur = self.bigpicon_field.text
         idx = self.bigpicon_options.index(cur) if cur in self.bigpicon_options else 0
         self.bigpicon_field.text = self.bigpicon_options[(idx + step) % len(self.bigpicon_options)]
+
+    def _cycle_nas_share(self, step):
+        cur = self.nas_share_field.text.strip()
+        if cur in self.nas_share_options:
+            idx = self.nas_share_options.index(cur)
+            self.nas_share_field.text = self.nas_share_options[(idx + step) % len(self.nas_share_options)]
+        elif self.nas_share_options:
+            self.nas_share_field.text = self.nas_share_options[0]
 
     def _cycle_video_engine(self, step):
         keys = [k for k, _ in VIDEO_ENGINES]
@@ -5331,7 +5431,7 @@ class SettingsScreen(Screen):
             if self.active_edit_idx in self.IP_FIELDS:
                 if out_ch in "0123456789." and len(cur) < 15:
                     fld.text = cur + out_ch
-            elif self.active_edit_idx in self.PORT_FIELDS:
+            elif self.active_edit_idx in self.PORT_FIELDS or self.active_edit_idx in self.UID_GID_FIELDS:
                 if out_ch in "0123456789" and len(cur) < 5:
                     fld.text = cur + out_ch
             else:
@@ -5518,6 +5618,8 @@ class SettingsScreen(Screen):
             if key == 276:
                 if self.field_idx in self.CHECKBOX_FIELDS:
                     self.fields[self.field_idx].toggle()
+                elif self.field_idx == self.IDX_NAS_SHARE:
+                    self._cycle_nas_share(1)
                 elif self.field_idx == self.IDX_PICON:
                     self._cycle_picon(1)
                 elif self.field_idx == self.IDX_ZZPICON:
@@ -5716,6 +5818,32 @@ class SettingsScreen(Screen):
                 self.status_lbl.text = f"{p_lbl} musi wynosić 1-65535"
                 return
 
+        nas_ip = self.nas_ip_field.text.strip()
+        if nas_ip and not is_valid_ipv4(nas_ip):
+            self.status_lbl.color = C_ERROR
+            self.status_lbl.text = "Podaj poprawny adres IPv4 serwera NAS (NFS) lub zostaw puste"
+            return
+        nas_share = self.nas_share_field.text.strip()
+        nas_port = self.nas_port_field.text.strip() or DEFAULT_NAS_NFS_PORT
+        if not is_valid_port(nas_port):
+            self.status_lbl.color = C_ERROR
+            self.status_lbl.text = "Port serwera NAS (NFS) musi wynosić 1-65535 (domyślnie 2049)"
+            return
+        nas_uid = self.nas_uid_field.text.strip()
+        if not nas_uid:
+            nas_uid = DEFAULT_NAS_NFS_UID
+        elif not (nas_uid.isascii() and nas_uid.isdigit() and 0 <= int(nas_uid) <= 65535):
+            self.status_lbl.color = C_ERROR
+            self.status_lbl.text = "NAS NFS UID musi być liczbą z zakresu 0-65535"
+            return
+        nas_gid = self.nas_gid_field.text.strip()
+        if not nas_gid:
+            nas_gid = DEFAULT_NAS_NFS_GID
+        elif not (nas_gid.isascii() and nas_gid.isdigit() and 0 <= int(nas_gid) <= 65535):
+            self.status_lbl.color = C_ERROR
+            self.status_lbl.text = "NAS NFS GID musi być liczbą z zakresu 0-65535"
+            return
+
         e2i_port_raw = self.e2i_proxy_field.text.strip()
         if not e2i_port_raw or e2i_port_raw == "0":
             e2i_port = "0"
@@ -5762,7 +5890,18 @@ class SettingsScreen(Screen):
             remote_mode=self.remote_mode_key,
             custom_keymap=self.custom_keymap_draft,
             e2i_proxy_port=e2i_port,
+            nas_nfs_ip=nas_ip,
+            nas_nfs_share=nas_share,
+            nas_nfs_port=nas_port,
+            nas_nfs_uid=nas_uid,
+            nas_nfs_gid=nas_gid,
         )
+        if platform == "android":
+            try:
+                from jnius import autoclass
+                autoclass("org.kivy.android.NfsV3Client").clearMountCache()
+            except Exception:
+                pass
         app.apply_skin_settings()
         app.apply_remote_settings()
         app.root.current = "main"
@@ -7524,6 +7663,7 @@ class EnigmaChannelSelectionScreen(Screen):
             on_settings=self.open_settings,
             on_exit=lambda: app.exit_application(),
             on_recordings=lambda: app.open_recordings("movies"),
+            on_nas_nfs=lambda: app.open_nas_nfs(),
             on_timers=lambda: app.open_recordings("timers"),
             on_cycle_skin=lambda: app.cycle_skin_quick(),
             on_cycle_infobar=lambda: app.cycle_infobar_quick(),
@@ -9230,8 +9370,8 @@ class EnigmaTVApp(App):
         self._ping_poll_ev = None
         self._ping_gen = 0
         self._ping_lock = threading.Lock()
-        self._ping_state = {"p_ip": "", "p_ms": -2, "b_ip": "", "b_ms": -2}
-        self._ping_busy = {"p": False, "b": False}
+        self._ping_state = {"p_ip": "", "p_ms": -2, "b_ip": "", "b_ms": -2, "n_ip": "", "n_ms": -2}
+        self._ping_busy = {"p": False, "b": False, "n": False}
         self._signal_endpoint_cache = {}
         self._lamedb_cache = {}
         self._ecm_blocked_until = {}
@@ -9267,6 +9407,8 @@ class EnigmaTVApp(App):
             make_req_fn=make_webif_request,
             clean_text_fn=clean_epg_text,
             picon_manager=self.picon_manager,
+            get_nas_config_fn=lambda: dict(self.config_data),
+            on_open_nas_settings_fn=lambda: self.open_settings_at_field(SettingsScreen.IDX_NAS_IP),
             name="recordings",
         )
 
@@ -9496,12 +9638,14 @@ class EnigmaTVApp(App):
         backup_prof = get_decoder_profile(self.config_data, use_backup=True)
         p_ip = (primary_prof.get("ip") or "").strip()
         b_ip = (backup_prof.get("ip") or "").strip()
+        n_ip = str(self.config_data.get("nas_nfs_ip") or "").strip()
         if b_ip == p_ip:
             b_ip = ""
-        if not p_ip and not b_ip:
+        if not p_ip and not b_ip and not n_ip:
             return
         p_port = primary_prof.get("web_port", "80")
         b_port = backup_prof.get("web_port", "80")
+        n_port = str(self.config_data.get("nas_nfs_port") or DEFAULT_NAS_NFS_PORT).strip() or DEFAULT_NAS_NFS_PORT
         gen = self._ping_gen
 
         with self._ping_lock:
@@ -9511,10 +9655,15 @@ class EnigmaTVApp(App):
             if self._ping_state["b_ip"] != b_ip:
                 self._ping_state["b_ip"] = b_ip
                 self._ping_state["b_ms"] = -2
+            if self._ping_state["n_ip"] != n_ip:
+                self._ping_state["n_ip"] = n_ip
+                self._ping_state["n_ms"] = -2
 
         def _probe_one(role, ip_addr, port_str):
             try:
                 ms = measure_tcp_ping_ms(ip_addr, port_str, timeout=0.95)
+                if ms < 0 and role == "n" and str(port_str) != "111":
+                    ms = measure_tcp_ping_ms(ip_addr, "111", timeout=0.65)
             except Exception:
                 ms = -1
             with self._ping_lock:
@@ -9523,11 +9672,15 @@ class EnigmaTVApp(App):
                     self._ping_state["p_ms"] = ms
                 elif role == "b" and self._ping_state["b_ip"] == ip_addr:
                     self._ping_state["b_ms"] = ms
+                elif role == "n" and self._ping_state["n_ip"] == ip_addr:
+                    self._ping_state["n_ms"] = ms
                 snap = (
                     self._ping_state["p_ip"],
                     self._ping_state["p_ms"],
                     self._ping_state["b_ip"],
                     self._ping_state["b_ms"],
+                    self._ping_state["n_ip"],
+                    self._ping_state["n_ms"],
                 )
             Clock.schedule_once(lambda _dt, g=gen, s=snap: self._apply_ping_result(g, *s))
 
@@ -9546,6 +9699,14 @@ class EnigmaTVApp(App):
                     self._ping_busy["b"] = True
             if start_b:
                 threading.Thread(target=_probe_one, args=("b", b_ip, b_port), daemon=True).start()
+
+        if n_ip:
+            with self._ping_lock:
+                start_n = not self._ping_busy["n"]
+                if start_n:
+                    self._ping_busy["n"] = True
+            if start_n:
+                threading.Thread(target=_probe_one, args=("n", n_ip, n_port), daemon=True).start()
 
     def _clear_decoder_negative_caches(self, ip_addr, clear_unsupported=False):
         """Czyści tymczasowe blokady telemetrii (np. po restarcie lub powrocie dekodera z OFFLINE)."""
@@ -9569,7 +9730,7 @@ class EnigmaTVApp(App):
             if k[0] == ip_s and not (self._pmt_cache.get(k) or {}).get("ok"):
                 self._pmt_cache.pop(k, None)
 
-    def _apply_ping_result(self, gen, primary_ip, primary_ms, backup_ip, backup_ms):
+    def _apply_ping_result(self, gen, primary_ip, primary_ms, backup_ip, backup_ms, nas_ip="", nas_ms=-2):
         recovered_ips = []
         for ip_addr, ms in ((primary_ip, primary_ms), (backup_ip, backup_ms)):
             if not ip_addr:
@@ -9586,8 +9747,8 @@ class EnigmaTVApp(App):
             return
         if not self.root or self.root.current != "player":
             return
-        if primary_ip or backup_ip:
-            self.video_backend.update_decoder_ping(primary_ip, primary_ms, backup_ip, backup_ms)
+        if primary_ip or backup_ip or nas_ip:
+            self.video_backend.update_decoder_ping(primary_ip, primary_ms, backup_ip, backup_ms, nas_ip, nas_ms)
         if recovered_ips and self.video_backend.get_hud_level() == 2:
             active_ip = (getattr(self.main_screen, "_active_stream_ip", "") or "").strip()
             if active_ip in recovered_ips and self._signal_fast_ev is None:
@@ -10175,6 +10336,78 @@ class EnigmaTVApp(App):
             self.main_screen.subinfo_lbl.text = f"Infobar: {self.theme_manager.infobar_summary()}"
             Clock.schedule_once(self.main_screen._restore_subinfo_color, 3.05)
 
+    def open_settings_at_field(self, field_idx=None):
+        if hasattr(self, "settings_screen") and self.settings_screen:
+            self.settings_screen._pending_focus_idx = field_idx
+        if self.root:
+            self.root.current = "settings"
+
+    def open_nas_nfs(self):
+        nas_ip = str(self.config_data.get("nas_nfs_ip") or "").strip()
+        nas_share = str(self.config_data.get("nas_nfs_share") or "").strip()
+        host = self.main_screen if hasattr(self, "main_screen") else None
+
+        def _show_nas_err(title, msg, yes_lbl, no_lbl, on_yes, on_no=None):
+            if not host:
+                self.open_settings_at_field(SettingsScreen.IDX_NAS_IP)
+                return
+            if host.active_modal:
+                try:
+                    host.active_modal.dismiss()
+                except Exception:
+                    pass
+            tm = getattr(self, "theme_manager", None)
+            open_on_left = bool(tm and tm.layout("list_side", "right") == "left")
+            pos_h = {"x": 0.015, "center_y": 0.5} if open_on_left else {"right": 0.98, "center_y": 0.5}
+            w_hint = 0.54 if open_on_left else 0.58
+            modal = ConfirmActionModal(
+                title=title,
+                message=msg,
+                yes_label=yes_lbl,
+                no_label=no_lbl,
+                on_yes=on_yes,
+                on_no=on_no,
+                theme=tm,
+                pos_hint=pos_h,
+                size_hint_x=w_hint,
+            )
+            modal.bind(on_dismiss=lambda *a: setattr(host, "active_modal", None))
+            host.active_modal = modal
+            modal.open()
+
+        if not nas_ip:
+            _show_nas_err(
+                "BRAK ADRESU IP NAS (NFS)",
+                "Nie wpisano adresu IP serwera NAS w Ustawieniach.\n\nOtworzyć Ustawienia (sekcja SERWER NAS NFS), aby podać IP i ścieżkę udziału?",
+                "Ustawienia",
+                "Anuluj",
+                lambda: self.open_settings_at_field(SettingsScreen.IDX_NAS_IP),
+            )
+            return
+
+        if not is_valid_ipv4(nas_ip):
+            _show_nas_err(
+                "NIEPRAWIDŁOWY ADRES IP NAS",
+                f"Wpisany adres IP serwera NAS ({nas_ip}) jest nieprawidłowy.\n\nPoprawić konfigurację w Ustawieniach?",
+                "Ustawienia",
+                "Anuluj",
+                lambda: self.open_settings_at_field(SettingsScreen.IDX_NAS_IP),
+            )
+            return
+
+        if not nas_share:
+            _show_nas_err(
+                "BRAK ŚCIEŻKI UDZIAŁU NFS",
+                f"Wpisano IP serwera NAS ({nas_ip}), ale ścieżka udziału NFS jest pusta.\n\nMożesz otworzyć Ustawienia lub spróbować automatycznie wykryć udziały z serwera NAS.",
+                "Wykryj udziały",
+                "Ustawienia",
+                lambda: self.open_recordings("nas"),
+                lambda: self.open_settings_at_field(SettingsScreen.IDX_NAS_SHARE),
+            )
+            return
+
+        self.open_recordings("nas")
+
     def open_recordings(self, tab="movies"):
         if hasattr(self, "recordings_screen") and self.recordings_screen:
             self.recordings_screen.open_tab(tab)
@@ -10197,8 +10430,9 @@ class EnigmaTVApp(App):
     def play_recording_fullscreen(self, movie_item, url, start_pos_ms=0):
         title = clean_epg_text(movie_item.get("title") or "Nagranie", single_line=True)
         vod_badge = str(movie_item.get("media_badge") or "REC").strip().upper() or "REC"
-        is_def_dir = bool(movie_item.get("is_default_dir", vod_badge == "REC"))
-        default_src = "HDD" if is_def_dir else "NAS"
+        is_nas_nfs = bool(movie_item.get("is_nas")) or str(url or "").startswith("e2nfs://")
+        is_def_dir = False if is_nas_nfs else bool(movie_item.get("is_default_dir", vod_badge == "REC"))
+        default_src = "NAS NFS" if is_nas_nfs else ("HDD" if is_def_dir else "NAS")
         ch = clean_epg_text(movie_item.get("channel") or default_src, single_line=True)
         dur_sec = int(movie_item.get("dur_sec") or 0)
         if dur_sec <= 0 and hasattr(self, "resume_store") and self.resume_store and hasattr(self.resume_store, "get_duration_ms"):
@@ -10215,7 +10449,7 @@ class EnigmaTVApp(App):
             "next_title": "",
             "next_dur_text": "",
             "picon_path": "",
-            "source_tag": "HDD/NAS" if is_def_dir else "NAS",
+            "source_tag": "NAS NFS" if is_nas_nfs else ("HDD/NAS" if is_def_dir else "NAS"),
         }
         self.video_backend.set_infobar_hint(
             "[◄ ►] ±30s   •   [▲ ▼] ±5min   •   [AUDIO / ŻÓŁTY / MENU] Audio & Napisy   •   [PLAY/PAUSE] Pauza   •   [OK] Pasek   •   [WSTECZ] Nagrania"
@@ -10750,6 +10984,7 @@ class EnigmaTVApp(App):
                     username="", password="", stream_auth=False, e2i_proxy_port=DEFAULT_E2I_PROXY_PORT,
                     backup_ip="", backup_web_port="80", backup_stream_port="8001",
                     backup_username="", backup_password="", backup_stream_auth=False,
+                    nas_nfs_ip=None, nas_nfs_share=None, nas_nfs_port=None, nas_nfs_uid=None, nas_nfs_gid=None,
                     remote_mode=None, custom_keymap=None):
         self.config_data.update({
             "ip": ip,
@@ -10767,6 +11002,16 @@ class EnigmaTVApp(App):
             "picon_dir": picon_dir,
             "e2i_proxy_port": str(e2i_proxy_port),
         })
+        if nas_nfs_ip is not None:
+            self.config_data["nas_nfs_ip"] = (nas_nfs_ip or "").strip()
+        if nas_nfs_share is not None:
+            self.config_data["nas_nfs_share"] = (nas_nfs_share or "").strip()
+        if nas_nfs_port is not None:
+            self.config_data["nas_nfs_port"] = (str(nas_nfs_port or "").strip()) or DEFAULT_NAS_NFS_PORT
+        if nas_nfs_uid is not None:
+            self.config_data["nas_nfs_uid"] = (str(nas_nfs_uid).strip() if str(nas_nfs_uid).strip() != "" else DEFAULT_NAS_NFS_UID)
+        if nas_nfs_gid is not None:
+            self.config_data["nas_nfs_gid"] = (str(nas_nfs_gid).strip() if str(nas_nfs_gid).strip() != "" else DEFAULT_NAS_NFS_GID)
         if zzpicon_dir is not None:
             self.config_data["zzpicon_dir"] = (zzpicon_dir or "").strip() or DEFAULT_ZZPICON_DIR
         elif "zzpicon_dir" not in self.config_data:

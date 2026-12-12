@@ -45,11 +45,12 @@ BACKUP_FILENAME = "enigma_backup.json"
 SKINS_BUNDLE_FILENAME = "enigma_skins_bundle.json"
 DEFAULT_LAN_PORT = 8765
 
-# Dozwolone klucze konfiguracji (zgodne z v2.5–v3.2)
+# Dozwolone klucze konfiguracji (zgodne z v2.5–v3.3)
 ALLOWED_CONFIG_KEYS = {
     "ip", "web_port", "stream_port", "username", "password", "stream_auth",
     "backup_ip", "backup_web_port", "backup_stream_port",
     "backup_username", "backup_password", "backup_stream_auth",
+    "nas_nfs_ip", "nas_nfs_share", "nas_nfs_port", "nas_nfs_uid", "nas_nfs_gid",
     "picon_dir", "zzpicon_dir", "bigpicon_dir", "e2i_proxy_port", "video_engine", "pig_mode",
     "deinterlace_mode", "afr_mode", "auto_refresh_rate",
     "remote_mode", "custom_keymap",
@@ -407,12 +408,29 @@ def sanitize_imported_config(raw_obj):
             raise ValueError(f"Nieprawidłowy adres IP dekodera zapasowego: {bip}")
         cleaned["backup_ip"] = bip
 
-    for pk in ("web_port", "stream_port", "backup_web_port", "backup_stream_port"):
+    nip = str(cleaned.get("nas_nfs_ip") or "").strip()
+    if nip:
+        parts = nip.split(".")
+        if not (len(parts) == 4 and all(p.isascii() and p.isdigit() and 0 <= int(p) <= 255 for p in parts)):
+            raise ValueError(f"Nieprawidłowy adres IP serwera NAS (NFS): {nip}")
+        cleaned["nas_nfs_ip"] = nip
+
+    if "nas_nfs_share" in cleaned:
+        cleaned["nas_nfs_share"] = str(cleaned.get("nas_nfs_share") or "").strip()
+
+    for pk in ("web_port", "stream_port", "backup_web_port", "backup_stream_port", "nas_nfs_port"):
         if pk in cleaned:
             pv = str(cleaned[pk] or "").strip()
             if pv and not (pv.isascii() and pv.isdigit() and 1 <= int(pv) <= 65535):
                 raise ValueError(f"Nieprawidłowy port ({pk}): {pv}")
             cleaned[pk] = pv
+
+    for ik in ("nas_nfs_uid", "nas_nfs_gid"):
+        if ik in cleaned:
+            iv = str(cleaned[ik] or "").strip()
+            if iv and not (iv.isascii() and iv.isdigit() and 0 <= int(iv) <= 65535):
+                raise ValueError(f"Nieprawidłowa wartość {ik}: {iv}")
+            cleaned[ik] = iv
 
     return cleaned
 
@@ -420,7 +438,7 @@ def sanitize_imported_config(raw_obj):
 class ConfigBackupManager:
     """Obsługuje zapis/odczyt pliku enigma_backup.json, paczek skin_user*.json i import po LAN."""
 
-    def __init__(self, user_data_dir="", app_version="3.2"):
+    def __init__(self, user_data_dir="", app_version="3.3"):
         self.user_data_dir = user_data_dir or ""
         self.app_version = app_version
 
