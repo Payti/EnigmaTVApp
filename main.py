@@ -75,7 +75,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "3.3"
+APP_VERSION = "3.4"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -157,12 +157,26 @@ LONG_OK_ACTIONS = [
     ("hud_full", "Włącz / Wyłącz Pełny HUD"),
     ("hud_mini", "Włącz / Wyłącz Mini HUD"),
     ("audio", "Wybór Audio i Napisów"),
+    ("subs", "Wybór Napisów"),
     ("epg", "Pełny przewodnik EPG"),
     ("recall", "Poprzedni kanał (Recall)"),
-    ("off", "Wyłączone (natychmiastowy OK)"),
+    ("bouquets", "Bukiety i Ustawienia"),
+    ("off", "Wyłączone (natychmiastowy klawisz)"),
+]
+
+LONG_OK_VOD_ACTIONS = [
+    ("hud", "Włącz / Wyłącz wybrany HUD (Pełny lub Mini)"),
+    ("hud_full", "Włącz / Wyłącz Pełny HUD"),
+    ("hud_mini", "Włącz / Wyłącz Mini HUD"),
+    ("audio", "Wybór Audio i Napisów"),
+    ("subs", "Wybór Napisów"),
+    ("pause", "Pauza / Wznów odtwarzanie"),
+    ("off", "Wyłączone (natychmiastowy klawisz)"),
 ]
 
 TV_KEY_LONG_OK = 10023
+TV_KEY_LONG_UP = 10019
+TV_KEY_LONG_DOWN = 10020
 
 # (action_id, group, full_label, short_bar_label)
 CUSTOM_REMOTE_ACTIONS = [
@@ -177,6 +191,16 @@ CUSTOM_REMOTE_ACTIONS = [
     ("player_bouquets", "player", "TV: Bukiety i Ustawienia", "Bukiety"),
     ("player_hud", "player", "TV: Przełącz pasek telemetrii HUD", "HUD"),
     ("player_recall", "player", "TV: Poprzedni kanał (Recall)", "Recall"),
+    ("vod_infobar", "vod", "NAS/VOD: Pasek info (Infobar)", "Infobar"),
+    ("vod_exit", "vod", "NAS/VOD: Zakończ / Powrót do listy", "Powrót"),
+    ("vod_pause", "vod", "NAS/VOD: Pauza / Wznów", "Pauza"),
+    ("vod_seek_back_short", "vod", "NAS/VOD: Przewiń -30 s", "-30 s"),
+    ("vod_seek_fwd_short", "vod", "NAS/VOD: Przewiń +30 s", "+30 s"),
+    ("vod_seek_fwd_long", "vod", "NAS/VOD: Przewiń +5 min", "+5 min"),
+    ("vod_seek_back_long", "vod", "NAS/VOD: Przewiń -5 min", "-5 min"),
+    ("vod_audio", "vod", "NAS/VOD: Audio / Napisy", "Audio"),
+    ("vod_subs", "vod", "NAS/VOD: Napisy", "Napisy"),
+    ("vod_hud", "vod", "NAS/VOD: Przełącz pasek telemetrii HUD", "HUD"),
     ("list_channels", "list", "Lista: Lista kanałów (aktywny)", "Lista kanałów"),
     ("list_bouquets", "list", "Lista: Bukiety i Ustawienia", "Bukiety/Ustawienia"),
     ("list_settings", "list", "Lista: Konfiguracja dekodera (Menu)", "Menu"),
@@ -209,15 +233,25 @@ DEFAULT_CUSTOM_KEYMAP_ANDROID = {
     "player_bouquets": "",
     "player_hud": "INFO",
     "player_recall": "LAST_CH",
+    "vod_infobar": "OK",
+    "vod_exit": "BACK",
+    "vod_pause": "PLAY_PAUSE",
+    "vod_seek_back_short": "LEFT",
+    "vod_seek_fwd_short": "RIGHT",
+    "vod_seek_fwd_long": "UP",
+    "vod_seek_back_long": "DOWN",
+    "vod_audio": "AUDIO",
+    "vod_subs": "SUBTITLES",
+    "vod_hud": "INFO",
     "list_channels": "",
-    "list_bouquets": "RED",
+    "list_bouquets": "LEFT",
     "list_settings": "BLUE",
     "list_refresh": "GREEN",
     "list_pip": "YELLOW",
     "list_epg": "GUIDE",
     "list_audio": "AUDIO",
     "list_page_up": "CH_UP",
-    "list_page_down": "CH_DOWN",
+    "list_page_down": "RIGHT",
     "list_bouquet_next": "",
     "list_bouquet_prev": "",
     "list_recordings": "",
@@ -236,6 +270,16 @@ DEFAULT_CUSTOM_KEYMAP_ENIGMA2 = {
     "player_bouquets": "GREEN",
     "player_hud": "INFO",
     "player_recall": "LAST_CH",
+    "vod_infobar": "OK",
+    "vod_exit": "BACK",
+    "vod_pause": "PLAY_PAUSE",
+    "vod_seek_back_short": "LEFT",
+    "vod_seek_fwd_short": "RIGHT",
+    "vod_seek_fwd_long": "UP",
+    "vod_seek_back_long": "DOWN",
+    "vod_audio": "AUDIO",
+    "vod_subs": "SUBTITLES",
+    "vod_hud": "INFO",
     "list_channels": "RED",
     "list_bouquets": "GREEN",
     "list_settings": "YELLOW",
@@ -807,20 +851,52 @@ def remote_mode_label(mode_key):
     return REMOTE_MODES[0][1]
 
 
-def normalize_long_ok_action(val):
+def normalize_long_tv_action(val, default="off"):
     s = str(val or "").strip().lower()
     for k, _ in LONG_OK_ACTIONS:
         if k == s:
             return k
-    return "hud"
+    return default
 
 
-def long_ok_action_label(key):
-    nk = normalize_long_ok_action(key)
+def long_tv_action_label(key, default="off"):
+    nk = normalize_long_tv_action(key, default=default)
     for k, lbl in LONG_OK_ACTIONS:
         if k == nk:
             return lbl
-    return LONG_OK_ACTIONS[0][1]
+    return LONG_OK_ACTIONS[-1][1]
+
+
+def normalize_long_vod_action(val, default="off"):
+    s = str(val or "").strip().lower()
+    for k, _ in LONG_OK_VOD_ACTIONS:
+        if k == s:
+            return k
+    return default
+
+
+def long_vod_action_label(key, default="off"):
+    nk = normalize_long_vod_action(key, default=default)
+    for k, lbl in LONG_OK_VOD_ACTIONS:
+        if k == nk:
+            return lbl
+    return LONG_OK_VOD_ACTIONS[-1][1]
+
+
+def normalize_long_ok_action(val):
+    return normalize_long_tv_action(val, default="hud")
+
+
+def long_ok_action_label(key):
+    return long_tv_action_label(key, default="hud")
+
+
+def normalize_long_ok_vod_action(val):
+    return normalize_long_vod_action(val, default="hud")
+
+
+def long_ok_vod_action_label(key):
+    return long_vod_action_label(key, default="hud")
 
 
 def parse_openwebif_signal(data):
@@ -1381,13 +1457,34 @@ def key_id_to_label(key_id):
     return str(key_id)
 
 
-def normalize_custom_keymap(raw_map):
-    out = dict(DEFAULT_CUSTOM_KEYMAP_ANDROID)
+def normalize_custom_keymap(raw_map, base_preset="android"):
+    base = DEFAULT_CUSTOM_KEYMAP_ENIGMA2 if base_preset == "enigma2" else DEFAULT_CUSTOM_KEYMAP_ANDROID
+    out = dict(base)
     if isinstance(raw_map, dict):
         for aid in CUSTOM_ACTION_META:
             if aid in raw_map:
                 val = raw_map.get(aid)
                 out[aid] = str(val).strip() if val else ""
+        # Bezpieczna auto-migracja ze starego układu bazowego Android (v3.3 przed dodaniem sekcji NAS/VOD):
+        # przywraca 1:1 obsługę LEWO (Bukiety/Menu) i PRAWO (Strona +) na Liście kanałów bez ruszania bazy Enigma2.
+        has_vod_keys = any(k.startswith("vod_") for k in raw_map)
+        if not has_vod_keys:
+            list_vals = {
+                out.get(aid, "")
+                for aid, meta in CUSTOM_ACTION_META.items()
+                if meta["group"] == "list"
+            }
+            if (
+                out.get("list_bouquets") == "RED"
+                and out.get("list_channels", "") == ""
+                and "LEFT" not in list_vals
+            ):
+                out["list_bouquets"] = "LEFT"
+            if (
+                out.get("list_page_down") == "CH_DOWN"
+                and "RIGHT" not in list_vals
+            ):
+                out["list_page_down"] = "RIGHT"
     return out
 
 
@@ -2695,7 +2792,7 @@ class E2iAudioVariantModal(ModalView):
 
 class CustomRemoteModal(ModalView):
     """Inteligentny konfigurator własnych klawiszy pilota (uczenie na żywo + rozwiązywanie konfliktów)."""
-    def __init__(self, initial_keymap, on_save, **kwargs):
+    def __init__(self, initial_keymap, on_save, on_cancel=None, **kwargs):
         super().__init__(
             size_hint=(0.78, 0.90),
             pos_hint={"center_x": 0.5, "center_y": 0.5},
@@ -2705,6 +2802,8 @@ class CustomRemoteModal(ModalView):
         )
         self.keymap = normalize_custom_keymap(initial_keymap)
         self.on_save = on_save
+        self.on_cancel = on_cancel
+        self._saved = False
         self.zone = "list"      # "list" | "buttons"
         self.sel_idx = 0
         self.btn_idx = 0        # 0=ZAPISZ, 1=BAZA ANDROID, 2=BAZA ENIGMA2, 3=ANULUJ
@@ -2729,7 +2828,7 @@ class CustomRemoteModal(ModalView):
             size_hint_y=None, height=dp(26), shorten=False,
         ))
         self.banner_lbl = make_label(
-            "Wybierz funkcję i naciśnij OK, aby przypisać klawisz z pilota  |  DEL = wyczyść  |  WSTECZ = zamknij",
+            "OK / ► przypisz klawisz  |  ◄ / DEL wyczyść  |  WSTECZ zamknij",
             12.5, C_GRAY, halign="center", size_hint_y=None, height=dp(22), shorten=False,
         )
         frame.add_widget(self.banner_lbl)
@@ -2738,13 +2837,18 @@ class CustomRemoteModal(ModalView):
         box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4), padding=(0, dp(2), dp(6), dp(2)))
         box.bind(minimum_height=box.setter("height"))
 
+        sec_styles = {
+            "player": ("──  PEŁNY EKRAN (OGLĄDANIE TV)  ──", C_MINT),
+            "vod": ("──  NAS / VOD (FILMY I NAGRANIA)  ──", (0.98, 0.78, 0.28, 1)),
+            "list": ("──  LISTA KANAŁÓW  ──", C_CYAN),
+        }
         last_grp = None
         for aid, grp, title, _short in CUSTOM_REMOTE_ACTIONS:
             if grp != last_grp:
                 last_grp = grp
-                sec_title = "──  PEŁNY EKRAN (OGLĄDANIE TV)  ──" if grp == "player" else "──  LISTA KANAŁÓW  ──"
+                sec_title, sec_col = sec_styles.get(grp, ("──  INNE  ──", C_CYAN))
                 box.add_widget(make_label(
-                    sec_title, 12, C_MINT if grp == "player" else C_CYAN, halign="center", bold=True,
+                    sec_title, 12, sec_col, halign="center", bold=True,
                     size_hint_y=None, height=dp(22), shorten=False,
                 ))
             row_idx = len(self.action_ids)
@@ -2806,6 +2910,8 @@ class CustomRemoteModal(ModalView):
         app = App.get_running_app()
         if app and hasattr(app, "set_android_key_capture"):
             app.set_android_key_capture(False)
+        if not self._saved and self.on_cancel:
+            self.on_cancel()
 
     def _on_row_click(self, idx):
         self.zone = "list"
@@ -2829,6 +2935,7 @@ class CustomRemoteModal(ModalView):
             self.banner_lbl.color = C_ERROR
             self.banner_lbl.text = "Przypisz klawisz do „Lista: Konfiguracja dekodera” lub „Lista: Bukiety i Ustawienia”."
             return
+        self._saved = True
         self._set_capture(None)
         self.dismiss()
         if self.on_save:
@@ -2845,6 +2952,12 @@ class CustomRemoteModal(ModalView):
             return True
 
         target_group = CUSTOM_ACTION_META[aid]["group"]
+        if target_group == "list" and key_id in ("UP", "DOWN", "OK"):
+            self._set_capture(None)
+            self.banner_lbl.color = C_ERROR
+            self.banner_lbl.text = f"Klawisz [{key_id_to_label(key_id)}] jest zarezerwowany do nawigacji po liście kanałów."
+            return True
+
         cleared_titles = []
         for other_aid, other_kid in list(self.keymap.items()):
             if other_aid != aid and other_kid == key_id:
@@ -2936,6 +3049,9 @@ class CustomRemoteModal(ModalView):
                     self.zone = "buttons"
                     self.btn_idx = 0
                 self._refresh_ui()
+                return True
+            if key == 276:
+                self._clear_selected()
                 return True
             if key in (13, 271, 23, 275):
                 self._set_capture(self.action_ids[self.sel_idx])
@@ -4397,26 +4513,31 @@ class SettingsScreen(Screen):
     IDX_AUTOSTART_LAST = 27
     IDX_QUICK_ZAP_BAR = 28
     IDX_LONG_OK_ACTION = 29
-    # Wygląd, skórki, Infobar i HUD (v3.3)
-    IDX_SKIN = 30
-    IDX_INFOBAR_STYLE = 31
-    IDX_INFOBAR_PICON_MODE = 32
-    IDX_INFOBAR_TIMEOUT = 33
-    IDX_HUD_STYLE = 34
-    IDX_TOP_HUD = 35
-    IDX_USER_SKIN = 36
-    IDX_USER_SKIN_SLOT = 37
-    IDX_EXPORT_SKIN = 38
-    # Kopia zapasowa, cache i aktualizacje (v3.3)
-    IDX_CONFIG_SYNC = 39
-    IDX_CLEAR_PICONS = 40
-    IDX_CLEAR_ZZPICONS = 41
-    IDX_CLEAR_BIGPICONS = 42
-    IDX_CHECK_UPDATE = 43
+    IDX_LONG_UP_ACTION = 30
+    IDX_LONG_DOWN_ACTION = 31
+    IDX_LONG_OK_VOD_ACTION = 32
+    IDX_LONG_UP_VOD_ACTION = 33
+    IDX_LONG_DOWN_VOD_ACTION = 34
+    # Wygląd, skórki, Infobar i HUD (v3.4)
+    IDX_SKIN = 35
+    IDX_INFOBAR_STYLE = 36
+    IDX_INFOBAR_PICON_MODE = 37
+    IDX_INFOBAR_TIMEOUT = 38
+    IDX_HUD_STYLE = 39
+    IDX_TOP_HUD = 40
+    IDX_USER_SKIN = 41
+    IDX_USER_SKIN_SLOT = 42
+    IDX_EXPORT_SKIN = 43
+    # Kopia zapasowa, cache i aktualizacje (v3.4)
+    IDX_CONFIG_SYNC = 44
+    IDX_CLEAR_PICONS = 45
+    IDX_CLEAR_ZZPICONS = 46
+    IDX_CLEAR_BIGPICONS = 47
+    IDX_CHECK_UPDATE = 48
     # Przyciski dolne
-    IDX_BTN_SAVE = 44
-    IDX_BTN_CANCEL = 45
-    IDX_BTN_EXIT = 46
+    IDX_BTN_SAVE = 49
+    IDX_BTN_CANCEL = 50
+    IDX_BTN_EXIT = 51
 
     EDITABLE_FIELDS = (
         IDX_IP, IDX_USER, IDX_PASS, IDX_WEB_PORT, IDX_STREAM_PORT,
@@ -4491,7 +4612,13 @@ class SettingsScreen(Screen):
         self.user_skin_slot_key = "default"
         self.available_user_skins = {}
         self.long_ok_action_key = "hud"
+        self.long_up_action_key = "off"
+        self.long_down_action_key = "audio"
+        self.long_ok_vod_action_key = "hud"
+        self.long_up_vod_action_key = "off"
+        self.long_down_vod_action_key = "audio"
         self.remote_mode_key = "android"
+        self._custom_keymap_edited = False
         self.custom_keymap_draft = dict(DEFAULT_CUSTOM_KEYMAP_ANDROID)
         self.active_modal = None
         self.pad_rows_btns = []
@@ -4678,7 +4805,27 @@ class SettingsScreen(Screen):
             size_hint_y=None, height=chk_h,
         )
         self.long_ok_field = TVSettingField(
-            "Długie przytrzymanie OK (pełny ekran)", long_ok_action_label("hud"), "[OK / ◄ ►] zmień",
+            "Długie przytrzymanie OK (TV pełny ekran)", long_ok_action_label("hud"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.long_up_field = TVSettingField(
+            "Długie przytrzymanie GÓRA (TV pełny ekran)", long_tv_action_label("off", default="off"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.long_down_field = TVSettingField(
+            "Długie przytrzymanie DÓŁ (TV pełny ekran)", long_tv_action_label("audio", default="audio"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.long_ok_vod_field = TVSettingField(
+            "Długie przytrzymanie OK (NAS / VOD)", long_ok_vod_action_label("hud"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.long_up_vod_field = TVSettingField(
+            "Długie przytrzymanie GÓRA (NAS / VOD)", long_vod_action_label("off", default="off"), "[OK / ◄ ►] zmień",
+            size_hint_y=None, height=field_h,
+        )
+        self.long_down_vod_field = TVSettingField(
+            "Długie przytrzymanie DÓŁ (NAS / VOD)", long_vod_action_label("audio", default="audio"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.skin_field = TVSettingField(
@@ -4770,6 +4917,11 @@ class SettingsScreen(Screen):
             self.autostart_last_field,
             self.quick_zap_field,
             self.long_ok_field,
+            self.long_up_field,
+            self.long_down_field,
+            self.long_ok_vod_field,
+            self.long_up_vod_field,
+            self.long_down_vod_field,
             self.skin_field,
             self.infobar_style_field,
             self.infobar_picon_mode_field,
@@ -4791,7 +4943,7 @@ class SettingsScreen(Screen):
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_NAS_IP: ("──  SERWER NAS (NFSv3 — OPCJONALNIE)  ──", (0.98, 0.78, 0.28, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.3)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.4)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):
@@ -4988,7 +5140,9 @@ class SettingsScreen(Screen):
 
         rm = cfg.get("remote_mode", "android")
         self.remote_mode_key = rm if any(k == rm for k, _ in REMOTE_MODES) else "android"
-        self.custom_keymap_draft = normalize_custom_keymap(cfg.get("custom_keymap"))
+        self._custom_keymap_edited = (self.remote_mode_key == "custom")
+        km_base = "enigma2" if self.remote_mode_key == "enigma2" else "android"
+        self.custom_keymap_draft = normalize_custom_keymap(cfg.get("custom_keymap"), base_preset=km_base)
         self._update_remote_field_ui()
 
         self.zap_before_field.checked = app.get_zap_before_stream()
@@ -4996,6 +5150,16 @@ class SettingsScreen(Screen):
         self.quick_zap_field.checked = app.get_quick_zap_minibar()
         self.long_ok_action_key = app.get_long_ok_action()
         self.long_ok_field.text = long_ok_action_label(self.long_ok_action_key)
+        self.long_up_action_key = app.get_long_up_action()
+        self.long_up_field.text = long_tv_action_label(self.long_up_action_key, default="off")
+        self.long_down_action_key = app.get_long_down_action()
+        self.long_down_field.text = long_tv_action_label(self.long_down_action_key, default="audio")
+        self.long_ok_vod_action_key = app.get_long_ok_vod_action()
+        self.long_ok_vod_field.text = long_ok_vod_action_label(self.long_ok_vod_action_key)
+        self.long_up_vod_action_key = app.get_long_up_vod_action()
+        self.long_up_vod_field.text = long_vod_action_label(self.long_up_vod_action_key, default="off")
+        self.long_down_vod_action_key = app.get_long_down_vod_action()
+        self.long_down_vod_field.text = long_vod_action_label(self.long_down_vod_action_key, default="audio")
 
         self.skin_id_key = app.get_skin_id()
         self.skin_field.text = skin_label(self.skin_id_key)
@@ -5205,6 +5369,36 @@ class SettingsScreen(Screen):
         self.long_ok_action_key = keys[(idx + step) % len(keys)]
         self.long_ok_field.text = long_ok_action_label(self.long_ok_action_key)
 
+    def _cycle_long_up_action(self, step):
+        keys = [k for k, _ in LONG_OK_ACTIONS]
+        idx = keys.index(self.long_up_action_key) if self.long_up_action_key in keys else 0
+        self.long_up_action_key = keys[(idx + step) % len(keys)]
+        self.long_up_field.text = long_tv_action_label(self.long_up_action_key, default="off")
+
+    def _cycle_long_down_action(self, step):
+        keys = [k for k, _ in LONG_OK_ACTIONS]
+        idx = keys.index(self.long_down_action_key) if self.long_down_action_key in keys else 0
+        self.long_down_action_key = keys[(idx + step) % len(keys)]
+        self.long_down_field.text = long_tv_action_label(self.long_down_action_key, default="audio")
+
+    def _cycle_long_ok_vod_action(self, step):
+        keys = [k for k, _ in LONG_OK_VOD_ACTIONS]
+        idx = keys.index(self.long_ok_vod_action_key) if self.long_ok_vod_action_key in keys else 0
+        self.long_ok_vod_action_key = keys[(idx + step) % len(keys)]
+        self.long_ok_vod_field.text = long_ok_vod_action_label(self.long_ok_vod_action_key)
+
+    def _cycle_long_up_vod_action(self, step):
+        keys = [k for k, _ in LONG_OK_VOD_ACTIONS]
+        idx = keys.index(self.long_up_vod_action_key) if self.long_up_vod_action_key in keys else 0
+        self.long_up_vod_action_key = keys[(idx + step) % len(keys)]
+        self.long_up_vod_field.text = long_vod_action_label(self.long_up_vod_action_key, default="off")
+
+    def _cycle_long_down_vod_action(self, step):
+        keys = [k for k, _ in LONG_OK_VOD_ACTIONS]
+        idx = keys.index(self.long_down_vod_action_key) if self.long_down_vod_action_key in keys else 0
+        self.long_down_vod_action_key = keys[(idx + step) % len(keys)]
+        self.long_down_vod_field.text = long_vod_action_label(self.long_down_vod_action_key, default="audio")
+
     def _cycle_hud_style(self, step):
         keys = [k for k, _ in HUD_STYLES]
         idx = keys.index(self.hud_style_key) if self.hud_style_key in keys else 0
@@ -5382,24 +5576,43 @@ class SettingsScreen(Screen):
 
     def _cycle_remote_mode(self, step, open_custom_if_selected=False):
         keys = [k for k, _ in REMOTE_MODES]
+        prev_mode = self.remote_mode_key
         idx = keys.index(self.remote_mode_key) if self.remote_mode_key in keys else 0
         self.remote_mode_key = keys[(idx + step) % len(keys)]
+        if self.remote_mode_key == "custom" and not self._custom_keymap_edited:
+            if prev_mode == "enigma2":
+                self.custom_keymap_draft = dict(DEFAULT_CUSTOM_KEYMAP_ENIGMA2)
+            elif prev_mode == "android":
+                self.custom_keymap_draft = dict(DEFAULT_CUSTOM_KEYMAP_ANDROID)
         self._update_remote_field_ui()
         if open_custom_if_selected and self.remote_mode_key == "custom":
-            self._open_custom_remote_modal()
+            self._open_custom_remote_modal(prev_mode=prev_mode)
 
-    def _open_custom_remote_modal(self):
+    def _open_custom_remote_modal(self, prev_mode=None):
         if self.active_modal:
             return
+        restore_mode = prev_mode if prev_mode in ("android", "enigma2") else None
+        if not self._custom_keymap_edited:
+            if restore_mode == "enigma2":
+                self.custom_keymap_draft = dict(DEFAULT_CUSTOM_KEYMAP_ENIGMA2)
+            elif restore_mode == "android":
+                self.custom_keymap_draft = dict(DEFAULT_CUSTOM_KEYMAP_ANDROID)
         self.remote_mode_key = "custom"
         self._update_remote_field_ui()
 
         def _on_saved(new_map):
+            self._custom_keymap_edited = True
             self.custom_keymap_draft = normalize_custom_keymap(new_map)
             self.status_lbl.color = C_MINT
             self.status_lbl.text = "Zapisano własne klawisze pilota (naciśnij ZAPISZ, aby zastosować)."
 
-        modal = CustomRemoteModal(self.custom_keymap_draft, on_save=_on_saved)
+        def _on_cancelled():
+            if restore_mode is not None:
+                self.remote_mode_key = restore_mode
+                self._update_remote_field_ui()
+                self._refresh_focus()
+
+        modal = CustomRemoteModal(self.custom_keymap_draft, on_save=_on_saved, on_cancel=_on_cancelled)
         modal.bind(on_dismiss=lambda *a: setattr(self, "active_modal", None))
         self.active_modal = modal
         modal.open()
@@ -5470,6 +5683,21 @@ class SettingsScreen(Screen):
             self.zone = "fields"
         elif idx == self.IDX_LONG_OK_ACTION:
             self._cycle_long_ok_action(1)
+            self.zone = "fields"
+        elif idx == self.IDX_LONG_UP_ACTION:
+            self._cycle_long_up_action(1)
+            self.zone = "fields"
+        elif idx == self.IDX_LONG_DOWN_ACTION:
+            self._cycle_long_down_action(1)
+            self.zone = "fields"
+        elif idx == self.IDX_LONG_OK_VOD_ACTION:
+            self._cycle_long_ok_vod_action(1)
+            self.zone = "fields"
+        elif idx == self.IDX_LONG_UP_VOD_ACTION:
+            self._cycle_long_up_vod_action(1)
+            self.zone = "fields"
+        elif idx == self.IDX_LONG_DOWN_VOD_ACTION:
+            self._cycle_long_down_vod_action(1)
             self.zone = "fields"
         elif idx == self.IDX_SKIN:
             self._cycle_skin_id(1)
@@ -5581,6 +5809,16 @@ class SettingsScreen(Screen):
                     self._cycle_afr_mode(1)
                 elif self.field_idx == self.IDX_LONG_OK_ACTION:
                     self._cycle_long_ok_action(1)
+                elif self.field_idx == self.IDX_LONG_UP_ACTION:
+                    self._cycle_long_up_action(1)
+                elif self.field_idx == self.IDX_LONG_DOWN_ACTION:
+                    self._cycle_long_down_action(1)
+                elif self.field_idx == self.IDX_LONG_OK_VOD_ACTION:
+                    self._cycle_long_ok_vod_action(1)
+                elif self.field_idx == self.IDX_LONG_UP_VOD_ACTION:
+                    self._cycle_long_up_vod_action(1)
+                elif self.field_idx == self.IDX_LONG_DOWN_VOD_ACTION:
+                    self._cycle_long_down_vod_action(1)
                 elif self.field_idx == self.IDX_SKIN:
                     self._cycle_skin_id(1)
                 elif self.field_idx == self.IDX_INFOBAR_STYLE:
@@ -5636,6 +5874,16 @@ class SettingsScreen(Screen):
                     self._cycle_afr_mode(-1)
                 elif self.field_idx == self.IDX_LONG_OK_ACTION:
                     self._cycle_long_ok_action(-1)
+                elif self.field_idx == self.IDX_LONG_UP_ACTION:
+                    self._cycle_long_up_action(-1)
+                elif self.field_idx == self.IDX_LONG_DOWN_ACTION:
+                    self._cycle_long_down_action(-1)
+                elif self.field_idx == self.IDX_LONG_OK_VOD_ACTION:
+                    self._cycle_long_ok_vod_action(-1)
+                elif self.field_idx == self.IDX_LONG_UP_VOD_ACTION:
+                    self._cycle_long_up_vod_action(-1)
+                elif self.field_idx == self.IDX_LONG_DOWN_VOD_ACTION:
+                    self._cycle_long_down_vod_action(-1)
                 elif self.field_idx == self.IDX_SKIN:
                     self._cycle_skin_id(-1)
                 elif self.field_idx == self.IDX_INFOBAR_STYLE:
@@ -5680,6 +5928,21 @@ class SettingsScreen(Screen):
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_LONG_OK_ACTION:
                     self._cycle_long_ok_action(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_LONG_UP_ACTION:
+                    self._cycle_long_up_action(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_LONG_DOWN_ACTION:
+                    self._cycle_long_down_action(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_LONG_OK_VOD_ACTION:
+                    self._cycle_long_ok_vod_action(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_LONG_UP_VOD_ACTION:
+                    self._cycle_long_up_vod_action(1)
+                    self._refresh_focus()
+                elif self.field_idx == self.IDX_LONG_DOWN_VOD_ACTION:
+                    self._cycle_long_down_vod_action(1)
                     self._refresh_focus()
                 elif self.field_idx == self.IDX_SKIN:
                     self._cycle_skin_id(1)
@@ -5887,6 +6150,11 @@ class SettingsScreen(Screen):
             autostart_last_channel=self.autostart_last_field.checked,
             quick_zap_minibar=self.quick_zap_field.checked,
             long_ok_action=self.long_ok_action_key,
+            long_up_action=self.long_up_action_key,
+            long_down_action=self.long_down_action_key,
+            long_ok_vod_action=self.long_ok_vod_action_key,
+            long_up_vod_action=self.long_up_vod_action_key,
+            long_down_vod_action=self.long_down_vod_action_key,
             remote_mode=self.remote_mode_key,
             custom_keymap=self.custom_keymap_draft,
             e2i_proxy_port=e2i_port,
@@ -5934,7 +6202,7 @@ class FullscreenPlayerScreen(Screen):
         self._cancel_num_zap()
         app = App.get_running_app()
         if app:
-            app.set_android_long_ok(False)
+            app.disable_all_android_long_presses()
             app.stop_signal_polling()
 
     def _cancel_num_zap(self):
@@ -5972,14 +6240,7 @@ class FullscreenPlayerScreen(Screen):
             if not app.main_screen.zap_to_channel_number(ch_num):
                 self.video_backend.show_toast("Kanał", f"Brak kanału nr {ch_num} w tym bukiecie", 2.0)
 
-    def handle_long_ok(self):
-        app = App.get_running_app()
-        if not app or self.video_backend.is_track_menu_open():
-            return True
-        if self.vod_mode:
-            app.toggle_hud_live(0)
-            return True
-        act = app.get_long_ok_action()
+    def _exec_tv_long_action(self, app, act):
         if act == "hud":
             app.toggle_hud_live(0)
         elif act == "hud_full":
@@ -5988,10 +6249,58 @@ class FullscreenPlayerScreen(Screen):
             app.toggle_hud_live(1)
         elif act == "audio":
             self._open_audio(app)
+        elif act == "subs":
+            self.video_backend.open_track_menu(1)
         elif act == "epg":
             app.open_epg_from("player")
         elif act == "recall":
             app.main_screen.recall_previous_channel()
+        elif act == "bouquets":
+            self._exit_to_main(app)
+            Clock.schedule_once(lambda dt: app.main_screen.open_bouquet_modal(), 0.08)
+
+    def _exec_vod_long_action(self, app, act):
+        if act == "hud":
+            app.toggle_hud_live(0)
+        elif act == "hud_full":
+            app.toggle_hud_live(2)
+        elif act == "hud_mini":
+            app.toggle_hud_live(1)
+        elif act == "audio":
+            self.video_backend.open_track_menu(0)
+        elif act == "subs":
+            self.video_backend.open_track_menu(1)
+        elif act == "pause":
+            self.video_backend.toggle_pause()
+
+    def handle_long_ok(self):
+        app = App.get_running_app()
+        if not app or self.video_backend.is_track_menu_open():
+            return True
+        if self.vod_mode:
+            self._exec_vod_long_action(app, app.get_long_ok_vod_action())
+        else:
+            self._exec_tv_long_action(app, app.get_long_ok_action())
+        return True
+
+    def handle_long_up(self):
+        app = App.get_running_app()
+        if not app or self.video_backend.is_track_menu_open():
+            return True
+        if self.vod_mode:
+            self._exec_vod_long_action(app, app.get_long_up_vod_action())
+        else:
+            self._exec_tv_long_action(app, app.get_long_up_action())
+        return True
+
+    def handle_long_down(self):
+        app = App.get_running_app()
+        if not app or self.video_backend.is_track_menu_open():
+            return True
+        if self.vod_mode:
+            self._exec_vod_long_action(app, app.get_long_down_vod_action())
+        else:
+            self._exec_tv_long_action(app, app.get_long_down_action())
         return True
 
     def _exit_vod(self, app):
@@ -6057,7 +6366,75 @@ class FullscreenPlayerScreen(Screen):
             return True
         return False
 
+    def _exec_vod_action(self, app, action):
+        if action == "vod_infobar":
+            self.video_backend.toggle_infobar()
+            return True
+        if action == "vod_exit":
+            self._exit_vod(app)
+            return True
+        if action == "vod_pause":
+            self.video_backend.toggle_pause()
+            return True
+        if action == "vod_seek_back_short":
+            self.video_backend.seek_by_ms(-30000)
+            return True
+        if action == "vod_seek_fwd_short":
+            self.video_backend.seek_by_ms(30000)
+            return True
+        if action == "vod_seek_fwd_long":
+            self.video_backend.seek_by_ms(300000)
+            return True
+        if action == "vod_seek_back_long":
+            self.video_backend.seek_by_ms(-300000)
+            return True
+        if action == "vod_audio":
+            self.video_backend.open_track_menu(0)
+            return True
+        if action == "vod_subs":
+            self.video_backend.open_track_menu(1)
+            return True
+        if action == "vod_hud":
+            app.toggle_hud_live(0)
+            return True
+        return False
+
     def _handle_vod_dpad(self, app, key, kid):
+        rmode = app.get_remote_mode() if app else "android"
+        if rmode == "custom":
+            c_act = app.resolve_custom_action("vod", kid)
+            if c_act and self._exec_vod_action(app, c_act):
+                return True
+            # Bezpieczne fallbacki wyłącznie dla klawiszy nieprzypisanych w sekcji NAS / VOD
+            if key == 27 or kid in ("BACK", "STOP"):
+                self._exit_vod(app)
+                return True
+            if key == 32 or kid in ("PLAY_PAUSE", "PLAY", "PAUSE"):
+                self.video_backend.toggle_pause()
+                return True
+            if kid == "REWIND":
+                self.video_backend.seek_by_ms(-30000)
+                return True
+            if kid == "FAST_FWD":
+                self.video_backend.seek_by_ms(30000)
+                return True
+            if key == 280 or kid == "CH_UP":
+                self.video_backend.seek_by_ms(300000)
+                return True
+            if key == 281 or kid == "CH_DOWN":
+                self.video_backend.seek_by_ms(-300000)
+                return True
+            if key in (ord("a"), ord("y"), ord("m")) or kid in ("AUDIO", "YELLOW", "MENU"):
+                self.video_backend.open_track_menu(0)
+                return True
+            if key == ord("s") or kid == "SUBTITLES":
+                self.video_backend.open_track_menu(1)
+                return True
+            if key in (ord("h"), ord("i")) or kid == "INFO":
+                app.toggle_hud_live(0)
+                return True
+            return True
+
         if key == 27 or kid in ("BACK", "STOP"):
             self._exit_vod(app)
             return True
@@ -6079,17 +6456,6 @@ class FullscreenPlayerScreen(Screen):
         if key in (274, 281):
             self.video_backend.seek_by_ms(-300000)
             return True
-        if app and app.get_remote_mode() == "custom":
-            c_act = app.resolve_custom_action("player", kid)
-            if c_act == "player_audio":
-                self.video_backend.open_track_menu(0)
-                return True
-            if c_act == "player_subs":
-                self.video_backend.open_track_menu(1)
-                return True
-            if c_act == "player_hud":
-                app.toggle_hud_live(0)
-                return True
         if key in (ord("a"), ord("y"), ord("m")) or kid in ("AUDIO", "YELLOW", "MENU"):
             self.video_backend.open_track_menu(0)
             return True
@@ -6138,10 +6504,6 @@ class FullscreenPlayerScreen(Screen):
         if self.vod_mode:
             return self._handle_vod_dpad(app, key, kid)
 
-        if key == 32 or kid in ("PLAY_PAUSE", "PLAY", "PAUSE"):
-            self.video_backend.toggle_pause()
-            return True
-
         # Wpis numeru kanału cyframi 0-9 (pojedyncze 0 = Recall) oraz zatwierdzenie OK / anulowanie Wstecz
         if self._num_buf:
             if key in (13, 271, 23):
@@ -6150,17 +6512,29 @@ class FullscreenPlayerScreen(Screen):
             if key == 27:
                 self._cancel_num_zap()
                 return True
-        if 48 <= key <= 57:
-            return self._push_num_digit(chr(key))
-        if kid == "LAST_CH" or key == 8:
-            app.main_screen.recall_previous_channel()
-            return True
 
         rmode = app.get_remote_mode()
 
         if rmode == "custom":
             act = app.resolve_custom_action("player", kid)
             if act and self._exec_player_action(app, act):
+                return True
+            if 48 <= key <= 57:
+                return self._push_num_digit(chr(key))
+            if key == 32 or kid in ("PLAY_PAUSE", "PLAY", "PAUSE"):
+                self.video_backend.toggle_pause()
+                return True
+            if kid == "LAST_CH" or key == 8:
+                app.main_screen.recall_previous_channel()
+                return True
+            if key == 280 or kid == "CH_UP":
+                app.main_screen.zap_in_fullscreen(1)
+                return True
+            if key == 281 or kid == "CH_DOWN":
+                app.main_screen.zap_in_fullscreen(-1)
+                return True
+            if key == ord("y") or kid == "YELLOW":
+                self._open_audio(app)
                 return True
             if key == ord("h"):
                 app.toggle_hud_live(0)
@@ -6169,10 +6543,19 @@ class FullscreenPlayerScreen(Screen):
             if key == 27 or kid == "BACK":
                 self._exit_to_main(app)
                 return True
-            if key == ord("m"):
+            if key == ord("m") or kid == "MENU":
                 self._exec_player_action(app, "player_menu")
                 return True
             return False
+
+        if key == 32 or kid in ("PLAY_PAUSE", "PLAY", "PAUSE"):
+            self.video_backend.toggle_pause()
+            return True
+        if 48 <= key <= 57:
+            return self._push_num_digit(chr(key))
+        if kid == "LAST_CH" or key == 8:
+            app.main_screen.recall_previous_channel()
+            return True
 
         if key == ord("h") or (rmode == "android" and kid == "INFO"):
             app.toggle_hud_live(0)
@@ -7537,8 +7920,11 @@ class EnigmaChannelSelectionScreen(Screen):
             return "[OK] Pełny ekran  |  [ZIEL] Bukiety  |  [ŻÓŁT] Menu  |  [NIEB] Odśwież"
         if rmode == "custom" and app:
             km = app.get_custom_keymap()
-            k_b = key_id_to_label(km.get("list_bouquets", ""))
+            bk = km.get("list_bouquets", "")
             k_m = key_id_to_label(km.get("list_settings", ""))
+            if bk == "LEFT":
+                return f"[OK] Pełny ekran  |  [◄] Bukiety  |  [2×◄] Pasek  |  [{k_m}] Menu"
+            k_b = key_id_to_label(bk)
             return f"[OK] Pełny ekran  |  [{k_b}] Bukiety  |  [{k_m}] Menu"
         return "[OK] Pełny ekran  |  [◄] Menu  |  [2×◄] Pasek"
 
@@ -7553,11 +7939,14 @@ class EnigmaChannelSelectionScreen(Screen):
                 ("Odśwież listę", self.load_bouquets),
             ]
         elif rmode == "custom" and app:
+            km = app.get_custom_keymap()
             specs = []
             for color_kid in ("RED", "GREEN", "YELLOW", "BLUE"):
                 act = app.resolve_custom_action("list", color_kid)
                 if act and act in CUSTOM_ACTION_META:
                     specs.append((CUSTOM_ACTION_META[act]["short"], lambda a=act: self._exec_list_action(a)))
+                elif color_kid == "RED" and km.get("list_bouquets") == "LEFT":
+                    specs.append(("◄ Bukiety/Menu", self.open_bouquet_modal))
                 else:
                     specs.append(("---", None))
         else:
@@ -8932,6 +9321,7 @@ class EnigmaChannelSelectionScreen(Screen):
             if target_ip:
                 app._clear_decoder_negative_caches(target_ip, clear_unsupported=False)
             app.root.current = "player"
+            app.sync_long_ok_state()
             app.sync_signal_polling(force_now=True)
 
     def zap_in_fullscreen(self, delta):
@@ -9146,11 +9536,21 @@ class EnigmaChannelSelectionScreen(Screen):
 
         if self.active_modal:
             if isinstance(self.active_modal, BouquetModal):
-                if rmode == "android" and key == 276 and (time.monotonic() - getattr(self.active_modal, "opened_at", 0.0)) <= 0.35:
+                bouquet_kid = app.get_custom_keymap().get("list_bouquets", "") if (app and rmode == "custom") else ""
+                allow_left_double = (rmode == "android") or (rmode == "custom" and bouquet_kid == "LEFT")
+                if allow_left_double and key == 276 and (time.monotonic() - getattr(self.active_modal, "opened_at", 0.0)) <= 0.35:
                     self.active_modal.dismiss()
                     self._enter_lbtn_focus(0)
                     return True
-                if key == ord("r") or (rmode == "enigma2" and key == ord("g")):
+                kid_cur = key_id or kivy_key_to_key_id(key)
+                if rmode == "custom":
+                    if bouquet_kid and bouquet_kid != "LEFT" and kid_cur == bouquet_kid:
+                        self.active_modal.dismiss()
+                        return True
+                    if bouquet_kid == "LEFT" and not app.resolve_custom_action("list", "RED") and kid_cur == "RED":
+                        self.active_modal.dismiss()
+                        return True
+                elif key == ord("r") or (rmode == "enigma2" and key == ord("g")):
                     self.active_modal.dismiss()
                     return True
             if hasattr(self.active_modal, "handle_key"):
@@ -9234,11 +9634,34 @@ class EnigmaChannelSelectionScreen(Screen):
             return False
 
         if rmode == "custom":
+            kid = key_id or kivy_key_to_key_id(key)
+            act = app.resolve_custom_action("list", kid) if app else None
+
+            # Gest 1×◄ (Bukiety/Menu) oraz 2×◄ (Pasek EPG/MENU/EXIT) gdy list_bouquets == "LEFT"
+            if key == 276 and act == "list_bouquets":
+                if is_grid and ((self.selected_idx - self.top_idx) % gcols) > 0:
+                    if self._left_timer is not None:
+                        self._left_timer.cancel()
+                        self._left_timer = None
+                    self.move_selection(-1)
+                    return True
+                if self._left_timer is not None:
+                    self._left_timer.cancel()
+                    self._left_timer = None
+                    self._enter_lbtn_focus(0)
+                else:
+                    self._left_timer = Clock.schedule_once(self._delayed_open_bouquet, 0.24)
+                return True
+
             if self._left_timer is not None:
                 self._left_timer.cancel()
                 self._left_timer = None
-            kid = key_id or kivy_key_to_key_id(key)
-            act = app.resolve_custom_action("list", kid) if app else None
+
+            # W siatce Picon Wall strzałki LEWO/PRAWO przypisane do stronicowania przełączają kafelki w poziomie
+            if is_grid and kid in ("LEFT", "RIGHT") and act in ("list_page_up", "list_page_down"):
+                self.move_selection(-1 if kid == "LEFT" else 1)
+                return True
+
             if act and self._exec_list_action(act):
                 return True
             if key == 273:
@@ -9264,6 +9687,9 @@ class EnigmaChannelSelectionScreen(Screen):
                 return True
             if key in (13, 271, 23):
                 self.play_selected_fullscreen()
+                return True
+            if kid == "RED" and app and app.get_custom_keymap().get("list_bouquets") == "LEFT":
+                self.open_bouquet_modal()
                 return True
             if key == ord("m"):
                 # Awaryjne wejście do Ustawień klawiszem MENU, o ile nie przypisano go do innej akcji
@@ -9517,6 +9943,21 @@ class EnigmaTVApp(App):
     def get_long_ok_action(self):
         return normalize_long_ok_action((self.config_data or {}).get("long_ok_action", "hud"))
 
+    def get_long_up_action(self):
+        return normalize_long_tv_action((self.config_data or {}).get("long_up_action", "off"), default="off")
+
+    def get_long_down_action(self):
+        return normalize_long_tv_action((self.config_data or {}).get("long_down_action", "audio"), default="audio")
+
+    def get_long_ok_vod_action(self):
+        return normalize_long_ok_vod_action((self.config_data or {}).get("long_ok_vod_action", "hud"))
+
+    def get_long_up_vod_action(self):
+        return normalize_long_vod_action((self.config_data or {}).get("long_up_vod_action", "off"), default="off")
+
+    def get_long_down_vod_action(self):
+        return normalize_long_vod_action((self.config_data or {}).get("long_down_vod_action", "audio"), default="audio")
+
     def apply_skin_settings(self):
         if not hasattr(self, "theme_manager") or not self.theme_manager:
             return
@@ -9561,13 +10002,43 @@ class EnigmaTVApp(App):
             except Exception:
                 pass
 
+    def set_android_long_up(self, enabled):
+        if platform == "android" and self._android_activity_cls:
+            try:
+                self._android_activity_cls.setTvLongUpEnabled(bool(enabled))
+            except Exception:
+                pass
+
+    def set_android_long_down(self, enabled):
+        if platform == "android" and self._android_activity_cls:
+            try:
+                self._android_activity_cls.setTvLongDownEnabled(bool(enabled))
+            except Exception:
+                pass
+
+    def disable_all_android_long_presses(self):
+        self.set_android_long_ok(False)
+        self.set_android_long_up(False)
+        self.set_android_long_down(False)
+
     def sync_long_ok_state(self):
-        want = bool(
-            self.root
-            and self.root.current == "player"
-            and self.get_long_ok_action() != "off"
-        )
-        self.set_android_long_ok(want)
+        in_player = bool(self.root and self.root.current == "player")
+        if in_player:
+            if getattr(self, "player_screen", None) and self.player_screen.vod_mode:
+                want_ok = (self.get_long_ok_vod_action() != "off")
+                want_up = (self.get_long_up_vod_action() != "off")
+                want_down = (self.get_long_down_vod_action() != "off")
+            else:
+                want_ok = (self.get_long_ok_action() != "off")
+                want_up = (self.get_long_up_action() != "off")
+                want_down = (self.get_long_down_action() != "off")
+        else:
+            want_ok = False
+            want_up = False
+            want_down = False
+        self.set_android_long_ok(want_ok)
+        self.set_android_long_up(want_up)
+        self.set_android_long_down(want_down)
 
     def toggle_hud_live(self, target_level=0):
         lvl = self.video_backend.toggle_hud_mode(target_level)
@@ -10252,6 +10723,28 @@ class EnigmaTVApp(App):
             return
         old_ip = (self.config_data.get("ip") or "").strip()
         self.config_data.update(cleaned_cfg)
+        if "custom_keymap" in cleaned_cfg:
+            base_p = "enigma2" if self.get_remote_mode() == "enigma2" else "android"
+            self.config_data["custom_keymap"] = normalize_custom_keymap(
+                self.config_data.get("custom_keymap"), base_preset=base_p
+            )
+        if "long_ok_action" in cleaned_cfg:
+            self.config_data["long_ok_action"] = normalize_long_ok_action(self.config_data.get("long_ok_action"))
+        if "long_up_action" in cleaned_cfg:
+            self.config_data["long_up_action"] = normalize_long_tv_action(self.config_data.get("long_up_action"), default="off")
+        if "long_down_action" in cleaned_cfg:
+            self.config_data["long_down_action"] = normalize_long_tv_action(self.config_data.get("long_down_action"), default="audio")
+        if "long_ok_vod_action" in cleaned_cfg and "long_down_vod_action" not in cleaned_cfg:
+            if str(cleaned_cfg.get("long_ok_vod_action") or "").strip().lower() == "audio":
+                self.config_data["long_ok_vod_action"] = "hud"
+                self.config_data["long_down_vod_action"] = "audio"
+                self.config_data.setdefault("long_up_vod_action", "off")
+        if "long_ok_vod_action" in cleaned_cfg:
+            self.config_data["long_ok_vod_action"] = normalize_long_ok_vod_action(self.config_data.get("long_ok_vod_action"))
+        if "long_up_vod_action" in cleaned_cfg:
+            self.config_data["long_up_vod_action"] = normalize_long_vod_action(self.config_data.get("long_up_vod_action"), default="off")
+        if "long_down_vod_action" in cleaned_cfg:
+            self.config_data["long_down_vod_action"] = normalize_long_vod_action(self.config_data.get("long_down_vod_action"), default="audio")
         self._write_config_file()
         self.apply_skin_settings()
         self.apply_remote_settings()
@@ -10451,15 +10944,14 @@ class EnigmaTVApp(App):
             "picon_path": "",
             "source_tag": "NAS NFS" if is_nas_nfs else ("HDD/NAS" if is_def_dir else "NAS"),
         }
-        self.video_backend.set_infobar_hint(
-            "[◄ ►] ±30s   •   [▲ ▼] ±5min   •   [AUDIO / ŻÓŁTY / MENU] Audio & Napisy   •   [PLAY/PAUSE] Pauza   •   [OK] Pasek   •   [WSTECZ] Nagrania"
-        )
+        self.video_backend.set_infobar_hint(self._build_vod_infobar_hint_text())
         self.player_screen.set_vod_session(movie_item, url)
         ok, msg = self.video_backend.play_recording_fullscreen(
             url, title, duration_sec=dur_sec, start_pos_ms=start_pos_ms, infobar_data=ib_data, vod_badge=vod_badge
         )
         if ok and self.video_backend.is_embedded:
             self.root.current = "player"
+            self.sync_long_ok_state()
             self.sync_signal_polling()
         else:
             self.player_screen.set_vod_session(None, "")
@@ -10494,6 +10986,21 @@ class EnigmaTVApp(App):
             and self.settings_screen.active_modal.is_capturing()
         )
 
+    def _long_action_short_hint(self, key_sym, act):
+        short_map = {
+            "hud": "HUD",
+            "hud_full": "Pełny HUD",
+            "hud_mini": "Mini HUD",
+            "audio": "Audio/Napisy",
+            "subs": "Napisy",
+            "epg": "EPG",
+            "recall": "Recall",
+            "bouquets": "Bukiety",
+            "pause": "Pauza",
+        }
+        lbl = short_map.get(act, "")
+        return f"[Przytrzymaj {key_sym}] {lbl}" if lbl else ""
+
     def _build_infobar_hint_text(self):
         rmode = self.get_remote_mode()
         if rmode == "enigma2":
@@ -10509,6 +11016,27 @@ class EnigmaTVApp(App):
             return f"[{k_aud}] Audio   •   [{k_epg}] EPG   •   [{k_prev}/{k_next}] Kanał   •   [{k_ib}] Pasek   •   [{k_list}] Lista"
         return "[◄ / MENU] Audio & Napisy   •   [►] EPG   •   [▲ ▼] Kanał   •   [OK] Pasek   •   [WSTECZ] Lista"
 
+    def _build_vod_infobar_hint_text(self):
+        rmode = self.get_remote_mode()
+        long_parts = [
+            p for p in (
+                self._long_action_short_hint("OK", self.get_long_ok_vod_action()),
+                self._long_action_short_hint("▼", self.get_long_down_vod_action()),
+                self._long_action_short_hint("▲", self.get_long_up_vod_action()),
+            ) if p
+        ]
+        if rmode == "custom":
+            km = self.get_custom_keymap()
+            k_sb = key_id_to_label(km.get("vod_seek_back_short", ""))
+            k_sf = key_id_to_label(km.get("vod_seek_fwd_short", ""))
+            k_aud = key_id_to_label(km.get("vod_audio", ""))
+            k_ib = key_id_to_label(km.get("vod_infobar", ""))
+            k_ex = key_id_to_label(km.get("vod_exit", ""))
+            parts = [f"[{k_sb}/{k_sf}] ±30s", f"[{k_aud}] Audio"] + long_parts + [f"[{k_ib}] Pasek", f"[{k_ex}] Powrót"]
+            return "   •   ".join(parts)
+        parts = ["[◄ ►] ±30s", "[▲ ▼] ±5min"] + long_parts + ["[OK] Pasek", "[WSTECZ] Powrót"]
+        return "   •   ".join(parts)
+
     def apply_remote_settings(self):
         if platform == "android" and self._android_activity_cls:
             try:
@@ -10520,11 +11048,18 @@ class EnigmaTVApp(App):
             self.main_screen.refresh_remote_ui()
         if hasattr(self, "video_backend") and self.video_backend:
             self.video_backend.set_video_engine(self.get_video_engine())
-            self.video_backend.set_infobar_hint(self._build_infobar_hint_text())
+            in_vod = bool(
+                self.root and self.root.current == "player"
+                and getattr(self, "player_screen", None) and self.player_screen.vod_mode
+            )
+            self.video_backend.set_infobar_hint(
+                self._build_vod_infobar_hint_text() if in_vod else self._build_infobar_hint_text()
+            )
             self.video_backend.set_deinterlace_mode(self.get_deinterlace_mode())
             self.video_backend.set_afr_mode(self.get_afr_mode())
             if hasattr(self, "theme_manager") and self.theme_manager:
                 self.video_backend.apply_skin_config(self.theme_manager.build_native_skin_json())
+        self.sync_long_ok_state()
 
     def open_epg_from(self, source_screen):
         ch = self.main_screen.playing_item if (source_screen == "player" and self.main_screen.playing_item) else self.main_screen.get_selected_channel()
@@ -10742,7 +11277,7 @@ class EnigmaTVApp(App):
         self._resume_playback = False
         try:
             self.set_android_key_capture(False)
-            self.set_android_long_ok(False)
+            self.disable_all_android_long_presses()
             self.stop_signal_polling()
             self.save_active_vod_position()
             if self.video_backend.is_playing:
@@ -10760,6 +11295,8 @@ class EnigmaTVApp(App):
         if getattr(self, "_resume_playback", False):
             self._resume_playback = False
             Clock.schedule_once(self._resume_after_pause, 0.4)
+        elif self.root and self.root.current == "player":
+            self.sync_long_ok_state()
 
     def _resume_after_pause(self, dt):
         ms = self.main_screen
@@ -10779,7 +11316,7 @@ class EnigmaTVApp(App):
 
     def on_stop(self):
         self.set_android_key_capture(False)
-        self.set_android_long_ok(False)
+        self.disable_all_android_long_presses()
         self.stop_signal_polling()
         self.save_active_vod_position()
         if is_e2iplayer_sref(getattr(self.video_backend, "current_sref", "")):
@@ -10813,6 +11350,14 @@ class EnigmaTVApp(App):
         if kc == TV_KEY_LONG_OK:
             if self.root and self.root.current == "player":
                 self.player_screen.handle_long_ok()
+            return
+        if kc == TV_KEY_LONG_UP:
+            if self.root and self.root.current == "player":
+                self.player_screen.handle_long_up()
+            return
+        if kc == TV_KEY_LONG_DOWN:
+            if self.root and self.root.current == "player":
+                self.player_screen.handle_long_down()
             return
 
         key_id = android_kc_to_key_id(kc)
@@ -10885,7 +11430,7 @@ class EnigmaTVApp(App):
     def exit_application(self):
         try:
             self.set_android_key_capture(False)
-            self.set_android_long_ok(False)
+            self.disable_all_android_long_presses()
             self.stop_signal_polling()
             self.save_active_vod_position()
             if is_e2iplayer_sref(getattr(self.video_backend, "current_sref", "")):
@@ -10951,13 +11496,37 @@ class EnigmaTVApp(App):
             return self.settings_screen.active_modal.on_captured_key(kivy_key_to_key_id(nkey))
         return self._route_key(nkey, codepoint or "", key_id=kivy_key_to_key_id(nkey))
 
+    @staticmethod
+    def _migrate_long_vod_defaults(data):
+        """Jednorazowa migracja starego układu NAS/VOD (v3.4a: Long-OK=Audio) na zbieżny z TV (Long-OK=HUD, Long-DÓŁ=Audio)."""
+        if not isinstance(data, dict):
+            return False
+        if data.get("long_ok_vod_action") == "audio" and "long_down_vod_action" not in data:
+            data["long_ok_vod_action"] = "hud"
+            data["long_down_vod_action"] = "audio"
+            data.setdefault("long_up_vod_action", "off")
+            return True
+        return False
+
     def load_enigma_config(self):
         if os.path.exists(self.config_path):
             try:
                 with open(self.config_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
+                migrated = False
                 if data.get("picon_dir") == "/usr/share/enigma/picons":
                     data["picon_dir"] = DEFAULT_PICON_DIR
+                    migrated = True
+                if self._migrate_long_vod_defaults(data):
+                    migrated = True
+                if migrated:
+                    try:
+                        tmp_path = self.config_path + ".tmp"
+                        with open(tmp_path, "w", encoding="utf-8") as wf:
+                            json.dump(data, wf)
+                        os.replace(tmp_path, self.config_path)
+                    except Exception:
+                        pass
                 return data
             except Exception:
                 pass
@@ -10980,7 +11549,8 @@ class EnigmaTVApp(App):
                     skin_id=None, infobar_style=None, infobar_picon_mode=None, infobar_timeout=None,
                     hud_style=None, hud_mode=None, use_user_skin=None, user_skin_slot=None,
                     zap_before_stream=None, autostart_last_channel=None,
-                    quick_zap_minibar=None, long_ok_action=None,
+                    quick_zap_minibar=None, long_ok_action=None, long_up_action=None, long_down_action=None,
+                    long_ok_vod_action=None, long_up_vod_action=None, long_down_vod_action=None,
                     username="", password="", stream_auth=False, e2i_proxy_port=DEFAULT_E2I_PROXY_PORT,
                     backup_ip="", backup_web_port="80", backup_stream_port="8001",
                     backup_username="", backup_password="", backup_stream_auth=False,
@@ -11090,14 +11660,37 @@ class EnigmaTVApp(App):
             self.config_data["long_ok_action"] = normalize_long_ok_action(long_ok_action)
         elif "long_ok_action" not in self.config_data:
             self.config_data["long_ok_action"] = "hud"
+        if long_up_action is not None:
+            self.config_data["long_up_action"] = normalize_long_tv_action(long_up_action, default="off")
+        elif "long_up_action" not in self.config_data:
+            self.config_data["long_up_action"] = "off"
+        if long_down_action is not None:
+            self.config_data["long_down_action"] = normalize_long_tv_action(long_down_action, default="audio")
+        elif "long_down_action" not in self.config_data:
+            self.config_data["long_down_action"] = "audio"
+        if long_ok_vod_action is not None:
+            self.config_data["long_ok_vod_action"] = normalize_long_ok_vod_action(long_ok_vod_action)
+        elif "long_ok_vod_action" not in self.config_data:
+            self.config_data["long_ok_vod_action"] = "hud"
+        if long_up_vod_action is not None:
+            self.config_data["long_up_vod_action"] = normalize_long_vod_action(long_up_vod_action, default="off")
+        elif "long_up_vod_action" not in self.config_data:
+            self.config_data["long_up_vod_action"] = "off"
+        if long_down_vod_action is not None:
+            self.config_data["long_down_vod_action"] = normalize_long_vod_action(long_down_vod_action, default="audio")
+        elif "long_down_vod_action" not in self.config_data:
+            self.config_data["long_down_vod_action"] = "audio"
         if remote_mode is not None:
             self.config_data["remote_mode"] = remote_mode
         elif "remote_mode" not in self.config_data:
             self.config_data["remote_mode"] = "android"
+        km_base = "enigma2" if self.config_data.get("remote_mode") == "enigma2" else "android"
         if custom_keymap is not None:
-            self.config_data["custom_keymap"] = normalize_custom_keymap(custom_keymap)
+            self.config_data["custom_keymap"] = normalize_custom_keymap(custom_keymap, base_preset=km_base)
         elif "custom_keymap" not in self.config_data:
-            self.config_data["custom_keymap"] = dict(DEFAULT_CUSTOM_KEYMAP_ANDROID)
+            self.config_data["custom_keymap"] = dict(
+                DEFAULT_CUSTOM_KEYMAP_ENIGMA2 if km_base == "enigma2" else DEFAULT_CUSTOM_KEYMAP_ANDROID
+            )
         self._write_config_file()
 
 

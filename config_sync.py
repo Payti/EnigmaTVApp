@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v3.2 — Eksport i import ustawień + skórek użytkownika skin_userXX.json (JSON / QR / LAN).
+Enigma2 TV v3.4 — Eksport i import ustawień + skórek użytkownika skin_userXX.json (JSON / QR / LAN).
 
 Funkcje:
   - Atomowy eksport i import pełnej konfiguracji do/z pliku JSON (enigma_backup.json).
@@ -45,7 +45,7 @@ BACKUP_FILENAME = "enigma_backup.json"
 SKINS_BUNDLE_FILENAME = "enigma_skins_bundle.json"
 DEFAULT_LAN_PORT = 8765
 
-# Dozwolone klucze konfiguracji (zgodne z v2.5–v3.3)
+# Dozwolone klucze konfiguracji (zgodne z v2.5–v3.4)
 ALLOWED_CONFIG_KEYS = {
     "ip", "web_port", "stream_port", "username", "password", "stream_auth",
     "backup_ip", "backup_web_port", "backup_stream_port",
@@ -57,7 +57,9 @@ ALLOWED_CONFIG_KEYS = {
     "skin_id", "infobar_style", "infobar_picon_mode", "infobar_timeout",
     "hud_style", "hud_mode", "use_user_skin", "user_skin_slot",
     "zap_before_stream", "autostart_last_channel",
-    "quick_zap_minibar", "long_ok_action",
+    "quick_zap_minibar",
+    "long_ok_action", "long_up_action", "long_down_action",
+    "long_ok_vod_action", "long_up_vod_action", "long_down_vod_action",
     "last_sref", "last_bouquet_idx",
 }
 
@@ -438,7 +440,7 @@ def sanitize_imported_config(raw_obj):
 class ConfigBackupManager:
     """Obsługuje zapis/odczyt pliku enigma_backup.json, paczek skin_user*.json i import po LAN."""
 
-    def __init__(self, user_data_dir="", app_version="3.3"):
+    def __init__(self, user_data_dir="", app_version="3.4"):
         self.user_data_dir = user_data_dir or ""
         self.app_version = app_version
 
@@ -593,7 +595,7 @@ _WEB_UI_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Enigma2 TV v3.2 — Backup i transfer LAN (Ustawienia + Skórki)</title>
+<title>Enigma2 TV v3.4 — Backup i transfer LAN (Ustawienia + Skórki)</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
          background: #0b101b; color: #eef3fa; margin: 0; padding: 16px; }
@@ -628,7 +630,7 @@ _WEB_UI_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="card">
-    <h1>Enigma2 TV v3.2 — Kopia i transfer przez LAN</h1>
+    <h1>Enigma2 TV v3.4 — Kopia i transfer przez LAN</h1>
     <p>Pobierz lub wgraj ustawienia aplikacji (<b>enigma_backup.json</b>) oraz własne skórki użytkownika (<b>skin_user.json</b> i sloty <b>skin_user01.json – skin_user16.json</b> z parametrami Infobaru).</p>
     <a class="btn" href="/download">Pobierz enigma_backup.json</a>
     <a class="btn btn-purple" href="/skins/download-all">Pobierz wszystkie skórki (paczka JSON)</a>

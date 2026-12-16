@@ -7,9 +7,9 @@
 [![Last Commit](https://img.shields.io/github/last-commit/Payti/EnigmaTVApp?style=flat-square&label=Last%20Commit)](https://github.com/Payti/EnigmaTVApp/commits/main)
 [![License: All Rights Reserved](https://img.shields.io/badge/license-All%20Rights%20Reserved-red?style=flat-square)](#licencja-i-prawa-autorskie)
 
-Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera, oraz bezpośrednio z serwerem **NAS przez natywny klient NFSv3** (bez pośrednictwa dekodera). Odtwarzanie realizują dwa natywne silniki do wyboru w Ustawieniach: **LibVLC 3.6.0** oraz **ExoPlayer (AndroidX Media3 — tryb HW i Tunneled)** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu (**AFR 50/60 Hz**). Aplikacja obsługuje kanały **SD / HD / Full HD / 4K UHD** (w tym **HDR**, **Dolby Vision** i **Dolby Atmos** z natywną sygnalizacją na ekranie TV / Boxa), streamy IPTV z bukietów, **5 wbudowanych skórek wizualnych** (w tym bezramkową **`Frameless Glass`** + własne pliki `skin_user.json` oraz `skin_user01–16.json`), **6 niezależnych stylów dolnego Infobaru** (w tym **`E2TV ZZPicon`**, **`E2TV BIG Picon`**, **`E2TV MetrixHD`** i **`E2TV Frameless Glass`** z obsługą pikon `220×132`, panoramicznych **zzpikon `400×170`** oraz **BIG pikon `400×240`**), **Pełny i Mini HUD z sygnałem SAT, parametrami transpondera, statusem FTA/CA, pingiem dekoderów i NAS oraz wykresem bitrate 120 s**, **przeglądarkę nagrań (HDD/NAS), bezpośrednią przeglądarkę udziałów NAS (NFSv3) i menedżer timerów** oraz **eksport i import ustawień i skórek (JSON / QR / LAN)**.
+Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera, oraz bezpośrednio z serwerem **NAS przez natywny klient NFSv3** (bez pośrednictwa dekodera). Odtwarzanie realizują dwa natywne silniki do wyboru w Ustawieniach: **LibVLC 3.6.0** oraz **ExoPlayer (AndroidX Media3 — tryb HW i Tunneled)** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu (**AFR / Safe AFR 50/60/24 Hz**). Aplikacja obsługuje kanały **SD / HD / Full HD / 4K UHD** (w tym **HDR10 / HDR10+ / HLG / Dolby Vision** z konwersją **Profil 7 → Profil 8.1** w locie oraz **Dolby Atmos / DTS / TrueHD** passthrough z natywną sygnalizacją na ekranie TV / Boxa), streamy IPTV z bukietów, **5 wbudowanych skórek wizualnych** (w tym bezramkową **`Frameless Glass`** + własne pliki `skin_user.json` oraz `skin_user01–16.json`), **6 niezależnych stylów dolnego Infobaru** (w tym **`E2TV ZZPicon`**, **`E2TV BIG Picon`**, **`E2TV MetrixHD`** i **`E2TV Frameless Glass`** z obsługą pikon `220×132`, panoramicznych **zzpikon `400×170`** oraz **BIG pikon `400×240`**), **Pełny i Mini HUD z sygnałem SAT, parametrami transpondera, statusem FTA/CA, pingiem dekoderów i NAS oraz wykresem bitrate 120 s**, **przeglądarkę nagrań (HDD/NAS), bezpośrednią przeglądarkę udziałów NAS (NFSv3) i menedżer timerów** oraz **eksport i import ustawień i skórek (JSON / QR / LAN)**.
 
-Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
+Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**, **NVIDIA Shield TV 2017**.
 
 ---
 
@@ -109,21 +109,23 @@ Przetestowano na: **Xiaomi Mi Box 4K**, **Philips 65PUS8536 (Android TV 11)**.
 
 ---
 
-## Co nowego w v3.3
+## Co nowego w v3.4
 
-* **Natywny klient NFSv3 — bezpośrednie odtwarzanie z serwera NAS (bez dekodera):**
-  * Wbudowany, lekki klient **NFSv3** (`NfsV3Client` — ONC RPC v2 / XDR over TCP) w czystej Javie, bez zewnętrznych zależności, z obsługą `Portmap` (TCP/UDP 111), `MOUNTv3` oraz `NFSv3` (`LOOKUP`, `READ`, `READDIRPLUS`/`READDIR`, `FSINFO`).
-  * Natywny **`NfsDataSource`** dla **ExoPlayer (Media3 — HW i Tunneled)** oraz ultralekki lokalny most HTTP **`NfsHttpBridge`** (`127.0.0.1`, Range 206) dla **LibVLC 3.6**.
-  * **Konfiguracja i przeglądarka NAS:** nowe pola w Ustawieniach (IP serwera NAS, port NFS, ścieżka udziału z automatycznym listowaniem eksportów, UID/GID), pełny zapis i odtwarzanie w kopii zapasowej `enigma_backup.json` oraz bezpośrednia zakładka **NAS (NFS)** w przeglądarce nagrań z obsługą podkatalogów i zapamiętywaniem pozycji wznowienia.
-  * **Ping serwera NAS w Pełnym HUD:** w linii zdrowia strumienia obok opóźnień `PODST` i `ZAPAS` wyświetlany jest bieżący ping TCP serwera `NAS`.
-* **Wydajność Zero-GC pod ciężkie materiały 4K UHD (100+ Mbps):**
-  * 6-krotne potokowanie zapytań `NFSPROC3_READ` w oknie TCP, automatyczna adaptacja rozmiaru bloku (`chunkSize` do `256 KB`), pula buforów read-ahead (`18–36 MB`) bez alokacji GC w trakcie odtwarzania oraz 15-sekundowy cache uchwytów plików przyspieszający przewijanie.
-  * Rozszerzony bufor VOD w **ExoPlayer Media3** (`45–90 s`, `128–280 MB` zależnie od sterty JVM, segmenty `128 KB`, `backBuffer = 0 ms`) oraz pulowany `BufferedReadAheadDataSource` (`256 KB`) dla plików HTTP z dekodera. Przetestowane na materiale 4K HEVC `103,4 Mbps` (DJI Mavic Air 2) z transferem początkowym blisko `300 Mbps` po Wi-Fi 6.
-* **Ujednolicony pomiar bitrate i wykres 120 s w LibVLC (`TvVlcController`):**
-  * Zastąpiono szczytowe `inputBitrate` z VLC tym samym buforem kołowym (`24 × 250 ms`) co w ExoPlayerze: okno **`4 s`** dla kanałów SAT i plików VOD/NAS oraz **`6 s`** dla strumieni IPTV / HLS / E2iProxy.
-  * 64-bitowe zliczanie bajtów w `NfsHttpBridge` oraz zabezpieczenie 32-bitowego licznika `readBytes` przed przekręceniem przy długich filmach 4K (> 2 GB).
-* **Poprawki interfejsu:**
-  * Komunikaty i okna dialogowe NAS na liście kanałów nie nachodzą na aktywne okno podglądu PIP.
+* **Konwersja Dolby Vision Profil 7 → Profil 8.1 w locie (`ExoPlayer Media3`):**
+  * Zgodny bit-w-bit konwerter RPU (ETSI GS CCM 001 / `dovi_tool -m 2`, z pełnym wsparciem metadanych **DM v1** oraz **CMv4.0**) wraz z usuwaniem warstwy rozszerzającej EL (NAL 63) dla remuxów UHD Blu-Ray Profilu 7.
+  * Na telewizorach **Philips / MediaTek** konwersja P7 → P8.1 uruchamia się automatycznie już w trybie **`Auto`**, odpalając natywne **Dolby Vision** od razu przy starcie filmu bez wchodzenia w menu.
+  * Świeży reset `SurfaceView` przy przełączaniu trybów w zakładce **`WIDEO (DV/HDR)`** (`Auto` ↔ `Wymuś DV` ↔ `Wymuś HDR10`) eliminuje blokowanie potoku tunelowanego w MediaTek DV HAL i zapewnia przełączenie trybu za pierwszym razem.
+* **Inteligentna obsługa HDR dopasowana do sprzętu (`Display.HdrCapabilities`):**
+  * Automatyczny fallback hybrydowych plików **DV P7/P8** oraz **HDR10+** do czystego **HDR10** na urządzeniach bez sprzętowego wsparcia DV / HDR10+ (np. **NVIDIA Shield TV 2017**).
+  * Czytelne oznaczenie **`HLG (SDR)`** dla kanałów satelitarnych HLG na sprzęcie bez sprzętowego wyjścia HLG (np. NVIDIA Shield TV), przy zachowaniu pełnego `HLG` na telewizorach wspierających HLG (np. Philips OLED).
+  * Poprawiona obsługa plakietki **`HDR10+`** na telewizorach Philips Android TV 11.
+* **Zaawansowany Passthrough Audio i Safe AFR w `LibVLC 3.6`:**
+  * Sonda EDID + `AudioTrack.isDirectPlaybackSupported` (API 29+) z trzema trybami w menu **`AUDIO`**: **`Auto ARC (AC3 / E-AC3 / DTS Core)`**, **`HD Bitstream (eARC: +DTS-HD / TrueHD)`** oraz **`PCM (dekodowanie SW)`** — pełny passthrough Dolby Atmos (`E-AC3 JOC` 192 kHz), DTS i AC3 na TV oraz boxach Android TV.
+  * **Safe AFR** — bezpieczne zatrzymanie `AudioTrack` przed przełączeniem odświeżania HDMI (`23.976 / 24 / 50 / 60 Hz`) i wznowienie po ponownym podpięciu EDID (eliminuje błędy audio przy zmianie Hz na NVIDIA Shield TV).
+  * Sonda **Media3** dla plików VOD w LibVLC (dokładne etykiety ścieżek audio/napisów, detekcja `Dolby Atmos`, `HDR10+`, `Dolby Vision`, stabilny odczyt `FPS` z `Format.frameRate` / mediany PTS oraz automatyczne wznowienie po Safe AFR) i mostek `TsLiveSniffer` dla kanałów SAT (żywe PMT/CA, HLG/HDR i Atmos).
+* **Rozszerzona obsługa pilota i zaktualizowane grafiki aplikacji:**
+  * Wsparcie dla długiego przytrzymania **`Long-OK`**, **`Long-UP`** i **`Long-DOWN`** w `PythonActivity` z automatycznym obejściem przy otwartym menu ścieżek Audio / Napisów / Wideo.
+  * Zaktualizowany baner Android TV (`banner.png`) oraz ekran startowy (`presplash.png`) z oznaczeniem **`SAT • IPTV • EPG • NAS`**.
 
 ---
 
@@ -221,7 +223,19 @@ Po wgraniu pliku przez ADB:
 - Kolory można podawać w formacie `#RRGGBB` lub `#RRGGBBAA` (z kanałem przezroczystości).
 
 <details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v3.2)</strong></summary>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v3.3)</strong></summary>
+
+### v3.3
+* **Natywny klient NFSv3 — bezpośrednie odtwarzanie z serwera NAS (bez dekodera):**
+  * Wbudowany, lekki klient **NFSv3** (`NfsV3Client` — ONC RPC v2 / XDR over TCP) w czystej Javie, bez zewnętrznych zależności, z obsługą `Portmap` (TCP/UDP 111), `MOUNTv3` oraz `NFSv3` (`LOOKUP`, `READ`, `READDIRPLUS`/`READDIR`, `FSINFO`).
+  * Natywny **`NfsDataSource`** dla **ExoPlayer (Media3 — HW i Tunneled)** oraz ultralekki lokalny most HTTP **`NfsHttpBridge`** (`127.0.0.1`, Range 206) dla **LibVLC 3.6**.
+  * **Konfiguracja i przeglądarka NAS:** nowe pola w Ustawieniach (IP serwera NAS, port NFS, ścieżka udziału z automatycznym listowaniem eksportów, UID/GID), pełny zapis i odtwarzanie w kopii zapasowej `enigma_backup.json` oraz bezpośrednia zakładka **NAS (NFS)** w przeglądarce nagrań z obsługą podkatalogów i zapamiętywaniem pozycji wznowienia.
+  * **Ping serwera NAS w Pełnym HUD:** w linii zdrowia strumienia obok opóźnień `PODST` i `ZAPAS` wyświetlany jest bieżący ping TCP serwera `NAS`.
+* **Wydajność Zero-GC pod ciężkie materiały 4K UHD (100+ Mbps):**
+  * 6-krotne potokowanie zapytań `NFSPROC3_READ` w oknie TCP, automatyczna adaptacja rozmiaru bloku (`chunkSize` do `256 KB`), pula buforów read-ahead (`18–36 MB`) bez alokacji GC w trakcie odtwarzania oraz 15-sekundowy cache uchwytów plików przyspieszający przewijanie.
+  * Rozszerzony bufor VOD w **ExoPlayer Media3** (`45–90 s`, `128–280 MB` zależnie od sterty JVM, segmenty `128 KB`, `backBuffer = 0 ms`) oraz pulowany `BufferedReadAheadDataSource` (`256 KB`) dla plików HTTP z dekodera.
+* **Ujednolicony pomiar bitrate i wykres 120 s w LibVLC (`TvVlcController`):** bufor kołowy `24 × 250 ms` (`4 s` SAT/VOD, `6 s` IPTV/HLS) oraz 64-bitowe zliczanie bajtów w `NfsHttpBridge`.
+* **Poprawki interfejsu:** komunikaty i okna dialogowe NAS na liście kanałów nie nachodzą na aktywne okno podglądu PIP.
 
 ### v3.2
 * **Rozbudowana obsługa plików VOD z NAS / dysku dekodera (`MKV`, `MP4`, `AVI`, `XviD`, `DivX`, `TS`):**
@@ -333,9 +347,9 @@ Po wgraniu pliku przez ADB:
 - **Kontrola tunera, szybki zapping i Recall** — opcjonalne zapowanie tunera przed streamem (`/api/zap` dla odbiorników 1-głowicowych), autostart ostatniego kanału na pełnym ekranie, dyskretny mini-infobar przy przełączaniu `CH±`, zapping numeryczny (`1`–`9`), powrót na poprzedni kanał (`0` / `LAST_CH`) oraz konfigurowalna akcja długiego przytrzymania `OK`.
 - **Eksport i import ustawień i skórek (JSON / Kod QR / Serwer LAN)** — kopia zapasowa do pliku `enigma_backup.json` (w tym konfiguracja NAS NFSv3), tymczasowy serwer WWW z kodem QR do pobierania i wgrywania ustawień oraz skórek `skin_user01–16.json` (i paczek `enigma_skins_bundle.json`) z telefonu/PC oraz bezpośrednie klonowanie konfiguracji i skórek między telewizorami/boxami w sieci LAN.
 - **Przeglądarka nagrań (HDD / NAS) i Menedżer Timerów** — przeglądanie katalogów i wolnego miejsca na dysku dekodera, bezpośrednia zakładka udziałów NAS (NFSv3), wyświetlanie pikon stacji przy nagraniach i timerach, odtwarzanie nagrań i plików VOD z zapamiętywaniem pozycji wznowienia, pauza i przewijanie (`±30 s` / `±5 min`), zarządzanie timerami, planowanie nagrań REC/ZAP z marginesami z poziomu EPG oraz szybkie przełączanie widoku między dekoderem podstawowym i zapasowym.
-- **Dwa silniki wideo do wyboru (`LibVLC 3.6` oraz `ExoPlayer Media3 HW / Tunneled`)** — przełączane bezpośrednio z pilota w Ustawieniach, z dekoderem audio FFmpeg (AC3, E-AC3, DTS, MP2) oraz pełną obsługą sprzętowego dekodowania wideo.
-- **Obsługa HDR, Dolby Vision i Dolby Atmos (z przełączaniem w locie)** — natywna obsługa **HDR10 / HLG / Dolby Vision** oraz **Dolby Atmos** (`E-AC3 JOC` i `TrueHD Atmos`) z odznakami w Infobarze i HUD, a dla hybrydowych plików MKV dodatkowo wybór **`Dolby Vision` ↔ `HDR10`** (zakładka `WIDEO (DV/HDR)`) oraz trybu audio **`Auto (Passthrough / Atmos)` ↔ `PCM (FFmpeg)`**.
-- **Płynne odtwarzanie na `SurfaceView` i Auto Frame Rate (AFR 50/60 Hz)** — bezpośredni tor wideo do sprzętowego kompozytora `SurfaceFlinger` (VSync), tryby `Wyłączony` / `Auto (50/60/24 Hz)` / `Wymuś 50 Hz (SAT/Sport)` z obsługą `Display.Mode` (np. Mi Box 4K) oraz `Surface.setFrameRate()` na Android TV 11+ (np. Philips TV).
+- **Dwa silniki wideo do wyboru (`LibVLC 3.6` oraz `ExoPlayer Media3 HW / Tunneled`)** — przełączane bezpośrednio z pilota w Ustawieniach, z dekoderem audio FFmpeg (AC3, E-AC3, DTS, MP2) oraz pełną obsługą passthrough HDMI/ARC/eARC (`Auto ARC`, `HD Bitstream`, `PCM`).
+- **Obsługa HDR10 / HDR10+ / HLG / Dolby Vision (P7 → P8.1) i Dolby Atmos** — natywna obsługa wszystkich formatów HDR z automatyczną konwersją **Dolby Vision Profil 7 → Profil 8.1** na TV Philips/MediaTek, automatycznym fallbackiem do **HDR10** na sprzęcie bez DV (np. NVIDIA Shield TV 2017), wyborem **`Auto` / `Wymuś DV` / `Wymuś HDR10`** (zakładka `WIDEO (DV/HDR)`) oraz wykrywaniem **Dolby Atmos** (`E-AC3 JOC` i `TrueHD Atmos`).
+- **Płynne odtwarzanie na `SurfaceView` i Auto Frame Rate (AFR / Safe AFR)** — bezpośredni tor wideo do sprzętowego kompozytora `SurfaceFlinger` (VSync), tryby `Wyłączony` / `Auto (50/60/24 Hz)` / `Wymuś 50 Hz (SAT/Sport)` z obsługą `Display.Mode` (np. Shield TV / Mi Box 4K) oraz `Surface.setFrameRate()` na Android TV 11+ (np. Philips TV).
 - **Konwersja 25i → 50p (deinterlace) z ochroną 4K UHD** — cztery tryby do wyboru w Ustawieniach dla LibVLC (*Wyłączony*, *50p Yadif 2x*, *50p Linear*, *50p Bob*) zwiększające płynność kanałów z przeplotem (`1080i`), z automatycznym zachowaniem pełnego trybu `HW` dla kanałów 4K UHD.
 - **Trzy tryby sterowania pilotem** — *Android (domyślny)*, *Enigma2 (jak w dekoderze)* oraz *Własne (konfiguracja klawiszy)* z uczeniem przycisków pilota i zapisem ustawień.
 - **Dekoder zapasowy (Failover) z własną konfiguracją** — opcjonalny drugi tuner Enigma2 z niezależnymi portami (`OpenWebif`, `strumień`) i danymi logowania (`HTTP Basic Auth` + autoryzacja strumienia). Przy błędzie startu, zerwaniu strumienia w trakcie oglądania lub braku odpowiedzi dekodera podstawowego aplikacja automatycznie przełącza strumień (pełny ekran i PIP), ładowanie bukietów, pikon/zzpikon/BIG pikon oraz pełny przewodnik EPG na dekoder zapasowy.
@@ -381,7 +395,7 @@ Po wgraniu pliku przez ADB:
 | | `PLAY / PAUSE` | Pauza / wznowienie odtwarzania |
 | | `◄` / `►` | Przewijanie `-30 s` / `+30 s` |
 | | `▲` / `▼` | Przewijanie `+5 min` / `-5 min` |
-| | `AUDIO` / **Żółty** / `SUB` / `INFO` | Audio (`Auto`/`PCM`), Napisy, Wideo (`DV`/`HDR10`), Włącz / Wyłącz HUD |
+| | `AUDIO` / **Żółty** / `SUB` / `INFO` | Audio (`Auto`/`HD`/`PCM`), Napisy, Wideo (`DV`/`HDR10`), Włącz / Wyłącz HUD |
 | | `Wstecz` / `STOP` | Zapis pozycji wznowienia i powrót do listy nagrań / NAS |
 
 ### Tryb `Enigma2` (jak w dekoderze)
@@ -475,14 +489,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.3-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.4-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.3-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.4-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -495,7 +509,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.3-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.4-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 

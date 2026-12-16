@@ -4,15 +4,24 @@ from pathlib import Path
 
 
 TV_KEY_FIELDS = """
-    // TV_KEY_FIELDS_V27_BEGIN
+    // TV_KEY_FIELDS_V34C_BEGIN
     public static final int TV_KEY_LONG_OK = 10023;
+    public static final int TV_KEY_LONG_UP = 10019;
+    public static final int TV_KEY_LONG_DOWN = 10020;
     private static final java.util.concurrent.ConcurrentLinkedQueue<Integer> tvKeyQueue =
             new java.util.concurrent.ConcurrentLinkedQueue<Integer>();
     private static volatile boolean tvKeyCaptureMode = false;
+    private static volatile boolean tvTrackMenuBypass = false;
     private static volatile boolean tvLongOkEnabled = false;
     private static volatile boolean tvOkDownActive = false;
     private static volatile boolean tvOkLongFired = false;
     private static volatile int tvOkPendingKeyCode = android.view.KeyEvent.KEYCODE_DPAD_CENTER;
+    private static volatile boolean tvLongUpEnabled = false;
+    private static volatile boolean tvUpDownActive = false;
+    private static volatile boolean tvUpLongFired = false;
+    private static volatile boolean tvLongDownEnabled = false;
+    private static volatile boolean tvDownDownActive = false;
+    private static volatile boolean tvDownLongFired = false;
     private static final android.os.Handler tvLongOkHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private static final Runnable tvLongOkRunnable = new Runnable() {
@@ -25,6 +34,26 @@ TV_KEY_FIELDS = """
             }
         }
     };
+    private static final Runnable tvLongUpRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (tvUpDownActive && !tvUpLongFired) {
+                tvUpLongFired = true;
+                tvUpDownActive = false;
+                tvKeyQueue.offer(TV_KEY_LONG_UP);
+            }
+        }
+    };
+    private static final Runnable tvLongDownRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (tvDownDownActive && !tvDownLongFired) {
+                tvDownLongFired = true;
+                tvDownDownActive = false;
+                tvKeyQueue.offer(TV_KEY_LONG_DOWN);
+            }
+        }
+    };
     private static final java.util.Set<Integer> customTvKeys =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Integer, Boolean>());
 
@@ -33,22 +62,78 @@ TV_KEY_FIELDS = """
         return v == null ? -1 : v.intValue();
     }
 
+    private static void resetAllLongPressStates() {
+        tvOkDownActive = false;
+        tvOkLongFired = false;
+        tvUpDownActive = false;
+        tvUpLongFired = false;
+        tvDownDownActive = false;
+        tvDownLongFired = false;
+        tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
+        tvLongOkHandler.removeCallbacks(tvLongUpRunnable);
+        tvLongOkHandler.removeCallbacks(tvLongDownRunnable);
+    }
+
+    private static boolean isAnyTrackMenuOpen() {
+        try {
+            if (TvVlcController.isTrackMenuOpen()) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (TvExoController.isTrackMenuOpen()) return true;
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public static void setTvTrackMenuBypass(boolean open) {
+        tvTrackMenuBypass = open;
+        if (open) {
+            tvOkDownActive = false;
+            tvUpDownActive = false;
+            tvDownDownActive = false;
+            tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
+            tvLongOkHandler.removeCallbacks(tvLongUpRunnable);
+            tvLongOkHandler.removeCallbacks(tvLongDownRunnable);
+        } else {
+            tvOkLongFired = false;
+            tvUpLongFired = false;
+            tvDownLongFired = false;
+        }
+    }
+
     public static void setTvKeyCaptureMode(boolean enabled) {
         tvKeyCaptureMode = enabled;
         if (enabled) {
-            tvOkDownActive = false;
-            tvOkLongFired = false;
-            tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
+            resetAllLongPressStates();
         }
     }
 
     public static void setTvLongOkEnabled(boolean enabled) {
         tvLongOkEnabled = enabled;
-        if (!enabled) {
-            tvOkDownActive = false;
-            tvOkLongFired = false;
-            tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
-        }
+        tvTrackMenuBypass = false;
+        tvOkDownActive = false;
+        tvOkLongFired = false;
+        tvLongOkHandler.removeCallbacks(tvLongOkRunnable);
+        android.util.Log.i("TvKeyDispatch", "setTvLongOkEnabled=" + enabled);
+    }
+
+    public static void setTvLongUpEnabled(boolean enabled) {
+        tvLongUpEnabled = enabled;
+        tvTrackMenuBypass = false;
+        tvUpDownActive = false;
+        tvUpLongFired = false;
+        tvLongOkHandler.removeCallbacks(tvLongUpRunnable);
+        android.util.Log.i("TvKeyDispatch", "setTvLongUpEnabled=" + enabled);
+    }
+
+    public static void setTvLongDownEnabled(boolean enabled) {
+        tvLongDownEnabled = enabled;
+        tvTrackMenuBypass = false;
+        tvDownDownActive = false;
+        tvDownLongFired = false;
+        tvLongOkHandler.removeCallbacks(tvLongDownRunnable);
+        android.util.Log.i("TvKeyDispatch", "setTvLongDownEnabled=" + enabled);
     }
 
     public static void setCustomTvKeys(String csv) {
@@ -149,11 +234,11 @@ TV_KEY_FIELDS = """
                 return false;
         }
     }
-    // TV_KEY_FIELDS_V27_END
+    // TV_KEY_FIELDS_V34C_END
 """
 
 TV_DISPATCH_BODY = """
-        // TV_DISPATCH_V27_BEGIN
+        // TV_DISPATCH_V34C_BEGIN
         int _tvKc = event.getKeyCode();
         if (tvKeyCaptureMode && !isSystemReservedKey(_tvKc)) {
             if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -161,7 +246,32 @@ TV_DISPATCH_BODY = """
             }
             return true;
         }
-        if (tvLongOkEnabled && isOkKeyCode(_tvKc)) {
+        boolean _trackOpen = isAnyTrackMenuOpen();
+        if (_trackOpen) {
+            int _act = event.getAction();
+            if (tvOkLongFired && isOkKeyCode(_tvKc)) {
+                if (_act == android.view.KeyEvent.ACTION_UP) {
+                    tvOkLongFired = false;
+                    tvOkDownActive = false;
+                }
+                return true;
+            }
+            if (tvUpLongFired && _tvKc == android.view.KeyEvent.KEYCODE_DPAD_UP) {
+                if (_act == android.view.KeyEvent.ACTION_UP) {
+                    tvUpLongFired = false;
+                    tvUpDownActive = false;
+                }
+                return true;
+            }
+            if (tvDownLongFired && _tvKc == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (_act == android.view.KeyEvent.ACTION_UP) {
+                    tvDownLongFired = false;
+                    tvDownDownActive = false;
+                }
+                return true;
+            }
+        }
+        if (!_trackOpen && tvLongOkEnabled && isOkKeyCode(_tvKc)) {
             int _act = event.getAction();
             if (_act == android.view.KeyEvent.ACTION_DOWN) {
                 if (event.getRepeatCount() == 0) {
@@ -183,6 +293,48 @@ TV_DISPATCH_BODY = """
             }
             return true;
         }
+        if (!_trackOpen && tvLongUpEnabled && _tvKc == android.view.KeyEvent.KEYCODE_DPAD_UP) {
+            int _act = event.getAction();
+            if (_act == android.view.KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0) {
+                    tvUpDownActive = true;
+                    tvUpLongFired = false;
+                    tvLongOkHandler.removeCallbacks(tvLongUpRunnable);
+                    tvLongOkHandler.postDelayed(tvLongUpRunnable, 550L);
+                }
+            } else if (_act == android.view.KeyEvent.ACTION_UP) {
+                tvLongOkHandler.removeCallbacks(tvLongUpRunnable);
+                if (tvUpDownActive && !tvUpLongFired) {
+                    tvUpDownActive = false;
+                    tvKeyQueue.offer(android.view.KeyEvent.KEYCODE_DPAD_UP);
+                } else {
+                    tvUpDownActive = false;
+                    tvUpLongFired = false;
+                }
+            }
+            return true;
+        }
+        if (!_trackOpen && tvLongDownEnabled && _tvKc == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+            int _act = event.getAction();
+            if (_act == android.view.KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0) {
+                    tvDownDownActive = true;
+                    tvDownLongFired = false;
+                    tvLongOkHandler.removeCallbacks(tvLongDownRunnable);
+                    tvLongOkHandler.postDelayed(tvLongDownRunnable, 550L);
+                }
+            } else if (_act == android.view.KeyEvent.ACTION_UP) {
+                tvLongOkHandler.removeCallbacks(tvLongDownRunnable);
+                if (tvDownDownActive && !tvDownLongFired) {
+                    tvDownDownActive = false;
+                    tvKeyQueue.offer(android.view.KeyEvent.KEYCODE_DPAD_DOWN);
+                } else {
+                    tvDownDownActive = false;
+                    tvDownLongFired = false;
+                }
+            }
+            return true;
+        }
         if (isTvNavKey(_tvKc)) {
             if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
                 boolean _allowRep = (_tvKc == android.view.KeyEvent.KEYCODE_DPAD_UP
@@ -196,20 +348,30 @@ TV_DISPATCH_BODY = """
             }
             return true;
         }
-        // TV_DISPATCH_V27_END
+        // TV_DISPATCH_V34C_END
 """
 
 TV_VLC_CONTROLLER_JAVA = r"""package org.kivy.android;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -219,6 +381,7 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
+import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
@@ -245,7 +408,26 @@ import org.videolan.libvlc.MediaPlayer;
 import org.videolan.libvlc.interfaces.IMedia;
 import org.videolan.libvlc.interfaces.IVLCVout;
 
+import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
+import androidx.media3.common.DataReader;
+import androidx.media3.common.Format;
+import androidx.media3.common.util.ParsableByteArray;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.extractor.DefaultExtractorInput;
+import androidx.media3.extractor.DefaultExtractorsFactory;
+import androidx.media3.extractor.Extractor;
+import androidx.media3.extractor.ExtractorInput;
+import androidx.media3.extractor.ExtractorOutput;
+import androidx.media3.extractor.PositionHolder;
+import androidx.media3.extractor.SeekMap;
+import androidx.media3.extractor.TrackOutput;
+
+import java.io.EOFException;
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -258,6 +440,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 public class TvVlcController {
     private static final String TAG = "TvVlcController";
@@ -405,9 +590,27 @@ public class TvVlcController {
         }
     }
 
+    private static class ProbedTrack {
+        final int type;
+        volatile String label = "";
+        volatile String language = "";
+        volatile String codec = "";
+        volatile int channels = 0;
+        volatile int bitrate = 0;
+        volatile boolean isAtmos = false;
+
+        ProbedTrack(int type) {
+            this.type = type;
+        }
+    }
+
     private static LibVLC libVlc;
     private static MediaPlayer mediaPlayer;
+    private static FrameLayout videoContainer;
     private static SurfaceView videoView;
+    private static SurfaceView subtitlesView;
+    private static volatile int boxW = 0;
+    private static volatile int boxH = 0;
 
     // Infobar Enigma2 (natywny Android overlay nad SurfaceView)
     private static LinearLayout infobar;
@@ -444,6 +647,16 @@ public class TvVlcController {
     private static volatile int pendingCustomAudioId = -1;
     private static int trackTab = 0;      // 0 = Audio, 1 = Napisy
     private static int trackSelIdx = 0;
+    private static volatile String audioOutputMode = "auto";      // "auto" (ARC: AC3/E-AC3/DTS) | "hd" (eARC: +DTS-HD/TrueHD) | "pcm"
+    private static volatile String currentStreamAudioMode = "";
+    private static volatile int pendingRestoreAudioTrack = -2;
+    private static volatile int pendingRestoreSubTrack = -2;
+    private static volatile List<ProbedTrack> probedAudioTracks = Collections.emptyList();
+    private static volatile List<ProbedTrack> probedSubTracks = Collections.emptyList();
+    private static volatile String probedVideoHdrTag = "";
+    private static volatile double probedVideoFps = 0.0;
+    private static volatile boolean vodProbeCompleted = false;
+    private static volatile DataSource activeProbeDataSource = null;
 
     // Lekki górny toast (potwierdzenie zmiany audio/napisów/głośności)
     private static TextView topPill;
@@ -550,6 +763,20 @@ public class TvVlcController {
 
     private static volatile String lastHdrTag = "";
     private static volatile String lastAtmosTag = "";
+    private static volatile String sniffedHdrTag = "";
+    private static volatile String sniffedAtmosTag = "";
+    private static volatile boolean sniffedBt2020 = false;
+    private static volatile boolean sniffedSdrConfirmed = false;
+    private static volatile boolean currentStreamHasDv = false;
+    private static volatile boolean currentStreamHasHdr10Plus = false;
+    private static volatile int currentStreamDvProfile = -1;
+    private static volatile String streamPmtInfo = "";
+    private static volatile boolean displayHdrCapsKnown = false;
+    private static volatile boolean displaySupportsDv = false;
+    private static volatile boolean displaySupportsHlg = false;
+    private static volatile boolean displaySupportsHdr10 = false;
+    private static volatile boolean displaySupportsHdr10Plus = false;
+    private static volatile String lastDisplayHdrCapsSig = "";
     private static volatile float lastBitrateMbps = 0f;
 
     // Ujednolicony pomiar bitrate w oknie przesuwnym (jak TvExoController: 4 s SAT/pliki, 6 s IPTV/HLS)
@@ -628,6 +855,36 @@ public class TvVlcController {
     private static volatile boolean autoRefreshRate = true;
     private static volatile int appliedDisplayModeId = 0;
     private static volatile float appliedSurfaceFrameRate = 0f;
+    private static volatile boolean hdmiPlugReceiverRegistered = false;
+    private static volatile boolean hdmiAudioPlugged = true;
+    private static volatile int[] lastPlugEncodings = null;
+    private static volatile boolean afrWaitingForHdmi = false;
+    private static volatile boolean afrSawHdmiUnplug = false;
+    private static volatile int afrPendingGen = 0;
+    private static volatile String afrPendingUrl = "";
+    private static volatile boolean afrPendingDeint = false;
+    private static volatile long afrPendingResumeMs = 0L;
+    private static volatile boolean forceReopenOnce = false;
+    private static volatile CountDownLatch activeCleanupLatch = null;
+
+    private static final View.OnLayoutChangeListener videoLayoutChangeListener =
+            new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View v, int l, int t, int r, int b,
+                                           int ol, int ot, int or, int ob) {
+                    int w = r - l;
+                    int h = b - t;
+                    if (w > 1 && h > 1 && mediaPlayer != null) {
+                        try {
+                            IVLCVout vout = mediaPlayer.getVLCVout();
+                            if (vout.areViewsAttached()) {
+                                vout.setWindowSize(w, h);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            };
 
     private static volatile String currentUrl = "";
     private static volatile String lastStatus = "";
@@ -697,6 +954,65 @@ public class TvVlcController {
         }
     };
 
+    private static final Runnable afrResumeRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!afrWaitingForHdmi) {
+                return;
+            }
+            afrWaitingForHdmi = false;
+            afrSawHdmiUnplug = false;
+            if (afrPendingGen != playbackGen || !active
+                    || afrPendingUrl == null || afrPendingUrl.isEmpty()) {
+                return;
+            }
+            final String resumeUrl = afrPendingUrl;
+            final boolean resumeDeint = afrPendingDeint;
+            final long resumePos = afrPendingResumeMs;
+            afrPendingUrl = "";
+            afrPendingResumeMs = 0L;
+            if (vodMode && resumePos >= 1000L) {
+                pendingSeekMs = resumePos;
+            }
+            forceReopenOnce = true;
+            Log.i(TAG, "Safe AFR HDMI settled -> resuming playback (vodSeekMs=" + pendingSeekMs + ")");
+            playWithOptions(resumeUrl, 0.0, 0.0, 1.0, 1.0, true, resumeDeint);
+        }
+    };
+
+    private static final BroadcastReceiver hdmiPlugReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !AudioManager.ACTION_HDMI_AUDIO_PLUG.equals(intent.getAction())) {
+                return;
+            }
+            int st = intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1);
+            int[] encs = intent.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS);
+            if (st == 0) {
+                hdmiAudioPlugged = false;
+                if (afrWaitingForHdmi) {
+                    afrSawHdmiUnplug = true;
+                    // Wydłuż timeout bezpieczeństwa, żeby nie wznowić w trakcie luki bez HDMI
+                    uiHandler.removeCallbacks(afrResumeRunnable);
+                    uiHandler.postDelayed(afrResumeRunnable, 2200L);
+                }
+                Log.i(TAG, "HDMI audio plug -> UNPLUGGED (afrWait=" + afrWaitingForHdmi + ")");
+            } else if (st == 1) {
+                hdmiAudioPlugged = true;
+                if (encs != null && encs.length > 0) {
+                    lastPlugEncodings = encs;
+                }
+                Log.i(TAG, "HDMI audio plug -> PLUGGED encs=" + Arrays.toString(encs)
+                        + " (afrWait=" + afrWaitingForHdmi + ", sawUnplug=" + afrSawHdmiUnplug + ")");
+                if (afrWaitingForHdmi && afrSawHdmiUnplug) {
+                    uiHandler.removeCallbacks(afrResumeRunnable);
+                    // 450 ms marginesu po podpięciu HDMI na zakończenie sondowania EDID przez AudioPolicyManager
+                    uiHandler.postDelayed(afrResumeRunnable, 450L);
+                }
+            }
+        }
+    };
+
     private static final IVLCVout.OnNewVideoLayoutListener videoLayoutListener =
             new IVLCVout.OnNewVideoLayoutListener() {
                 @Override
@@ -729,6 +1045,9 @@ public class TvVlcController {
                                     playWithOptions(uSnap, 0.0, 0.0, 1.0, 1.0, true, false);
                                     showTopPillUi("4K UHD: pełny tryb HW (bez deinterlace)", 3000);
                                     return;
+                                }
+                                if (active) {
+                                    updateVideoSurfaceLayoutUi();
                                 }
                                 if (active && inFullscreen) {
                                     applyRefreshRateSyncUi(getActivity());
@@ -792,6 +1111,9 @@ public class TvVlcController {
                         uiHandler.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (gen != playbackGen || !active || afrWaitingForHdmi) {
+                                    return;
+                                }
                                 if (pendingSeekMs > 0L && mediaPlayer != null) {
                                     final long targetMs = pendingSeekMs;
                                     pendingSeekMs = -1L;
@@ -801,8 +1123,59 @@ public class TvVlcController {
                                     } catch (Throwable ignored) {
                                     }
                                 }
+                                if (mediaPlayer != null && pendingRestoreAudioTrack != -2) {
+                                    try {
+                                        int wantAud = pendingRestoreAudioTrack;
+                                        int curA = mediaPlayer.getAudioTrack();
+                                        if (curA == wantAud) {
+                                            pendingRestoreAudioTrack = -2;
+                                        } else if (wantAud == -1) {
+                                            mediaPlayer.setAudioTrack(-1);
+                                            pendingRestoreAudioTrack = -2;
+                                        } else {
+                                            MediaPlayer.TrackDescription[] aList = mediaPlayer.getAudioTracks();
+                                            if (aList != null) {
+                                                for (MediaPlayer.TrackDescription td : aList) {
+                                                    if (td != null && td.id == wantAud) {
+                                                        mediaPlayer.setAudioTrack(wantAud);
+                                                        pendingRestoreAudioTrack = -2;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                                if (mediaPlayer != null && pendingRestoreSubTrack != -2) {
+                                    try {
+                                        int wantSub = pendingRestoreSubTrack;
+                                        int curS = mediaPlayer.getSpuTrack();
+                                        if (curS == wantSub) {
+                                            pendingRestoreSubTrack = -2;
+                                        } else if (wantSub == -1) {
+                                            mediaPlayer.setSpuTrack(-1);
+                                            pendingRestoreSubTrack = -2;
+                                        } else {
+                                            MediaPlayer.TrackDescription[] sList = mediaPlayer.getSpuTracks();
+                                            if (sList != null) {
+                                                for (MediaPlayer.TrackDescription td : sList) {
+                                                    if (td != null && td.id == wantSub) {
+                                                        mediaPlayer.setSpuTrack(wantSub);
+                                                        pendingRestoreSubTrack = -2;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
                                 if (active && inFullscreen) {
                                     applyRefreshRateSyncUi(getActivity());
+                                    if (afrWaitingForHdmi) {
+                                        return;
+                                    }
                                     syncTopHudVisibilityUi();
                                 }
                                 if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
@@ -884,7 +1257,7 @@ public class TvVlcController {
     }
 
     public static String getStreamPmtInfo() {
-        return "";
+        return streamPmtInfo == null ? "" : streamPmtInfo;
     }
 
     public static boolean isActive() {
@@ -893,6 +1266,14 @@ public class TvVlcController {
 
     public static boolean isTrackMenuOpen() {
         return trackMenuOpen;
+    }
+
+    private static void setTrackMenuOpenState(boolean open) {
+        trackMenuOpen = open;
+        try {
+            PythonActivity.setTvTrackMenuBypass(open);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void setDeinterlaceMode(final String mode) {
@@ -906,6 +1287,21 @@ public class TvVlcController {
 
     public static String getDeinterlaceMode() {
         return deinterlaceMode;
+    }
+
+    public static void setAudioOutputMode(final String mode) {
+        if ("pcm".equalsIgnoreCase(mode)) {
+            audioOutputMode = "pcm";
+        } else if ("hd".equalsIgnoreCase(mode)) {
+            audioOutputMode = "hd";
+        } else {
+            audioOutputMode = "auto";
+        }
+        Log.i(TAG, "setAudioOutputMode: " + audioOutputMode);
+    }
+
+    public static String getAudioOutputMode() {
+        return audioOutputMode;
     }
 
     public static void setAutoRefreshRate(final boolean enabled) {
@@ -1553,7 +1949,15 @@ public class TvVlcController {
                             ? copy[vlcFpsRingCount / 2]
                             : (copy[(vlcFpsRingCount / 2) - 1] + copy[vlcFpsRingCount / 2]) * 0.5;
                     double snapped = snapStandardFps(med);
-                    if (snapped > 1.0) {
+                    boolean isStd = Math.abs(snapped - 23.976) < 0.01
+                            || Math.abs(snapped - 24.0) < 0.01
+                            || Math.abs(snapped - 25.0) < 0.01
+                            || Math.abs(snapped - 29.97) < 0.01
+                            || Math.abs(snapped - 30.0) < 0.01
+                            || Math.abs(snapped - 50.0) < 0.01
+                            || Math.abs(snapped - 59.94) < 0.01
+                            || Math.abs(snapped - 60.0) < 0.01;
+                    if (snapped > 1.0 && (isStd || vlcFpsRingCount >= 3)) {
                         measuredVideoFps = snapped;
                     }
                 }
@@ -1563,6 +1967,7 @@ public class TvVlcController {
 
     private static double getDetectedVideoFps() {
         if (lastVideoFps > 1.0 && lastVideoFps < 240.0) return lastVideoFps;
+        if (probedVideoFps > 1.0 && probedVideoFps < 240.0) return probedVideoFps;
         if (measuredVideoFps > 1.0 && measuredVideoFps < 240.0) return measuredVideoFps;
         return 0.0;
     }
@@ -1832,7 +2237,8 @@ public class TvVlcController {
         String decMode = isConvertingTo50p()
                 ? ("SW+50p(" + deinterlaceShortTag() + ")")
                 : (streamDeintPipeline ? "SW (VLC)" : "HW (VLC)");
-        sb.append(" • ").append(decMode);
+        String audOutTag = "pcm".equals(audioOutputMode) ? "PCM" : ("hd".equals(audioOutputMode) ? "PASSTHROUGH HD" : "PASSTHROUGH ARC");
+        sb.append(" • ").append(decMode).append(" • ").append(audOutTag);
         sb.append(" • ").append(ibSourceTag);
         appendAllDecoderPings(sb);
         return sb;
@@ -2453,7 +2859,7 @@ public class TvVlcController {
         if (lastVideoFps <= 0.0) {
             probeVideoFpsFromTracks();
         }
-        float contentFps = isConvertingTo50p() ? 50.0f : (float) getDetectedVideoFps();
+        final float contentFps = isConvertingTo50p() ? 50.0f : (float) getDetectedVideoFps();
         if (!force50 && contentFps <= 1.0f) {
             return;
         }
@@ -2470,7 +2876,7 @@ public class TvVlcController {
             }
         }
 
-        // [1] Przełączenie trybu wyświetlania HDMI (Display.Mode) na urządzeniach z obsługą 50 Hz (np. Mi Box 4K)
+        // [1] Przełączenie trybu wyświetlania HDMI (Display.Mode) z ochroną przed resetem HDMI AudioTrack w LibVLC
         if (inFullscreen && targetHz > 0f && Build.VERSION.SDK_INT >= 23) {
             try {
                 Display disp = null;
@@ -2504,18 +2910,97 @@ public class TvVlcController {
                             }
                         }
                         if (best != null && bestDiff <= 0.6f) {
-                            int bestId = best.getModeId();
+                            final int bestId = best.getModeId();
+                            final float bestHz = best.getRefreshRate();
+                            final int bestW = best.getPhysicalWidth();
+                            final int bestH = best.getPhysicalHeight();
                             if (bestId != appliedDisplayModeId && bestId != cur.getModeId()) {
+                                if (active && inFullscreen && mediaPlayer != null
+                                        && currentUrl != null && !currentUrl.isEmpty() && !afrWaitingForHdmi) {
+                                    // Bezpieczny AFR: zamknij AudioTrack/MediaPlayer ZANIM zmiana Hz zresetuje łącze HDMI
+                                    // (eliminuje SIGABRT w libvlc.so: AudioTrack.write on null object)
+                                    final String recUrl = currentUrl;
+                                    final boolean savedDeint = streamDeintPipeline;
+                                    long rMs = 0L;
+                                    if (vodMode) {
+                                        try {
+                                            long t = mediaPlayer.getTime();
+                                            if (t > 0L) rMs = t;
+                                        } catch (Throwable ignored) {
+                                        }
+                                        if (rMs <= 0L && pendingSeekMs > 0L) {
+                                            rMs = pendingSeekMs;
+                                        }
+                                    }
+                                    final int afrGen = ++playbackGen;
+                                    final String hzText = (Math.abs(bestHz - Math.rint(bestHz)) < 0.08f)
+                                            ? (Math.round(bestHz) + " Hz")
+                                            : String.format(Locale.US, "%.2f Hz", bestHz);
+                                    playbackState = 1;
+                                    lastStatus = "VLC: AFR " + hzText + "...";
+                                    afrPendingGen = afrGen;
+                                    afrPendingUrl = recUrl;
+                                    afrPendingDeint = savedDeint;
+                                    afrPendingResumeMs = rMs;
+                                    afrWaitingForHdmi = true;
+                                    afrSawHdmiUnplug = false;
+                                    appliedDisplayModeId = bestId;
+                                    currentDisplayHz = bestHz;
+                                    appliedSurfaceFrameRate = 0f;
+                                    uiHandler.removeCallbacks(afrResumeRunnable);
+                                    uiHandler.removeCallbacks(vlcBitratePollRunnable);
+                                    showTopPillUi("AFR: przełączam HDMI na " + hzText + "...", 2400);
+
+                                    final CountDownLatch stopLatch = detachAndStopPlayerAsyncUi(recUrl.startsWith("e2nfs://") || (!vodMode && isDirectEnigmaDvbUrl(recUrl)));
+                                    Thread afrThread = new Thread(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            try {
+                                                stopLatch.await(900L, TimeUnit.MILLISECONDS);
+                                            } catch (Throwable ignored) {
+                                            }
+                                            uiHandler.post(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    if (afrGen != playbackGen || !active || !afrWaitingForHdmi) {
+                                                        return;
+                                                    }
+                                                    Activity actNow = getActivity();
+                                                    if (actNow != null) {
+                                                        try {
+                                                            Window win = actNow.getWindow();
+                                                            if (win != null) {
+                                                                WindowManager.LayoutParams wlp = win.getAttributes();
+                                                                wlp.preferredDisplayModeId = bestId;
+                                                                win.setAttributes(wlp);
+                                                                Log.i(TAG, "Safe AFR DisplayMode -> id=" + bestId + " "
+                                                                        + bestW + "x" + bestH + " @" + bestHz
+                                                                        + "Hz (src=" + contentFps + "fps)");
+                                                            }
+                                                        } catch (Throwable t) {
+                                                            Log.w(TAG, "Safe AFR setAttributes failed", t);
+                                                        }
+                                                    }
+                                                    uiHandler.removeCallbacks(afrResumeRunnable);
+                                                    uiHandler.postDelayed(afrResumeRunnable, 2200L);
+                                                }
+                                            });
+                                        }
+                                    }, "VlcSafeAfr");
+                                    afrThread.setDaemon(true);
+                                    afrThread.start();
+                                    return;
+                                }
                                 Window win = activity.getWindow();
                                 if (win != null) {
                                     WindowManager.LayoutParams wlp = win.getAttributes();
                                     wlp.preferredDisplayModeId = bestId;
                                     win.setAttributes(wlp);
                                     appliedDisplayModeId = bestId;
-                                    currentDisplayHz = best.getRefreshRate();
+                                    currentDisplayHz = bestHz;
                                     Log.i(TAG, "DisplayMode -> id=" + bestId + " "
-                                            + best.getPhysicalWidth() + "x" + best.getPhysicalHeight()
-                                            + " @" + best.getRefreshRate() + "Hz (src=" + contentFps + "fps)");
+                                            + bestW + "x" + bestH
+                                            + " @" + bestHz + "Hz (src=" + contentFps + "fps)");
                                 }
                             }
                         }
@@ -2530,8 +3015,20 @@ public class TvVlcController {
         if (Build.VERSION.SDK_INT >= 30 && videoView != null && videoView.getHolder() != null) {
             try {
                 Surface surf = videoView.getHolder().getSurface();
-                float sfrVal = "force_50hz".equals(afrMode) ? 50.0f : contentFps;
-                if (surf != null && surf.isValid() && sfrVal > 1.0f && Math.abs(sfrVal - appliedSurfaceFrameRate) > 0.2f) {
+                double snappedSfr = "force_50hz".equals(afrMode) ? 50.0 : snapStandardFps(contentFps);
+                boolean trustedFps = "force_50hz".equals(afrMode)
+                        || (lastVideoFps > 1.0)
+                        || (probedVideoFps > 1.0)
+                        || Math.abs(snappedSfr - 23.976) < 0.01
+                        || Math.abs(snappedSfr - 24.0) < 0.01
+                        || Math.abs(snappedSfr - 25.0) < 0.01
+                        || Math.abs(snappedSfr - 29.97) < 0.01
+                        || Math.abs(snappedSfr - 30.0) < 0.01
+                        || Math.abs(snappedSfr - 50.0) < 0.01
+                        || Math.abs(snappedSfr - 59.94) < 0.01
+                        || Math.abs(snappedSfr - 60.0) < 0.01;
+                float sfrVal = (float) snappedSfr;
+                if (trustedFps && surf != null && surf.isValid() && sfrVal > 1.0f && Math.abs(sfrVal - appliedSurfaceFrameRate) > 0.2f) {
                     boolean invoked3 = false;
                     if (Build.VERSION.SDK_INT >= 31) {
                         try {
@@ -2936,69 +3433,509 @@ public class TvVlcController {
         content.addView(topPill, pillLp);
     }
 
-    private static void recreateMediaPlayerUi(int gen) {
-        if (mediaPlayer != null) {
+    private static void ensureHdmiPlugReceiverUi(Activity activity) {
+        if (hdmiPlugReceiverRegistered || activity == null) {
+            return;
+        }
+        try {
+            Context appCtx = activity.getApplicationContext();
+            IntentFilter f = new IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG);
+            Intent sticky;
+            if (Build.VERSION.SDK_INT >= 33) {
+                sticky = appCtx.registerReceiver(hdmiPlugReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                sticky = appCtx.registerReceiver(hdmiPlugReceiver, f);
+            }
+            hdmiPlugReceiverRegistered = true;
+            if (sticky != null) {
+                int st = sticky.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 1);
+                hdmiAudioPlugged = (st != 0);
+                int[] encs = sticky.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS);
+                if (encs != null && encs.length > 0) {
+                    lastPlugEncodings = encs;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureHdmiPlugReceiverUi failed", t);
+        }
+    }
+
+    private static boolean isAllowedPassthroughEncoding(int enc, boolean allowHdBitstream) {
+        // Formaty HDMI/ARC bez HBR 192kHz (przepuszczane tylko jeśli faktycznie są w EDID odbiornika):
+        // AC3(5), E-AC3(6), DTS Core(7), AAC_LC(10), AAC_HE_V1(11), AAC_HE_V2(12), AAC_ELD(15),
+        // AAC_XHE(16), AC4(17), E-AC3-JOC/Atmos(18), OPUS(20), MPEG-H 3D(23..26), DRA(28), AC4_L4(32)
+        if (enc == 5 || enc == 6 || enc == 7 || enc == 18
+                || enc == 10 || enc == 11 || enc == 12 || enc == 15 || enc == 16
+                || enc == 17 || enc == 32
+                || enc == 20 || (enc >= 23 && enc <= 26) || enc == 28) {
+            return true;
+        }
+        // Formaty HBR 192 kHz wymagające eARC lub bezpośredniego HDMI do amplitunera:
+        // DTS-HD(8), TrueHD(14), DTS-UHD P1(27), DTS-HD MA(29), DTS-UHD P2(30)
+        // W trybie "auto" (ARC) pomijamy je — LibVLC wysyła wtedy DTS Core 5.1 48kHz ze ścieżki DTS-HD MA!
+        return allowHdBitstream && (enc == 8 || enc == 14 || enc == 27 || enc == 29 || enc == 30);
+    }
+
+    private static boolean probeDirectPlaybackEncodingApi29(int enc, AudioAttributes attrs) {
+        if (Build.VERSION.SDK_INT < 29) {
+            return false;
+        }
+        int[] masks = (enc == 8 || enc == 14 || enc == 27 || enc == 29 || enc == 30)
+                ? new int[]{AudioFormat.CHANNEL_OUT_7POINT1_SURROUND, AudioFormat.CHANNEL_OUT_5POINT1, AudioFormat.CHANNEL_OUT_STEREO}
+                : new int[]{AudioFormat.CHANNEL_OUT_5POINT1, AudioFormat.CHANNEL_OUT_STEREO};
+        for (int mask : masks) {
             try {
-                mediaPlayer.setEventListener(null);
-                mediaPlayer.stop();
-                IVLCVout vout = mediaPlayer.getVLCVout();
+                AudioFormat af = new AudioFormat.Builder()
+                        .setEncoding(enc)
+                        .setSampleRate(48000)
+                        .setChannelMask(mask)
+                        .build();
+                if (AudioTrack.isDirectPlaybackSupported(af, attrs)) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static int[] detectHdmiPassthroughEncodings(Activity activity, boolean allowHdBitstream) {
+        List<Integer> rawAll = new ArrayList<Integer>();
+        List<Integer> directHits = new ArrayList<Integer>();
+        Set<Integer> filtered = new HashSet<Integer>();
+        StringBuilder devLog = new StringBuilder();
+        String probeSource = "edid";
+
+        // [Tier 1a] Cyfrowe wyjścia zewnętrzne AudioDeviceInfo (HDMI / ARC / eARC / SPDIF / BUS / AUX)
+        AudioDeviceInfo[] outs = null;
+        try {
+            if (activity != null && Build.VERSION.SDK_INT >= 23) {
+                AudioManager am = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                    if (outs != null) {
+                        for (AudioDeviceInfo dev : outs) {
+                            if (dev == null) continue;
+                            int t = dev.getType();
+                            int[] encs = dev.getEncodings();
+                            if (devLog.length() > 0) devLog.append(", ");
+                            devLog.append("t").append(t).append("=").append(Arrays.toString(encs));
+                            // TYPE_HDMI=9, TYPE_HDMI_ARC=10, TYPE_HDMI_EARC=29, TYPE_LINE_DIGITAL=5, TYPE_AUX_LINE=19, TYPE_BUS=21
+                            if (t == AudioDeviceInfo.TYPE_HDMI
+                                    || t == AudioDeviceInfo.TYPE_HDMI_ARC
+                                    || t == 29
+                                    || t == AudioDeviceInfo.TYPE_LINE_DIGITAL
+                                    || t == AudioDeviceInfo.TYPE_AUX_LINE
+                                    || t == 21) {
+                                if (encs != null) {
+                                    for (int e : encs) {
+                                        rawAll.add(e);
+                                        if (isAllowedPassthroughEncoding(e, allowHdBitstream)) {
+                                            filtered.add(e);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "AudioManager.getDevices EDID probe failed", t);
+        }
+
+        // Czy znaleziono dedykowane wyjście zewnętrzne HDMI/ARC/SPDIF (np. NVIDIA Shield TV)?
+        boolean foundExternalDigital = !filtered.isEmpty();
+
+        // [Tier 1b] Na telewizorach Android TV (np. Philips/MediaTek) wyjście TV/ARC raportuje się pod TYPE_BUILTIN_SPEAKER (t2)
+        if (!foundExternalDigital && outs != null) {
+            for (AudioDeviceInfo dev : outs) {
+                if (dev == null) continue;
+                int[] encs = dev.getEncodings();
+                if (encs != null) {
+                    for (int e : encs) {
+                        if (isAllowedPassthroughEncoding(e, allowHdBitstream)) {
+                            rawAll.add(e);
+                            filtered.add(e);
+                            probeSource = "dev_all";
+                        }
+                    }
+                }
+            }
+        }
+
+        // [Tier 2] Android 10+ (API 29+): AudioTrack.isDirectPlaybackSupported — identycznie jak ExoPlayer/Media3!
+        // Gdy brak zewnętrznego wyjścia HDMI-OUT (telewizory Android TV jak Philips OLED), ZAWSZE dopisujemy wyniki
+        // sondy HAL do Tier 1b, bo t2=[5, 6, 18] pomija DTS (7), który HAL obsługuje jako Direct (0xb000000)!
+        if (!foundExternalDigital && Build.VERSION.SDK_INT >= 29) {
+            try {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_UNKNOWN)
+                        .build();
+                int[] candidates = new int[]{
+                        5, 6, 7, 18, 8, 14, 17, 10, 11, 12, 15, 16, 20, 23, 24, 25, 26, 27, 28, 29, 30, 32
+                };
+                boolean anyDirect = false;
+                for (int enc : candidates) {
+                    if (!isAllowedPassthroughEncoding(enc, allowHdBitstream)) {
+                        continue;
+                    }
+                    if (probeDirectPlaybackEncodingApi29(enc, attrs)) {
+                        directHits.add(enc);
+                        filtered.add(enc);
+                        anyDirect = true;
+                    }
+                }
+                if (anyDirect) {
+                    probeSource = "dev_all".equals(probeSource) ? "dev_all+direct_api29" : "direct_api29";
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "AudioTrack.isDirectPlaybackSupported probe failed", t);
+            }
+        }
+
+        // [Tier 3] Sticky ACTION_HDMI_AUDIO_PLUG broadcast (fallback dla starszych boxów API < 29)
+        if (filtered.isEmpty()) {
+            int[] plugEncs = lastPlugEncodings;
+            if ((plugEncs == null || plugEncs.length == 0) && activity != null) {
+                try {
+                    Intent sticky = activity.getApplicationContext().registerReceiver(
+                            null, new IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG));
+                    if (sticky != null && sticky.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 0) == 1) {
+                        plugEncs = sticky.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS);
+                        if (plugEncs != null && plugEncs.length > 0) {
+                            lastPlugEncodings = plugEncs;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (plugEncs != null) {
+                for (int e : plugEncs) {
+                    rawAll.add(e);
+                    if (isAllowedPassthroughEncoding(e, allowHdBitstream)) {
+                        filtered.add(e);
+                        probeSource = "hdmi_plug";
+                    }
+                }
+            }
+        }
+
+        // [Tier 4] Bezpieczny fallback dla wbudowanych telewizorów Android TV (Leanback), gdy HAL ukrywa EDID/DirectProbe
+        if (filtered.isEmpty() && activity != null) {
+            boolean isTvDevice = false;
+            try {
+                isTvDevice = activity.getPackageManager().hasSystemFeature("android.software.leanback");
+            } catch (Throwable ignored) {
+            }
+            if (isTvDevice) {
+                filtered.add(5);  // AC-3
+                filtered.add(6);  // E-AC3
+                filtered.add(7);  // DTS Core
+                filtered.add(18); // E-AC3-JOC / Atmos
+                if (allowHdBitstream) {
+                    filtered.add(8);  // DTS-HD
+                    filtered.add(14); // TrueHD
+                }
+                probeSource = "tv_arc_fallback";
+            }
+        }
+
+        if (filtered.contains(18)) {
+            filtered.add(6);
+        }
+        int[] out = new int[filtered.size()];
+        int idx = 0;
+        for (int e : filtered) {
+            out[idx++] = e;
+        }
+        Arrays.sort(out);
+        Log.i(TAG, "HDMI EDID audio probe (hd=" + allowHdBitstream + ", src=" + probeSource
+                + "): raw=" + rawAll + " direct=" + directHits
+                + " devs=[" + devLog + "] -> passthrough=" + Arrays.toString(out));
+        return out;
+    }
+
+    private static void applyAudioOutputModeUi(MediaPlayer mp) {
+        if (mp == null) return;
+        boolean wantDigital = !"pcm".equals(audioOutputMode);
+        if (!wantDigital) {
+            try {
+                mp.setAudioDigitalOutputEnabled(false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                mp.setAudioOutputDevice("pcm");
+            } catch (Throwable ignored) {
+            }
+            Log.i(TAG, "LibVLC audio output -> PCM (SW decode) [android_audiotrack, device=pcm]");
+            return;
+        }
+
+        boolean allowHd = "hd".equals(audioOutputMode);
+        int[] edidEncs = detectHdmiPassthroughEncodings(getActivity(), allowHd);
+        if (edidEncs.length == 0) {
+            try {
+                mp.setAudioDigitalOutputEnabled(false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                mp.setAudioOutputDevice("pcm");
+            } catch (Throwable ignored) {
+            }
+            Log.i(TAG, "LibVLC audio output -> AUTO (EDID brak kodeków passthrough -> PCM)");
+            return;
+        }
+
+        boolean applied = false;
+        try {
+            Method mForce = mp.getClass().getMethod("forceAudioDigitalEncodings", int[].class);
+            Object res = mForce.invoke(mp, (Object) edidEncs);
+            applied = !(res instanceof Boolean) || ((Boolean) res).booleanValue();
+            Log.i(TAG, "LibVLC audio output -> " + (allowHd ? "HD BITSTREAM" : "AUTO ARC")
+                    + " (EDID forceAudioDigitalEncodings="
+                    + Arrays.toString(edidEncs) + ", ok=" + applied + ")");
+        } catch (Throwable t) {
+            Log.w(TAG, "forceAudioDigitalEncodings unavailable, falling back to encoded:<mask>", t);
+        }
+
+        if (!applied) {
+            long mask = 0L;
+            for (int e : edidEncs) {
+                if (e >= 0 && e < 62) {
+                    mask |= (1L << e);
+                }
+            }
+            try {
+                mp.setAudioOutputDevice("encoded:" + mask);
+                applied = true;
+                Log.i(TAG, "LibVLC audio output -> AUTO (EDID device=encoded:" + mask + ")");
+            } catch (Throwable t) {
+                Log.w(TAG, "setAudioOutputDevice(encoded:" + mask + ") failed", t);
+            }
+        }
+
+        if (!applied) {
+            try {
+                boolean ok = mp.setAudioDigitalOutputEnabled(true);
+                Log.i(TAG, "LibVLC audio output -> AUTO fallback digital=true ok=" + ok);
+            } catch (Throwable t) {
+                Log.w(TAG, "setAudioDigitalOutputEnabled(true) fallback failed", t);
+            }
+        }
+    }
+
+    private static CountDownLatch detachAndStopPlayerAsyncUi(final boolean stopNfs) {
+        return detachAndStopPlayerAsyncUi(stopNfs, null);
+    }
+
+    private static CountDownLatch detachAndStopPlayerAsyncUi(final boolean stopNfs, final LibVLC libToRelease) {
+        final MediaPlayer oldMp = mediaPlayer;
+        mediaPlayer = null;
+        if (oldMp != null) {
+            try {
+                oldMp.setEventListener(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                IVLCVout vout = oldMp.getVLCVout();
                 if (vout.areViewsAttached()) {
                     vout.detachViews();
                 }
-                mediaPlayer.release();
             } catch (Throwable ignored) {
             }
-            mediaPlayer = null;
         }
+        final CountDownLatch latch = new CountDownLatch(1);
+        activeCleanupLatch = latch;
+        if (oldMp == null && libToRelease == null && !stopNfs) {
+            latch.countDown();
+            return latch;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (stopNfs) {
+                        try {
+                            NfsHttpBridge.stopActiveStreams();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (oldMp != null) {
+                        try {
+                            oldMp.stop();
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            oldMp.release();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (libToRelease != null) {
+                        try {
+                            libToRelease.release();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            }
+        }, "VlcStopRelease");
+        t.setDaemon(true);
+        t.start();
+        return latch;
+    }
+
+    private static void buildSurfacesInContainerUi(Activity activity) {
+        if (activity == null || videoContainer == null) return;
+        videoContainer.removeAllViews();
+
+        videoView = new SurfaceView(activity);
+        // Bezpośrednia warstwa HWC (SurfaceFlinger / VSync) dla android_display + HDR10, pod Infobarem/HUD
+        videoView.setZOrderMediaOverlay(true);
+        videoView.setKeepScreenOn(true);
+        videoView.setVisibility(View.GONE);
+        videoView.addOnLayoutChangeListener(videoLayoutChangeListener);
+        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        vlp.gravity = Gravity.CENTER;
+        videoContainer.addView(videoView, vlp);
+
+        // Druga warstwa dla napisów (TRANSLUCENT) — wymagana przez android_display, aby LibVLC
+        // NIE spadał na gles2/SurfaceTexture i przekazywał 10-bitowe bufory PQ HDR10 prosto do hwcomposer
+        subtitlesView = new SurfaceView(activity);
+        subtitlesView.setZOrderMediaOverlay(true);
+        subtitlesView.getHolder().setFormat(PixelFormat.TRANSLUCENT);
+        subtitlesView.setVisibility(View.GONE);
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        slp.gravity = Gravity.CENTER;
+        videoContainer.addView(subtitlesView, slp);
+    }
+
+    private static int[] updateVideoSurfaceLayoutUi() {
+        int sw = Math.max(2, boxW);
+        int sh = Math.max(2, boxH);
+        if (videoView == null || subtitlesView == null || boxW <= 1 || boxH <= 1) {
+            return new int[]{sw, sh};
+        }
+        if (lastLayoutW > 0 && lastLayoutH > 0) {
+            double dar = (double) lastLayoutW / (double) lastLayoutH;
+            if (lastSarNum > 0 && lastSarDen > 0) {
+                dar = dar * ((double) lastSarNum / (double) lastSarDen);
+            }
+            double boxAr = (double) boxW / (double) boxH;
+            if (dar > 0.2 && dar < 5.0) {
+                if (boxAr < dar) {
+                    sh = Math.max(2, (int) Math.round(boxW / dar));
+                } else {
+                    sw = Math.max(2, (int) Math.round(boxH * dar));
+                }
+            }
+        }
+        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(sw, sh);
+        vlp.gravity = Gravity.CENTER;
+        videoView.setLayoutParams(vlp);
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(sw, sh);
+        slp.gravity = Gravity.CENTER;
+        subtitlesView.setLayoutParams(slp);
+        if (mediaPlayer != null) {
+            try {
+                IVLCVout vout = mediaPlayer.getVLCVout();
+                if (vout.areViewsAttached()) {
+                    vout.setWindowSize(sw, sh);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return new int[]{sw, sh};
+    }
+
+    private static void recreateVideoSurfaceViewUi(Activity activity) {
+        if (activity == null || videoContainer == null) return;
+        buildSurfacesInContainerUi(activity);
+        Log.w(TAG, "Recreated fresh Video+Subtitles SurfaceViews after slow previous LibVLC stop");
+    }
+
+    private static void createFreshMediaPlayerUi(int gen) {
         if (libVlc != null) {
             mediaPlayer = new MediaPlayer(libVlc);
+            applyAudioOutputModeUi(mediaPlayer);
             mediaPlayer.setEventListener(createEventListener(gen));
         }
     }
 
-    private static void ensureInitUi(final Activity activity) {
-        if (libVlc != null && videoView != null) {
-            if (mediaPlayer == null) {
-                recreateMediaPlayerUi(playbackGen);
+    private static void refreshDisplayHdrCapabilitiesUi(Activity activity) {
+        if (activity == null || Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        try {
+            Display disp = null;
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    Method gd = Activity.class.getMethod("getDisplay");
+                    disp = (Display) gd.invoke(activity);
+                } catch (Throwable ignored) {
+                }
             }
+            if (disp == null && activity.getWindowManager() != null) {
+                disp = activity.getWindowManager().getDefaultDisplay();
+            }
+            if (disp != null) {
+                Display.HdrCapabilities caps = disp.getHdrCapabilities();
+                int[] types = (caps != null) ? caps.getSupportedHdrTypes() : null;
+                boolean dv = false, hdr10 = false, hlg = false, hdr10p = false;
+                if (types != null) {
+                    for (int t : types) {
+                        if (t == 1) dv = true;
+                        else if (t == 2) hdr10 = true;
+                        else if (t == 3) hlg = true;
+                        else if (t == 4) hdr10p = true;
+                    }
+                }
+                displaySupportsDv = dv;
+                displaySupportsHdr10 = hdr10;
+                displaySupportsHlg = hlg;
+                displaySupportsHdr10Plus = hdr10p;
+                displayHdrCapsKnown = true;
+                String sig = Arrays.toString(types);
+                if (!sig.equals(lastDisplayHdrCapsSig)) {
+                    lastDisplayHdrCapsSig = sig;
+                    Log.i(TAG, "Display HDR capabilities: types=" + sig
+                            + " (DV=" + dv + ", HDR10=" + hdr10 + ", HLG=" + hlg + ", HDR10+=" + hdr10p + ")");
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "refreshDisplayHdrCapabilitiesUi failed", t);
+        }
+    }
+
+    private static void ensureInitUi(final Activity activity) {
+        ensureHdmiPlugReceiverUi(activity);
+        refreshDisplayHdrCapabilitiesUi(activity);
+        if (libVlc != null && videoContainer != null && videoView != null && subtitlesView != null) {
             return;
         }
         ArrayList<String> opts = new ArrayList<String>();
+        opts.add("--aout=android_audiotrack");
+        opts.add("--ts-es-id-pid");
         opts.add("--network-caching=1200");
         opts.add("--live-caching=1200");
         opts.add("--http-reconnect");
         opts.add("--adaptive-logic=highest");
 
         libVlc = new LibVLC(activity, opts);
-        recreateMediaPlayerUi(playbackGen);
 
         final FrameLayout content = (FrameLayout) activity.findViewById(android.R.id.content);
-        videoView = new SurfaceView(activity);
-        // Bezpośrednia warstwa HWC (SurfaceFlinger / VSync) nad Kivy SDL, ale pod Infobarem i menu Audio/Napisy
-        videoView.setZOrderMediaOverlay(true);
-        // Dopóki obraz jest widoczny, system nie wygasza ekranu ani nie włącza wygaszacza
-        videoView.setKeepScreenOn(true);
-        videoView.setVisibility(View.GONE);
-        videoView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b,
-                                       int ol, int ot, int or, int ob) {
-                int w = r - l;
-                int h = b - t;
-                if (w > 1 && h > 1 && mediaPlayer != null) {
-                    try {
-                        IVLCVout vout = mediaPlayer.getVLCVout();
-                        if (vout.areViewsAttached()) {
-                            vout.setWindowSize(w, h);
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-        });
+        videoContainer = new FrameLayout(activity);
+        videoContainer.setBackgroundColor(Color.BLACK);
+        videoContainer.setVisibility(View.GONE);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(2, 2);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
-        content.addView(videoView, lp);
+        content.addView(videoContainer, lp);
+        buildSurfacesInContainerUi(activity);
 
         buildInfobarUi(activity, content);
         buildTrackMenuUi(activity, content);
@@ -3059,23 +3996,70 @@ public class TvVlcController {
             return "";
         }
         String c = raw.trim().toLowerCase(Locale.ROOT);
-        if (c.equals("h264") || c.equals("avc1") || c.contains("h264") || c.contains("mpeg-4 avc")) return "H.264";
+        if (c.equals("h264") || c.equals("avc1") || c.contains("h264") || c.contains("mpeg-4 avc") || c.contains("video/avc")) return "H.264";
         if (c.equals("hevc") || c.equals("h265") || c.equals("hvc1") || c.equals("hev1") || c.startsWith("dvhe") || c.startsWith("dvh1") || c.contains("dolby-vision") || c.contains("hevc") || c.contains("h.265") || c.contains("h265")) return "H.265/HEVC";
         if (c.equals("mpgv") || c.equals("mp2v") || c.equals("mpeg2") || c.contains("mpeg-1/2")) return "MPEG-2";
-        if (c.equals("mp4v")) return "MPEG-4";
+        if (c.equals("mp4v") || c.contains("xvid") || c.contains("divx")) return "MPEG-4";
         if (c.equals("av01") || c.contains("av1")) return "AV1";
         if (c.equals("vp90") || c.equals("vp9")) return "VP9";
+        if (c.equals("vp80") || c.equals("vp8")) return "VP8";
+        if (c.equals("wvc1") || c.equals("vc-1") || c.contains("vc1")) return "VC-1";
         if (c.equals("eac3") || c.equals("ec-3") || c.equals("ec+3") || c.contains("e-ac-3") || c.contains("eac3")) return "E-AC3";
-        if (c.equals("a52 ") || c.equals("a52") || c.equals("ac-3") || c.contains("a52") || c.contains("ac-3")) return "AC3";
-        if (c.equals("ac-4") || c.equals("ac4") || c.contains("ac-4")) return "AC-4";
-        if (c.equals("mlpa") || c.contains("truehd") || c.contains("true-hd")) return "TrueHD";
+        if (c.equals("a52") || c.equals("ac-3") || c.equals("ac3") || c.contains("a52") || c.contains("ac-3") || c.equals("audio/ac3")) return "AC3";
+        if (c.equals("ac-4") || c.equals("ac4") || c.contains("ac-4") || c.equals("audio/ac4")) return "AC-4";
+        if (c.equals("trhd") || c.equals("mlp") || c.equals("mlpa") || c.contains("truehd") || c.contains("true-hd")) return "TrueHD";
+        if (c.equals("dtsx") || c.contains("dts-x") || c.contains("dts:x") || c.contains("dts.uhd")) return "DTS:X";
+        if (c.equals("dtsh") || c.equals("dtse") || c.equals("dtsl") || c.equals("dts+") || c.contains("dts-hd") || c.contains("dts.hd")) return "DTS-HD";
+        if (c.equals("dts") || c.equals("dca") || c.contains("dts")) return "DTS";
+        if (c.equals("mha1") || c.equals("mhm1") || c.equals("mhm2") || c.contains("mpegh") || c.contains("mpeg-h")) return "MPEG-H 3D";
+        if (c.equals("aacp") || c.equals("heac") || c.contains("he-aac") || c.contains("mp4a.40.5") || c.contains("mp4a.40.29")) return "HE-AAC";
+        if (c.equals("latm") || c.equals("loas") || c.contains("latm")) return "AAC-LATM";
         if (c.equals("mp4a") || c.equals("aac") || c.contains("aac")) return "AAC";
-        if (c.equals("mpga") || c.equals("mp2a") || c.equals("mp3") || c.contains("mpeg audio")) return "MPEG";
-        if (c.equals("dts ") || c.equals("dts")) return "DTS";
-        if (c.equals("opus")) return "OPUS";
-        if (c.equals("dvbs")) return "DVB Sub";
-        if (c.equals("telx")) return "Teletext";
+        if (c.equals("mp1a") || c.equals("audio/mpeg-l1")) return "MP1";
+        if (c.equals("mp2a") || c.equals("mp2") || c.equals("audio/mpeg-l2")) return "MP2";
+        if (c.equals("mp3") || c.equals("mp3a")) return "MP3";
+        if (c.equals("mpga") || c.contains("mpeg audio") || c.equals("audio/mpeg")) return "MPEG";
+        if (c.equals("dra1") || c.equals("dra") || c.equals("audio/dra")) return "DRA";
+        if (c.equals("opus") || c.contains("opus")) return "OPUS";
+        if (c.equals("flac") || c.contains("flac")) return "FLAC";
+        if (c.equals("vorb") || c.contains("vorbis")) return "Vorbis";
+        if (c.equals("alac") || c.contains("alac")) return "ALAC";
+        if (c.startsWith("wma") || c.contains("x-ms-wma")) return "WMA";
+        if (c.equals("samr") || c.equals("sawb") || c.contains("amr")) return "AMR";
+        if (c.equals("lpcm") || c.equals("twos") || c.equals("sowt") || c.equals("araw")
+                || c.equals("s16l") || c.equals("s24l") || c.equals("s32l") || c.equals("f32l") || c.contains("pcm")) return "PCM";
+        if (c.equals("dvbs") || c.contains("dvbsub")) return "DVB Sub";
+        if (c.equals("telx") || c.contains("teletext")) return "Teletext";
+        if (c.equals("subt") || c.equals("srt") || c.equals("utf8") || c.contains("subrip")) return "SRT";
+        if (c.equals("ssa") || c.equals("ass") || c.contains("x-ssa") || c.contains("ass")) return "ASS/SSA";
+        if (c.equals("bdpg") || c.equals("pgs") || c.equals("hdmv") || c.contains("pgs")) return "PGS";
+        if (c.equals("spu") || c.equals("vobs") || c.contains("vobsub")) return "VobSub";
+        if (c.equals("wvtt") || c.equals("vtt") || c.contains("vtt")) return "WebVTT";
+        if (c.equals("ttml") || c.contains("ttml")) return "TTML";
+        if (c.equals("tx3g") || c.contains("tx3g")) return "TX3G";
+        if (c.equals("c608") || c.equals("c708") || c.contains("cea")) return "CC";
+        if (c.contains("/")) {
+            return c.substring(c.indexOf('/') + 1).toUpperCase(Locale.ROOT);
+        }
         return raw.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String mapMedia3MimeCodec(String mime, String codecs) {
+        String c = (codecs != null) ? codecs.trim() : "";
+        String cl = c.toLowerCase(Locale.ROOT);
+        String m = (mime != null) ? mime.trim() : "";
+        if (cl.startsWith("mp4a.40.5") || cl.startsWith("mp4a.40.29")) {
+            return "HE-AAC";
+        }
+        String byM = mapCodecName(m);
+        if (!byM.isEmpty() && !byM.equals("RAW")) {
+            if ("DTS".equals(byM) && cl.contains("dts")) {
+                if (cl.contains("x") || cl.contains("uhd")) return "DTS:X";
+                if (cl.contains("h") || cl.contains("l") || cl.contains("e")) return "DTS-HD";
+            }
+            return byM;
+        }
+        return mapCodecName(c);
     }
 
     private static int normalizeHeight(int h) {
@@ -3095,9 +4079,1575 @@ public class TvVlcController {
     private static String channelsTag(int ch) {
         if (ch == 1) return "1.0";
         if (ch == 2) return "2.0";
+        if (ch == 3) return "2.1";
+        if (ch == 4) return "4.0";
+        if (ch == 5) return "5.0";
         if (ch == 6) return "5.1";
+        if (ch == 7) return "6.1";
         if (ch == 8) return "7.1";
         return ch > 0 ? (ch + "ch") : "";
+    }
+
+    private static boolean inspectEac3BufferForAtmos(byte[] buf, int len) {
+        if (buf == null || len < 16) return false;
+        int limit = len - 8;
+        for (int i = 0; i <= limit; i++) {
+            if ((buf[i] & 0xFF) == 0x0B && (buf[i + 1] & 0xFF) == 0x77) {
+                int frmsiz = (((buf[i + 2] & 0x07) << 8) | (buf[i + 3] & 0xFF));
+                int frameLen = (frmsiz + 1) * 2;
+                int bsid = (buf[i + 5] >> 3) & 0x1F;
+                if (bsid >= 11 && bsid <= 16 && frameLen >= 16 && frameLen <= 4096) {
+                    int frameEnd = Math.min(len, i + frameLen);
+                    for (int j = i + 6; j + 6 <= frameEnd; j++) {
+                        long b0 = buf[j] & 0xFFL;
+                        long b1 = buf[j + 1] & 0xFFL;
+                        long b2 = buf[j + 2] & 0xFFL;
+                        long b3 = buf[j + 3] & 0xFFL;
+                        long b4 = buf[j + 4] & 0xFFL;
+                        long b5 = buf[j + 5] & 0xFFL;
+                        long b6 = (j + 6 < frameEnd) ? (buf[j + 6] & 0xFFL) : 0L;
+                        long w = (b0 << 48) | (b1 << 40) | (b2 << 32) | (b3 << 24) | (b4 << 16) | (b5 << 8) | b6;
+                        int remBytes = frameEnd - j;
+                        for (int s = 0; s < 8; s++) {
+                            int sync = (int) ((w >>> (40 - s)) & 0xFFFFL);
+                            if (sync == 0x5838) {
+                                int cLen = (int) ((w >>> (24 - s)) & 0xFFFFL);
+                                if (cLen >= 4 && cLen <= remBytes) {
+                                    int v4 = (int) ((w >>> (16 - s)) & 0xFFL);
+                                    int v5 = (int) ((w >>> (8 - s)) & 0xFFL);
+                                    int emdfVer = (v4 >> 6) & 0x03;
+                                    int keyId = (v4 >> 3) & 0x07;
+                                    int payloadId = ((v4 & 0x07) << 2) | ((v5 >> 6) & 0x03);
+                                    if (emdfVer == 0 && keyId == 0 && (payloadId == 14 || payloadId == 11)) {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    i += Math.max(2, frameLen - 2);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean inspectTrueHdBufferForAtmos(byte[] buf, int len) {
+        if (buf == null || len < 16) return false;
+        int limit = len - 16;
+        for (int i = 0; i <= limit; i++) {
+            if ((buf[i] & 0xFF) == 0xF8
+                    && (buf[i + 1] & 0xFF) == 0x72
+                    && (buf[i + 2] & 0xFF) == 0x6F
+                    && (buf[i + 3] & 0xFF) == 0xBA
+                    && (buf[i + 8] & 0xFF) == 0xB7
+                    && (buf[i + 9] & 0xFF) == 0x52) {
+                int numSubstreams = (buf[i + 13] >> 4) & 0x0F;
+                int extSubInfo = buf[i + 14] & 0x03;
+                int substreamInfo = buf[i + 15] & 0xFF;
+                if (numSubstreams >= 4 || (numSubstreams >= 3 && (extSubInfo != 0 || (substreamInfo & 0x80) != 0))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int hdrPriority(String tag) {
+        if (tag == null || tag.isEmpty()) return 0;
+        if ("Dolby Vision".equals(tag)) return 5;
+        if ("HDR10+".equals(tag)) return 4;
+        if ("HLG".equals(tag) || "HLG (SDR)".equals(tag)) return 3;
+        if ("HDR10".equals(tag)) return 3;
+        if ("HDR".equals(tag)) return 1;
+        return 1;
+    }
+
+    // Na telewizorach Philips/TPV tryb Auto dla hybrydy DV + HDR10+ uruchamia HDR10+ Adaptive;
+    // na NVIDIA Shield TV (brak HDR10+) hybryda DV + HDR10+ gra jako Dolby Vision.
+    private static boolean prefersHdr10PlusOverDvInAuto() {
+        String mfg = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase(Locale.ROOT) : "";
+        String brand = Build.BRAND != null ? Build.BRAND.toLowerCase(Locale.ROOT) : "";
+        String model = Build.MODEL != null ? Build.MODEL.toLowerCase(Locale.ROOT) : "";
+        return mfg.contains("tpv") || mfg.contains("philips")
+                || brand.contains("philips") || model.contains("philips");
+    }
+
+    private static int parseDvProfile(String codecs) {
+        if (codecs == null || codecs.isEmpty()) return -1;
+        String low = codecs.trim().toLowerCase(Locale.ROOT);
+        boolean dvPrefix = low.startsWith("dvhe.") || low.startsWith("dvh1.") || low.startsWith("dav1.")
+                || low.startsWith("dvav.") || low.startsWith("dva1.");
+        boolean hevcDvPrefix = low.startsWith("hev1.") || low.startsWith("hvc1.");
+        if (!dvPrefix && !hevcDvPrefix) return -1;
+        String[] parts = low.split("\\.");
+        if (parts.length >= 2) {
+            try {
+                if (hevcDvPrefix && (parts.length != 3 || parts[1].length() != 2)) return -1;
+                int prof = Integer.parseInt(parts[1]);
+                if (prof >= 1 && prof <= 20) return prof;
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static String resolveEffectiveHdrTag(String rawDetHdr) {
+        String tag = (rawDetHdr != null) ? rawDetHdr : "";
+        boolean noDvCap = displayHdrCapsKnown && !displaySupportsDv;
+        boolean noHdr10PlusCap = displayHdrCapsKnown && !displaySupportsHdr10Plus && !prefersHdr10PlusOverDvInAuto();
+
+        if (currentStreamHasDv) {
+            if (currentStreamHasHdr10Plus && prefersHdr10PlusOverDvInAuto() && !noHdr10PlusCap) {
+                return "HDR10+";
+            }
+            if (noDvCap && currentStreamDvProfile != 5) {
+                if (currentStreamHasHdr10Plus && !noHdr10PlusCap) {
+                    return "HDR10+";
+                }
+                return "HDR10";
+            }
+            return "Dolby Vision";
+        }
+        if (currentStreamHasHdr10Plus) {
+            if (noHdr10PlusCap) {
+                return "HDR10";
+            }
+            if (hdrPriority("HDR10+") > hdrPriority(tag)) {
+                return "HDR10+";
+            }
+        }
+        if ("HDR10+".equals(tag) && noHdr10PlusCap) {
+            return "HDR10";
+        }
+        if ("HLG".equals(tag) && displayHdrCapsKnown && !displaySupportsHlg) {
+            return "HLG (SDR)";
+        }
+        return tag;
+    }
+
+    private static boolean containsHdr10PlusAppSig(byte[] arr, int off, int len) {
+        if (arr == null || len < 6) return false;
+        int end = Math.min(arr.length, off + len) - 5;
+        for (int i = off; i < end; i++) {
+            if ((arr[i] & 0xFF) == 0xB5
+                    && (arr[i + 1] & 0xFF) == 0x00
+                    && (arr[i + 2] & 0xFF) == 0x3C
+                    && (arr[i + 3] & 0xFF) == 0x00
+                    && (arr[i + 4] & 0xFF) == 0x01
+                    && (arr[i + 5] & 0xFF) == 0x04) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void publishSniffedHdr(final int gen, final String tag) {
+        if (gen != playbackGen || tag == null || tag.isEmpty()) return;
+        boolean hdr10pOverride = "HDR10+".equals(tag) && currentStreamHasHdr10Plus;
+        if (!hdr10pOverride && hdrPriority(tag) <= hdrPriority(sniffedHdrTag)) return;
+        if (hdrPriority(tag) > hdrPriority(sniffedHdrTag)) {
+            sniffedHdrTag = tag;
+        }
+        String baseTag = (hdrPriority(tag) > hdrPriority(lastHdrTag)) ? tag : lastHdrTag;
+        lastHdrTag = resolveEffectiveHdrTag(baseTag);
+        Log.i(TAG, "Live bitstream HDR detected: " + tag + " (effective=" + lastHdrTag + ")"
+                + ("HLG".equals(tag) && !displaySupportsHlg ? " [sprzet nie raportuje HDR_TYPE_HLG w Display.HdrCapabilities]" : ""));
+        uiHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (gen != playbackGen || !active) return;
+                if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                    refreshDynamicInfobarUi();
+                }
+                if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE) {
+                    refreshTopHudUi();
+                }
+            }
+        });
+    }
+
+    private static void publishSniffedAtmos(final int gen) {
+        if (gen != playbackGen || !sniffedAtmosTag.isEmpty()) return;
+        sniffedAtmosTag = "ATMOS";
+        Log.i(TAG, "Live SAT bitstream Dolby Atmos detected");
+        uiHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (gen != playbackGen || !active) return;
+                if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                    refreshDynamicInfobarUi();
+                }
+                if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE) {
+                    refreshTopHudUi();
+                }
+            }
+        });
+    }
+
+    private static int extractTargetSidFromUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return -1;
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            String path = uri.getPath();
+            if (path == null) return -1;
+            if (path.startsWith("/")) path = path.substring(1);
+            String[] parts = path.split(":");
+            if (parts.length >= 7) {
+                return Integer.parseInt(parts[3].trim(), 16);
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    private static byte[] stripHevcEpb(byte[] data, int off, int len) {
+        byte[] tmp = new byte[Math.max(0, len)];
+        int outLen = 0;
+        int zeros = 0;
+        int end = Math.min(data.length, off + len);
+        for (int i = off; i < end; i++) {
+            int b = data[i] & 0xFF;
+            if (zeros >= 2 && b == 0x03) {
+                zeros = 0;
+                continue;
+            }
+            tmp[outLen++] = (byte) b;
+            zeros = (b == 0) ? (zeros + 1) : 0;
+        }
+        return Arrays.copyOf(tmp, outLen);
+    }
+
+    private static class HevcBitReader {
+        private final byte[] d;
+        private int bitPos = 0;
+        private final int totalBits;
+
+        HevcBitReader(byte[] data) {
+            this.d = data;
+            this.totalBits = (data != null ? data.length : 0) * 8;
+        }
+
+        int readBits(int n) {
+            if (n <= 0) return 0;
+            if (bitPos + n > totalBits) throw new IllegalStateException("eof");
+            int val = 0;
+            for (int i = 0; i < n; i++) {
+                int bi = bitPos >> 3;
+                int shift = 7 - (bitPos & 7);
+                val = (val << 1) | ((d[bi] >> shift) & 1);
+                bitPos++;
+            }
+            return val;
+        }
+
+        void skipBits(int n) {
+            if (n <= 0) return;
+            if (bitPos + n > totalBits) throw new IllegalStateException("eof");
+            bitPos += n;
+        }
+
+        int readUe() {
+            int zeros = 0;
+            while (readBits(1) == 0) {
+                zeros++;
+                if (zeros > 30) throw new IllegalStateException("ue");
+            }
+            if (zeros == 0) return 0;
+            return ((1 << zeros) - 1) + readBits(zeros);
+        }
+    }
+
+    private static String inspectHevcSpsForHdr(byte[] nal, int nalLen, int gen) {
+        if (nalLen < 16) return "";
+        try {
+            byte[] rbsp = stripHevcEpb(nal, 2, nalLen - 2);
+            HevcBitReader br = new HevcBitReader(rbsp);
+            br.skipBits(4); // sps_video_parameter_set_id
+            int maxSub = br.readBits(3);
+            br.skipBits(1); // sps_temporal_id_nesting_flag
+
+            br.skipBits(88);
+            br.skipBits(8);
+            boolean[] subProf = new boolean[maxSub];
+            boolean[] subLvl = new boolean[maxSub];
+            for (int i = 0; i < maxSub; i++) {
+                subProf[i] = (br.readBits(1) != 0);
+                subLvl[i] = (br.readBits(1) != 0);
+            }
+            if (maxSub > 0) {
+                br.skipBits((8 - maxSub) * 2);
+            }
+            for (int i = 0; i < maxSub; i++) {
+                if (subProf[i]) br.skipBits(88);
+                if (subLvl[i]) br.skipBits(8);
+            }
+
+            br.readUe(); // sps_seq_parameter_set_id
+            int chromaIdc = br.readUe();
+            if (chromaIdc == 3) br.skipBits(1);
+            br.readUe(); // width
+            br.readUe(); // height
+            if (br.readBits(1) != 0) {
+                br.readUe(); br.readUe(); br.readUe(); br.readUe();
+            }
+            int bitDepthLuma = br.readUe() + 8;
+            br.readUe(); // bit_depth_chroma_minus8
+            int log2MaxPoc = br.readUe() + 4;
+            int subOrd = br.readBits(1);
+            for (int i = (subOrd != 0 ? 0 : maxSub); i <= maxSub; i++) {
+                br.readUe(); br.readUe(); br.readUe();
+            }
+            for (int i = 0; i < 6; i++) br.readUe();
+            if (br.readBits(1) != 0) {
+                if (br.readBits(1) != 0) {
+                    for (int sizeId = 0; sizeId < 4; sizeId++) {
+                        int step = (sizeId == 3) ? 3 : 1;
+                        for (int matrixId = 0; matrixId < 6; matrixId += step) {
+                            if (br.readBits(1) == 0) {
+                                br.readUe();
+                            } else {
+                                int coefNum = Math.min(64, 1 << (4 + (sizeId << 1)));
+                                if (sizeId > 1) br.readUe();
+                                for (int k = 0; k < coefNum; k++) br.readUe();
+                            }
+                        }
+                    }
+                }
+            }
+            br.skipBits(2);
+            if (br.readBits(1) != 0) {
+                br.skipBits(8);
+                br.readUe(); br.readUe();
+                br.skipBits(1);
+            }
+            int numStRps = br.readUe();
+            if (numStRps > 64) return "";
+            int[] numNeg = new int[Math.max(1, numStRps)];
+            int[] numPos = new int[Math.max(1, numStRps)];
+            for (int i = 0; i < numStRps; i++) {
+                boolean inter = (i != 0) && (br.readBits(1) != 0);
+                if (inter) {
+                    br.skipBits(1);
+                    br.readUe();
+                    int prev = numNeg[i - 1] + numPos[i - 1];
+                    int nCnt = 0;
+                    for (int j = 0; j <= prev; j++) {
+                        int used = br.readBits(1);
+                        if (used == 0) used = br.readBits(1);
+                        if (used != 0) nCnt++;
+                    }
+                    numNeg[i] = nCnt;
+                    numPos[i] = 0;
+                } else {
+                    int nn = br.readUe();
+                    int np = br.readUe();
+                    numNeg[i] = nn;
+                    numPos[i] = np;
+                    for (int j = 0; j < nn; j++) { br.readUe(); br.skipBits(1); }
+                    for (int j = 0; j < np; j++) { br.readUe(); br.skipBits(1); }
+                }
+            }
+            if (br.readBits(1) != 0) {
+                int nLt = br.readUe();
+                if (nLt > 32) return "";
+                for (int i = 0; i < nLt; i++) {
+                    br.skipBits(log2MaxPoc + 1);
+                }
+            }
+            br.skipBits(2);
+            if (br.readBits(1) == 0) return "";
+            if (br.readBits(1) != 0) {
+                int arIdc = br.readBits(8);
+                if (arIdc == 255) br.skipBits(32);
+            }
+            if (br.readBits(1) != 0) br.skipBits(1);
+            if (br.readBits(1) != 0) {
+                br.skipBits(4);
+                if (br.readBits(1) != 0) {
+                    int cp = br.readBits(8);
+                    int tc = br.readBits(8);
+                    int mc = br.readBits(8);
+                    if (cp == 9 && bitDepthLuma >= 10) {
+                        sniffedBt2020 = true;
+                    } else if (cp == 1 && tc == 1) {
+                        sniffedSdrConfirmed = true;
+                    }
+                    Log.i(TAG, "VLC HEVC SPS VUI: bitDepth=" + bitDepthLuma + " cp=" + cp + " tc=" + tc + " mc=" + mc);
+                    if (tc == 18) {
+                        publishSniffedHdr(gen, "HLG");
+                        return "HLG";
+                    } else if (tc == 16) {
+                        publishSniffedHdr(gen, "HDR10");
+                        return "HDR10";
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static String inspectHevcSeiForHdr(byte[] nal, int nalLen, int gen) {
+        if (nalLen < 5) return "";
+        String best = "";
+        try {
+            byte[] rbsp = stripHevcEpb(nal, 2, nalLen - 2);
+            int pos = 0;
+            int n = rbsp.length;
+            while (pos < n) {
+                if ((rbsp[pos] & 0xFF) == 0x80 && pos == n - 1) break;
+                int ptype = 0;
+                while (pos < n && (rbsp[pos] & 0xFF) == 0xFF) {
+                    ptype += 255;
+                    pos++;
+                }
+                if (pos >= n) break;
+                ptype += (rbsp[pos++] & 0xFF);
+                int psize = 0;
+                while (pos < n && (rbsp[pos] & 0xFF) == 0xFF) {
+                    psize += 255;
+                    pos++;
+                }
+                if (pos >= n) break;
+                psize += (rbsp[pos++] & 0xFF);
+                if (psize < 0 || pos + psize > n) break;
+
+                if (ptype == 147 && psize >= 1) {
+                    int prefTc = rbsp[pos] & 0xFF;
+                    Log.i(TAG, "VLC HEVC SEI 147 (alt_transfer): preferred_transfer_characteristics=" + prefTc);
+                    if (prefTc == 18) {
+                        publishSniffedHdr(gen, "HLG");
+                        if (hdrPriority("HLG") > hdrPriority(best)) best = "HLG";
+                    } else if (prefTc == 16) {
+                        publishSniffedHdr(gen, "HDR10");
+                        if (hdrPriority("HDR10") > hdrPriority(best)) best = "HDR10";
+                    }
+                } else if (ptype == 4 && psize >= 6) {
+                    if ((rbsp[pos] & 0xFF) == 0xB5
+                            && (rbsp[pos + 1] & 0xFF) == 0x00
+                            && (rbsp[pos + 2] & 0xFF) == 0x3C
+                            && (rbsp[pos + 3] & 0xFF) == 0x00
+                            && (rbsp[pos + 4] & 0xFF) == 0x01) {
+                        if (gen == playbackGen) currentStreamHasHdr10Plus = true;
+                        publishSniffedHdr(gen, "HDR10+");
+                        if (hdrPriority("HDR10+") > hdrPriority(best)) best = "HDR10+";
+                    }
+                } else if (ptype == 137 || ptype == 144) {
+                    Log.i(TAG, "VLC HEVC SEI " + ptype + " (HDR10 static metadata, size=" + psize + ")");
+                    publishSniffedHdr(gen, "HDR10");
+                    if (hdrPriority("HDR10") > hdrPriority(best)) best = "HDR10";
+                }
+                pos += psize;
+            }
+        } catch (Throwable ignored) {
+        }
+        return best;
+    }
+
+    private static String scanHevcCsdForHdr(byte[] csd, int gen) {
+        if (csd == null || csd.length < 6) return "";
+        String best = "";
+        try {
+            boolean isAnnexB = (csd[0] == 0 && csd[1] == 0
+                    && (csd[2] == 1 || (csd[2] == 0 && csd[3] == 1)));
+            if (isAnnexB) {
+                int i = 0;
+                int n = csd.length;
+                while (i + 3 < n) {
+                    int scLen = 0;
+                    if (csd[i] == 0 && csd[i + 1] == 0) {
+                        if (csd[i + 2] == 1) scLen = 3;
+                        else if (csd[i + 2] == 0 && i + 3 < n && csd[i + 3] == 1) scLen = 4;
+                    }
+                    if (scLen == 0) { i++; continue; }
+                    int ns = i + scLen;
+                    int j = ns;
+                    while (j + 3 < n) {
+                        if (csd[j] == 0 && csd[j + 1] == 0 && (csd[j + 2] == 1 || (csd[j + 2] == 0 && csd[j + 3] == 1))) {
+                            break;
+                        }
+                        j++;
+                    }
+                    int ne = (j + 3 < n) ? j : n;
+                    int nl = ne - ns;
+                    if (nl >= 3) {
+                        int nt = ((csd[ns] & 0xFF) >> 1) & 0x3F;
+                        if (nt == 33 || nt == 39 || nt == 40) {
+                            byte[] copy = Arrays.copyOfRange(csd, ns, ne);
+                            String r = (nt == 33) ? inspectHevcSpsForHdr(copy, nl, gen) : inspectHevcSeiForHdr(copy, nl, gen);
+                            if (hdrPriority(r) > hdrPriority(best)) best = r;
+                        }
+                    }
+                    i = ne;
+                }
+            } else if (csd.length >= 23 && (csd[0] & 0xFF) == 1) {
+                int numArrays = csd[22] & 0xFF;
+                int p = 23;
+                for (int a = 0; a < numArrays && p + 3 <= csd.length; a++) {
+                    int nt = csd[p] & 0x3F;
+                    int numNalus = ((csd[p + 1] & 0xFF) << 8) | (csd[p + 2] & 0xFF);
+                    p += 3;
+                    for (int u = 0; u < numNalus && p + 2 <= csd.length; u++) {
+                        int nl = ((csd[p] & 0xFF) << 8) | (csd[p + 1] & 0xFF);
+                        p += 2;
+                        if (nl <= 0 || p + nl > csd.length) break;
+                        if ((nt == 33 || nt == 39 || nt == 40) && nl >= 3) {
+                            byte[] copy = Arrays.copyOfRange(csd, p, p + nl);
+                            String r = (nt == 33) ? inspectHevcSpsForHdr(copy, nl, gen) : inspectHevcSeiForHdr(copy, nl, gen);
+                            if (hdrPriority(r) > hdrPriority(best)) best = r;
+                        }
+                        p += nl;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return best;
+    }
+
+    static class TsLiveSniffer {
+        private final int gen;
+        private final int targetSid;
+        private boolean pmtDone = false;
+        private boolean allDone = false;
+        private int bytesScanned = 0;
+        private static final int MAX_SCAN_BYTES = 8000000;
+
+        private final byte[] carry = new byte[188];
+        private int carryLen = 0;
+
+        private byte[] patBuf = null;
+        private int patLen = 0;
+        private int patFilled = 0;
+        private final Map<Integer, Integer> pmtPids = new HashMap<Integer, Integer>();
+        private int targetPmtPid = -1;
+
+        private byte[] pmtBuf = null;
+        private int pmtLen = 0;
+        private int pmtFilled = 0;
+        private int activePmtPid = -1;
+
+        private int hevcVideoPid = -1;
+        private boolean hevcHdrDone = false;
+        private int nalZeroRun = 0;
+        private boolean collectingNal = false;
+        private int curNalType = -1;
+        private final byte[] nalBuf = new byte[1024];
+        private int nalFilled = 0;
+
+        private final Set<Integer> eac3AudioPids = new HashSet<Integer>();
+        private boolean atmosDone = false;
+        private final byte[] audioBuf = new byte[4096];
+        private int audioFilled = 0;
+
+        TsLiveSniffer(String rawUrl, int gen) {
+            this.gen = gen;
+            this.targetSid = extractTargetSidFromUrl(rawUrl);
+        }
+
+        boolean isDone() {
+            return allDone || gen != playbackGen;
+        }
+
+        void feedBytes(byte[] buf, int off, int len) {
+            if (isDone() || len <= 0) return;
+            try {
+                bytesScanned += len;
+                int pos = off;
+                int end = off + len;
+
+                if (carryLen > 0) {
+                    int need = 188 - carryLen;
+                    if (len < need) {
+                        System.arraycopy(buf, off, carry, carryLen, len);
+                        carryLen += len;
+                        return;
+                    }
+                    System.arraycopy(buf, off, carry, carryLen, need);
+                    carryLen = 0;
+                    if ((carry[0] & 0xFF) == 0x47) {
+                        processTsPacket(carry, 0);
+                        pos = off + need;
+                    } else {
+                        pos = off;
+                    }
+                }
+
+                while (!allDone && pos + 188 <= end) {
+                    if ((buf[pos] & 0xFF) != 0x47) {
+                        pos++;
+                        continue;
+                    }
+                    if (pos + 376 <= end && (buf[pos + 188] & 0xFF) != 0x47) {
+                        pos++;
+                        continue;
+                    }
+                    processTsPacket(buf, pos);
+                    pos += 188;
+                }
+
+                if (!allDone && pos < end) {
+                    int rem = end - pos;
+                    if (rem > 0 && rem < 188 && (buf[pos] & 0xFF) == 0x47) {
+                        System.arraycopy(buf, pos, carry, 0, rem);
+                        carryLen = rem;
+                    }
+                }
+                if (!allDone && bytesScanned >= MAX_SCAN_BYTES) {
+                    flushCurrentNal();
+                    allDone = true;
+                }
+            } catch (Throwable ignored) {
+                allDone = true;
+            }
+        }
+
+        private void checkAllDone() {
+            if (!pmtDone) return;
+            boolean needHevc = (hevcVideoPid >= 0 && !hevcHdrDone);
+            boolean needAudio = (!eac3AudioPids.isEmpty() && !atmosDone);
+            if (!needHevc && !needAudio) {
+                allDone = true;
+            }
+        }
+
+        private void processTsPacket(byte[] pkt, int p) {
+            int pid = ((pkt[p + 1] & 0x1F) << 8) | (pkt[p + 2] & 0xFF);
+            boolean pusi = (pkt[p + 1] & 0x40) != 0;
+            int afc = (pkt[p + 3] >> 4) & 3;
+            if ((afc & 1) == 0) return;
+            int payOff = p + 4;
+            if ((afc & 2) != 0) {
+                int afLen = pkt[p + 4] & 0xFF;
+                payOff = p + 5 + afLen;
+            }
+            int pktEnd = p + 188;
+            if (payOff >= pktEnd) return;
+
+            if (!pmtDone) {
+                if (pid == 0 && pmtPids.isEmpty()) {
+                    if (pusi) {
+                        int ptr = pkt[payOff] & 0xFF;
+                        int s = payOff + 1 + ptr;
+                        if (s + 3 <= pktEnd && (pkt[s] & 0xFF) == 0x00) {
+                            patLen = 3 + (((pkt[s + 1] & 0x0F) << 8) | (pkt[s + 2] & 0xFF));
+                            if (patLen >= 12 && patLen <= 4096) {
+                                patBuf = new byte[patLen];
+                                int take = Math.min(patLen, pktEnd - s);
+                                System.arraycopy(pkt, s, patBuf, 0, take);
+                                patFilled = take;
+                            }
+                        }
+                    } else if (patBuf != null && patFilled < patLen) {
+                        int take = Math.min(patLen - patFilled, pktEnd - payOff);
+                        System.arraycopy(pkt, payOff, patBuf, patFilled, take);
+                        patFilled += take;
+                    }
+                    if (patBuf != null && patFilled >= patLen) {
+                        parsePat(patBuf, patLen);
+                        patBuf = null;
+                        patLen = 0;
+                        patFilled = 0;
+                    }
+                    return;
+                }
+
+                if (!pmtPids.isEmpty()) {
+                    boolean pidMatches = (targetPmtPid >= 0) ? (pid == targetPmtPid) : pmtPids.containsKey(pid);
+                    if (pidMatches) {
+                        if (pusi) {
+                            int ptr = pkt[payOff] & 0xFF;
+                            int s = payOff + 1 + ptr;
+                            if (s + 3 <= pktEnd && (pkt[s] & 0xFF) == 0x02) {
+                                pmtLen = 3 + (((pkt[s + 1] & 0x0F) << 8) | (pkt[s + 2] & 0xFF));
+                                if (pmtLen >= 16 && pmtLen <= 4096) {
+                                    pmtBuf = new byte[pmtLen];
+                                    activePmtPid = pid;
+                                    int take = Math.min(pmtLen, pktEnd - s);
+                                    System.arraycopy(pkt, s, pmtBuf, 0, take);
+                                    pmtFilled = take;
+                                }
+                            }
+                        } else if (pmtBuf != null && pid == activePmtPid && pmtFilled < pmtLen) {
+                            int take = Math.min(pmtLen - pmtFilled, pktEnd - payOff);
+                            System.arraycopy(pkt, payOff, pmtBuf, pmtFilled, take);
+                            pmtFilled += take;
+                        }
+
+                        if (pmtBuf != null && pmtFilled >= pmtLen) {
+                            parsePmt(pmtBuf, pmtLen);
+                            pmtBuf = null;
+                            pmtLen = 0;
+                            pmtFilled = 0;
+                        }
+                        return;
+                    }
+                }
+                return;
+            }
+
+            if (hevcVideoPid >= 0 && pid == hevcVideoPid && !hevcHdrDone) {
+                int start = payOff;
+                if (pusi && start + 9 <= pktEnd
+                        && (pkt[start] & 0xFF) == 0x00
+                        && (pkt[start + 1] & 0xFF) == 0x00
+                        && (pkt[start + 2] & 0xFF) == 0x01) {
+                    int pesHdrLen = pkt[start + 8] & 0xFF;
+                    start += 9 + pesHdrLen;
+                }
+                if (start < pktEnd) {
+                    feedHevcPayload(pkt, start, pktEnd);
+                }
+                return;
+            }
+
+            if (!atmosDone && eac3AudioPids.contains(pid)) {
+                int start = payOff;
+                if (pusi && start + 9 <= pktEnd
+                        && (pkt[start] & 0xFF) == 0x00
+                        && (pkt[start + 1] & 0xFF) == 0x00
+                        && (pkt[start + 2] & 0xFF) == 0x01) {
+                    int pesHdrLen = pkt[start + 8] & 0xFF;
+                    start += 9 + pesHdrLen;
+                }
+                if (start < pktEnd) {
+                    feedEac3Payload(pkt, start, pktEnd);
+                }
+            }
+        }
+
+        private void flushCurrentNal() {
+            if (!collectingNal) return;
+            collectingNal = false;
+            if (nalFilled >= 3) {
+                if (curNalType == 33) {
+                    inspectHevcSpsForHdr(nalBuf, nalFilled, gen);
+                } else if (curNalType == 39 || curNalType == 40) {
+                    inspectHevcSeiForHdr(nalBuf, nalFilled, gen);
+                }
+                int prio = hdrPriority(sniffedHdrTag);
+                if (prio >= 4
+                        || (prio >= 3 && ("HLG".equals(sniffedHdrTag) || bytesScanned >= 2000000))
+                        || (prio == 0 && sniffedSdrConfirmed && bytesScanned >= 512000)) {
+                    hevcHdrDone = true;
+                    checkAllDone();
+                }
+            }
+            nalFilled = 0;
+            curNalType = -1;
+        }
+
+        private void feedHevcPayload(byte[] pkt, int start, int end) {
+            for (int i = start; i < end && !hevcHdrDone; i++) {
+                int b = pkt[i] & 0xFF;
+                if (nalZeroRun >= 2 && b == 0x01) {
+                    if (collectingNal) {
+                        int trim = Math.min(nalFilled, nalZeroRun);
+                        nalFilled -= trim;
+                        flushCurrentNal();
+                    }
+                    nalZeroRun = 0;
+                    if (i + 1 < end) {
+                        int hdr0 = pkt[i + 1] & 0xFF;
+                        int nalType = (hdr0 >> 1) & 0x3F;
+                        if (nalType == 62) {
+                            publishSniffedHdr(gen, "Dolby Vision");
+                            hevcHdrDone = true;
+                            checkAllDone();
+                            return;
+                        } else if (nalType == 33 || nalType == 39 || nalType == 40) {
+                            collectingNal = true;
+                            curNalType = nalType;
+                            nalFilled = 0;
+                        }
+                    } else {
+                        collectingNal = true;
+                        curNalType = -2;
+                        nalFilled = 0;
+                    }
+                    continue;
+                }
+                if (collectingNal) {
+                    if (curNalType == -2) {
+                        int nalType = (b >> 1) & 0x3F;
+                        if (nalType == 62) {
+                            publishSniffedHdr(gen, "Dolby Vision");
+                            collectingNal = false;
+                            hevcHdrDone = true;
+                            checkAllDone();
+                            return;
+                        } else if (nalType == 33 || nalType == 39 || nalType == 40) {
+                            curNalType = nalType;
+                            nalBuf[nalFilled++] = (byte) b;
+                        } else {
+                            collectingNal = false;
+                            curNalType = -1;
+                        }
+                    } else if (nalFilled < nalBuf.length) {
+                        nalBuf[nalFilled++] = (byte) b;
+                    } else {
+                        flushCurrentNal();
+                    }
+                }
+                if (b == 0) {
+                    if (nalZeroRun < 3) nalZeroRun++;
+                } else {
+                    nalZeroRun = 0;
+                }
+            }
+        }
+
+        private void feedEac3Payload(byte[] pkt, int start, int end) {
+            int take = Math.min(end - start, audioBuf.length - audioFilled);
+            if (take > 0) {
+                System.arraycopy(pkt, start, audioBuf, audioFilled, take);
+                audioFilled += take;
+            }
+            if (audioFilled >= 2048 || take < (end - start)) {
+                if (inspectEac3BufferForAtmos(audioBuf, audioFilled)) {
+                    publishSniffedAtmos(gen);
+                    atmosDone = true;
+                    checkAllDone();
+                } else {
+                    int keep = Math.min(256, audioFilled);
+                    System.arraycopy(audioBuf, audioFilled - keep, audioBuf, 0, keep);
+                    audioFilled = keep;
+                }
+            }
+        }
+
+        private void parsePat(byte[] s, int len) {
+            int limit = len - 4;
+            for (int i = 8; i + 4 <= limit; i += 4) {
+                int prog = ((s[i] & 0xFF) << 8) | (s[i + 1] & 0xFF);
+                int ppid = ((s[i + 2] & 0x1F) << 8) | (s[i + 3] & 0xFF);
+                if (prog != 0 && ppid > 0) {
+                    pmtPids.put(ppid, prog);
+                    if (targetSid > 0 && prog == targetSid) {
+                        targetPmtPid = ppid;
+                    }
+                }
+            }
+            if (targetPmtPid < 0 && pmtPids.size() == 1) {
+                targetPmtPid = pmtPids.keySet().iterator().next();
+            }
+        }
+
+        private void scanCaDescriptors(byte[] d, int start, int end, Set<String> out) {
+            int j = start;
+            while (j + 2 <= end) {
+                int tag = d[j] & 0xFF;
+                int dlen = d[j + 1] & 0xFF;
+                if (j + 2 + dlen > end) break;
+                if (tag == 0x09 && dlen >= 4) {
+                    int caid = ((d[j + 2] & 0xFF) << 8) | (d[j + 3] & 0xFF);
+                    int ecmpid = ((d[j + 4] & 0x1F) << 8) | (d[j + 5] & 0xFF);
+                    out.add(String.format(Locale.ROOT, "%04X:%04X", caid, ecmpid));
+                }
+                j += 2 + dlen;
+            }
+        }
+
+        private boolean hasEsDescriptor(byte[] d, int start, int end, int targetTag) {
+            int j = start;
+            while (j + 2 <= end) {
+                int tag = d[j] & 0xFF;
+                int dlen = d[j + 1] & 0xFF;
+                if (j + 2 + dlen > end) break;
+                if (tag == targetTag) return true;
+                j += 2 + dlen;
+            }
+            return false;
+        }
+
+        private void parsePmt(byte[] s, int len) {
+            int progInfoLen = ((s[10] & 0x0F) << 8) | (s[11] & 0xFF);
+            int limit = len - 4;
+            if (12 + progInfoLen > limit) return;
+            TreeSet<String> caPairs = new TreeSet<String>();
+            scanCaDescriptors(s, 12, 12 + progInfoLen, caPairs);
+            int i = 12 + progInfoLen;
+            while (i + 5 <= limit) {
+                int streamType = s[i] & 0xFF;
+                int esPid = ((s[i + 1] & 0x1F) << 8) | (s[i + 2] & 0xFF);
+                int esInfoLen = ((s[i + 3] & 0x0F) << 8) | (s[i + 4] & 0xFF);
+                int esEnd = Math.min(limit, i + 5 + esInfoLen);
+                scanCaDescriptors(s, i + 5, esEnd, caPairs);
+
+                if (streamType == 0x24 && hevcVideoPid < 0) {
+                    hevcVideoPid = esPid;
+                    if (hasEsDescriptor(s, i + 5, esEnd, 0xB0)) {
+                        publishSniffedHdr(gen, "Dolby Vision");
+                        hevcHdrDone = true;
+                    }
+                } else if (streamType == 0x87
+                        || (streamType == 0x06 && hasEsDescriptor(s, i + 5, esEnd, 0x7A))) {
+                    eac3AudioPids.add(esPid);
+                }
+                i = i + 5 + esInfoLen;
+            }
+            if (gen == playbackGen) {
+                if (caPairs.isEmpty()) {
+                    streamPmtInfo = "FTA";
+                } else {
+                    StringBuilder sb = new StringBuilder();
+                    for (String item : caPairs) {
+                        if (sb.length() > 0) sb.append(",");
+                        sb.append(item);
+                    }
+                    streamPmtInfo = sb.toString();
+                }
+                Log.i(TAG, "VLC Live PMT detected (sid=" + targetSid + ", hevcPid=" + hevcVideoPid
+                        + ", eac3Pids=" + eac3AudioPids.size() + "): " + streamPmtInfo);
+            }
+            pmtDone = true;
+            checkAllDone();
+        }
+    }
+
+    private static void abortActiveProbe() {
+        DataSource ds = activeProbeDataSource;
+        activeProbeDataSource = null;
+        if (ds instanceof NfsDataSource) {
+            try {
+                ((NfsDataSource) ds).abortNow();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void publishProbeResultsAsync(final int gen, final List<ProbedTrack> audList,
+                                                 final List<ProbedTrack> subList, final String hdrTag) {
+        if (gen != playbackGen || !active) return;
+        probedAudioTracks = new ArrayList<ProbedTrack>(audList);
+        probedSubTracks = new ArrayList<ProbedTrack>(subList);
+        String effHdr = resolveEffectiveHdrTag(hdrTag);
+        if (!effHdr.isEmpty()) {
+            probedVideoHdrTag = effHdr;
+            lastHdrTag = effHdr;
+        } else if (sniffedSdrConfirmed && "HDR".equals(lastHdrTag)) {
+            lastHdrTag = "";
+        }
+        uiHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (gen != playbackGen || !active) return;
+                Activity act = getActivity();
+                if (trackMenuOpen && !customAudioMode && act != null && trackPanel != null
+                        && trackPanel.getVisibility() == View.VISIBLE) {
+                    int prevSel = trackSelIdx;
+                    populateTrackListsUi();
+                    List<TrackItem> curList = (trackTab == 0) ? audioItems : subItems;
+                    trackSelIdx = Math.max(0, Math.min(prevSel, Math.max(0, curList.size() - 1)));
+                    renderTrackMenuUi(act);
+                }
+                if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
+                    refreshDynamicInfobarUi();
+                }
+                if (topHudBar != null && topHudBar.getVisibility() == View.VISIBLE) {
+                    refreshTopHudUi();
+                }
+            }
+        });
+    }
+
+    private static String[] splitBasicAuthUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return new String[]{"", ""};
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            String ui = uri.getUserInfo();
+            if (ui != null && !ui.isEmpty()) {
+                String dec = Uri.decode(ui);
+                String b64 = Base64.encodeToString(dec.getBytes("UTF-8"), Base64.NO_WRAP);
+                String host = uri.getHost();
+                int port = uri.getPort();
+                String cleanAuth = (host != null ? host : "") + (port != -1 ? (":" + port) : "");
+                Uri cleanUri = uri.buildUpon().encodedAuthority(cleanAuth).build();
+                return new String[]{cleanUri.toString(), "Basic " + b64};
+            }
+        } catch (Throwable ignored) {
+        }
+        return new String[]{rawUrl, ""};
+    }
+
+    private static void startVodTrackProbeAsync(final String url, final int gen) {
+        if (url == null || url.isEmpty()) return;
+        final boolean isNfs = url.startsWith("e2nfs://");
+        final boolean isHttpVod = !isNfs && vodMode && (url.startsWith("http://") || url.startsWith("https://"));
+        if (!isNfs && !isHttpVod) return;
+
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                DataSource ds = null;
+                Extractor matched = null;
+                try {
+                    if (gen != playbackGen || !active) return;
+                    final Uri uri;
+                    if (isNfs) {
+                        uri = Uri.parse(url);
+                        ds = new NfsDataSource();
+                    } else {
+                        String[] ua = splitBasicAuthUrl(url);
+                        uri = Uri.parse(ua[0]);
+                        DefaultHttpDataSource.Factory hf = new DefaultHttpDataSource.Factory()
+                                .setConnectTimeoutMs(3500)
+                                .setReadTimeoutMs(3500)
+                                .setAllowCrossProtocolRedirects(true);
+                        if (!ua[1].isEmpty()) {
+                            Map<String, String> hdrs = new HashMap<String, String>();
+                            hdrs.put("Authorization", ua[1]);
+                            hf.setDefaultRequestProperties(hdrs);
+                        }
+                        ds = hf.createDataSource();
+                    }
+                    activeProbeDataSource = ds;
+
+                    long openedLen = ds.open(new DataSpec(uri));
+                    final long totalLen = (openedLen >= 0L) ? openedLen : C.LENGTH_UNSET;
+                    ExtractorInput input = new DefaultExtractorInput(ds, 0L, totalLen);
+
+                    DefaultExtractorsFactory ef = new DefaultExtractorsFactory();
+                    Extractor[] cands = ef.createExtractors(uri, Collections.<String, List<String>>emptyMap());
+                    for (Extractor cand : cands) {
+                        if (gen != playbackGen || !active) return;
+                        if (cand == null) continue;
+                        try {
+                            if (cand.sniff(input)) {
+                                matched = cand;
+                                break;
+                            }
+                        } catch (Throwable ignored) {
+                        } finally {
+                            input.resetPeekPosition();
+                        }
+                    }
+                    if (matched == null || gen != playbackGen || !active) {
+                        return;
+                    }
+
+                    final List<ProbedTrack> audList = new ArrayList<ProbedTrack>();
+                    final List<ProbedTrack> subList = new ArrayList<ProbedTrack>();
+                    final String[] detectedHdr = new String[]{""};
+                    final boolean[] tracksEnded = new boolean[]{false};
+                    final int[] pendingAtmosTracks = new int[]{0};
+                    final int[] pendingVideoHdr = new int[]{0};
+                    final byte[] discardBuf = new byte[4096];
+
+                    matched.init(new ExtractorOutput() {
+                        @Override
+                        public TrackOutput track(int id, final int type) {
+                            final ProbedTrack pt = (type == C.TRACK_TYPE_AUDIO || type == C.TRACK_TYPE_TEXT)
+                                    ? new ProbedTrack(type) : null;
+                            if (type == C.TRACK_TYPE_AUDIO) {
+                                audList.add(pt);
+                            } else if (type == C.TRACK_TYPE_TEXT) {
+                                subList.add(pt);
+                            }
+                            return new TrackOutput() {
+                                private boolean isEac3 = false;
+                                private boolean isTrueHd = false;
+                                private boolean atmosScanDone = true;
+                                private byte[] audioBuf = null;
+                                private int audioFilled = 0;
+                                private int bytesExamined = 0;
+                                private int packetsExamined = 0;
+
+                                // Sonda HDR10+ (ST 2094-40), SPS/SEI oraz FPS z PTS na pierwszych klatkach VOD
+                                private boolean videoHdrProbeActive = false;
+                                private int videoFramesProbed = 0;
+                                private final long[] probeVidPts = new long[12];
+                                private int probeVidPtsCount = 0;
+                                private final byte[] hdr10pCarry = new byte[5];
+                                private int hdr10pCarryLen = 0;
+                                private int nalZeroRun = 0;
+                                private boolean collectingNal = false;
+                                private int curNalType = -1;
+                                private final byte[] nalBuf = new byte[1024];
+                                private int nalFilled = 0;
+
+                                private void finishAtmosScan() {
+                                    if (!atmosScanDone) {
+                                        atmosScanDone = true;
+                                        if (pendingAtmosTracks[0] > 0) pendingAtmosTracks[0]--;
+                                    }
+                                }
+
+                                private void finishVideoHdrProbe() {
+                                    if (videoHdrProbeActive) {
+                                        videoHdrProbeActive = false;
+                                        if (pendingVideoHdr[0] > 0) pendingVideoHdr[0]--;
+                                    }
+                                }
+
+                                private void onProbeHdr10PlusFound() {
+                                    if (gen == playbackGen && !currentStreamHasHdr10Plus) {
+                                        currentStreamHasHdr10Plus = true;
+                                        if (hdrPriority("HDR10+") > hdrPriority(detectedHdr[0])) {
+                                            detectedHdr[0] = "HDR10+";
+                                        }
+                                        Log.i(TAG, "VLC Media3 probe: HDR10+ dynamic metadata detected (ST 2094-40)");
+                                        publishSniffedHdr(gen, "HDR10+");
+                                    }
+                                    finishVideoHdrProbe();
+                                }
+
+                                private void scanBytesForHdr10PlusProbe(byte[] data, int off, int len) {
+                                    if (!videoHdrProbeActive || currentStreamHasHdr10Plus || data == null || len <= 0 || gen != playbackGen) return;
+                                    int end = Math.min(data.length, off + len);
+                                    if (hdr10pCarryLen > 0) {
+                                        int take = Math.min(5, end - off);
+                                        byte[] comb = new byte[hdr10pCarryLen + take];
+                                        System.arraycopy(hdr10pCarry, 0, comb, 0, hdr10pCarryLen);
+                                        System.arraycopy(data, off, comb, hdr10pCarryLen, take);
+                                        if (containsHdr10PlusAppSig(comb, 0, comb.length)) {
+                                            onProbeHdr10PlusFound();
+                                            return;
+                                        }
+                                    }
+                                    if (containsHdr10PlusAppSig(data, off, end - off)) {
+                                        onProbeHdr10PlusFound();
+                                        return;
+                                    }
+                                    int avail = end - off;
+                                    if (avail >= 5) {
+                                        System.arraycopy(data, end - 5, hdr10pCarry, 0, 5);
+                                        hdr10pCarryLen = 5;
+                                    } else {
+                                        int keepOld = Math.min(hdr10pCarryLen, 5 - avail);
+                                        if (keepOld > 0 && keepOld < hdr10pCarryLen) {
+                                            System.arraycopy(hdr10pCarry, hdr10pCarryLen - keepOld, hdr10pCarry, 0, keepOld);
+                                        }
+                                        System.arraycopy(data, off, hdr10pCarry, keepOld, avail);
+                                        hdr10pCarryLen = keepOld + avail;
+                                    }
+                                }
+
+                                private void flushProbeNal() {
+                                    if (!collectingNal) return;
+                                    collectingNal = false;
+                                    if (nalFilled >= 3 && gen == playbackGen) {
+                                        String r = "";
+                                        if (curNalType == 33) {
+                                            r = inspectHevcSpsForHdr(nalBuf, nalFilled, gen);
+                                        } else if (curNalType == 39 || curNalType == 40) {
+                                            r = inspectHevcSeiForHdr(nalBuf, nalFilled, gen);
+                                        }
+                                        if (!r.isEmpty() && hdrPriority(r) > hdrPriority(detectedHdr[0])) {
+                                            detectedHdr[0] = r;
+                                        }
+                                    }
+                                    nalFilled = 0;
+                                    curNalType = -1;
+                                }
+
+                                private void scanProbeHevcAnnexB(byte[] data, int off, int len) {
+                                    if (data == null || len <= 0 || gen != playbackGen) return;
+                                    int end = Math.min(data.length, off + len);
+                                    for (int i = off; i < end; i++) {
+                                        int b = data[i] & 0xFF;
+                                        if (nalZeroRun >= 2 && b == 0x01) {
+                                            if (collectingNal) {
+                                                int trim = Math.min(nalFilled, nalZeroRun);
+                                                nalFilled -= trim;
+                                                flushProbeNal();
+                                            }
+                                            nalZeroRun = 0;
+                                            if (i + 1 < end) {
+                                                int nt = ((data[i + 1] & 0xFF) >> 1) & 0x3F;
+                                                if (nt == 33 || nt == 39 || nt == 40) {
+                                                    collectingNal = true;
+                                                    curNalType = nt;
+                                                    nalFilled = 0;
+                                                }
+                                            } else {
+                                                collectingNal = true;
+                                                curNalType = -2;
+                                                nalFilled = 0;
+                                            }
+                                            continue;
+                                        }
+                                        if (collectingNal) {
+                                            if (curNalType == -2) {
+                                                int nt = (b >> 1) & 0x3F;
+                                                if (nt == 33 || nt == 39 || nt == 40) {
+                                                    curNalType = nt;
+                                                    nalBuf[nalFilled++] = (byte) b;
+                                                } else {
+                                                    collectingNal = false;
+                                                    curNalType = -1;
+                                                }
+                                            } else if (nalFilled < nalBuf.length) {
+                                                nalBuf[nalFilled++] = (byte) b;
+                                            } else {
+                                                flushProbeNal();
+                                            }
+                                        }
+                                        if (b == 0) {
+                                            if (nalZeroRun < 3) nalZeroRun++;
+                                        } else {
+                                            nalZeroRun = 0;
+                                        }
+                                    }
+                                }
+
+                                private void feedAudioForAtmos(byte[] arr, int off, int len) {
+                                    if (atmosScanDone || pt == null || len <= 0) return;
+                                    if (audioBuf == null) audioBuf = new byte[8192];
+                                    int pos = off;
+                                    int rem = len;
+                                    while (rem > 0 && !atmosScanDone) {
+                                        int take = Math.min(rem, audioBuf.length - audioFilled);
+                                        System.arraycopy(arr, pos, audioBuf, audioFilled, take);
+                                        audioFilled += take;
+                                        pos += take;
+                                        rem -= take;
+                                        bytesExamined += take;
+                                        if (audioFilled >= 1024 || rem == 0) {
+                                            boolean found = isTrueHd
+                                                    ? inspectTrueHdBufferForAtmos(audioBuf, audioFilled)
+                                                    : inspectEac3BufferForAtmos(audioBuf, audioFilled);
+                                            if (found) {
+                                                pt.isAtmos = true;
+                                                finishAtmosScan();
+                                                return;
+                                            }
+                                            if (audioFilled >= 4096) {
+                                                int keep = Math.min(512, audioFilled);
+                                                System.arraycopy(audioBuf, audioFilled - keep, audioBuf, 0, keep);
+                                                audioFilled = keep;
+                                            }
+                                        }
+                                        if (bytesExamined >= 32768) {
+                                            finishAtmosScan();
+                                            return;
+                                        }
+                                    }
+                                }
+
+                                @Override
+                                public void format(Format fmt) {
+                                    if (fmt == null) return;
+                                    String mime = fmt.sampleMimeType != null ? fmt.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                                    String codecs = fmt.codecs != null ? fmt.codecs.toLowerCase(Locale.ROOT) : "";
+                                    String lbl = fmt.label != null ? fmt.label.trim() : "";
+                                    String lang = (fmt.language != null && !"und".equalsIgnoreCase(fmt.language.trim()))
+                                            ? fmt.language.trim() : "";
+
+                                    if (type == C.TRACK_TYPE_VIDEO) {
+                                        if (fmt.frameRate > 1.0f && fmt.frameRate < 240.0f && gen == playbackGen) {
+                                            double sf = snapStandardFps(fmt.frameRate);
+                                            if (sf > 1.0) probedVideoFps = sf;
+                                        }
+                                        boolean isDvFormat = mime.contains("dolby-vision")
+                                                || codecs.startsWith("dvhe") || codecs.startsWith("dvh1")
+                                                || codecs.startsWith("dav1") || codecs.startsWith("dvav") || codecs.startsWith("dva1");
+                                        if (isDvFormat) {
+                                            if (gen == playbackGen) {
+                                                currentStreamHasDv = true;
+                                                int dvp = parseDvProfile(codecs);
+                                                if (dvp > 0) currentStreamDvProfile = dvp;
+                                            }
+                                            detectedHdr[0] = "Dolby Vision";
+                                        } else if (fmt.colorInfo != null) {
+                                            if (fmt.colorInfo.colorTransfer == C.COLOR_TRANSFER_HLG && detectedHdr[0].isEmpty()) {
+                                                detectedHdr[0] = "HLG";
+                                            } else if ((fmt.colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084
+                                                    || (fmt.colorInfo.hdrStaticInfo != null && fmt.colorInfo.hdrStaticInfo.length > 0))
+                                                    && detectedHdr[0].isEmpty()) {
+                                                detectedHdr[0] = "HDR10";
+                                            }
+                                            if (fmt.colorInfo.colorSpace == C.COLOR_SPACE_BT2020 && gen == playbackGen) {
+                                                sniffedBt2020 = true;
+                                            }
+                                        }
+                                        boolean isHevcVid = mime.contains("hevc") || mime.contains("h265")
+                                                || mime.contains("dolby-vision")
+                                                || codecs.startsWith("hev") || codecs.startsWith("hvc")
+                                                || codecs.startsWith("dvhe") || codecs.startsWith("dvh1");
+                                        if (isHevcVid) {
+                                            if (fmt.initializationData != null) {
+                                                for (byte[] csd : fmt.initializationData) {
+                                                    if (csd == null || csd.length < 6) continue;
+                                                    String csdHdr = scanHevcCsdForHdr(csd, gen);
+                                                    if (hdrPriority(csdHdr) > hdrPriority(detectedHdr[0])) {
+                                                        detectedHdr[0] = csdHdr;
+                                                    }
+                                                    if (!currentStreamHasHdr10Plus && containsHdr10PlusAppSig(csd, 0, csd.length)) {
+                                                        if (gen == playbackGen) currentStreamHasHdr10Plus = true;
+                                                        if (hdrPriority("HDR10+") > hdrPriority(detectedHdr[0])) {
+                                                            detectedHdr[0] = "HDR10+";
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (!currentStreamHasHdr10Plus && !sniffedSdrConfirmed && !videoHdrProbeActive) {
+                                                videoHdrProbeActive = true;
+                                                videoFramesProbed = 0;
+                                                hdr10pCarryLen = 0;
+                                                pendingVideoHdr[0]++;
+                                            }
+                                        }
+                                        return;
+                                    }
+                                    if (pt == null) return;
+                                    pt.label = lbl;
+                                    pt.language = lang;
+                                    pt.codec = mapMedia3MimeCodec(fmt.sampleMimeType, fmt.codecs);
+                                    if (type == C.TRACK_TYPE_AUDIO) {
+                                        if (fmt.channelCount > 0) pt.channels = fmt.channelCount;
+                                        if (fmt.bitrate > 0) pt.bitrate = fmt.bitrate;
+                                        String lowLbl = lbl.toLowerCase(Locale.ROOT);
+                                        if (mime.contains("eac3-joc") || codecs.contains("ec+3")
+                                                || codecs.contains("joc") || lowLbl.contains("atmos")) {
+                                            pt.isAtmos = true;
+                                            finishAtmosScan();
+                                        } else if (mime.contains("eac3") || mime.contains("true-hd") || codecs.startsWith("mlpa")) {
+                                            isEac3 = mime.contains("eac3");
+                                            isTrueHd = mime.contains("true-hd") || codecs.startsWith("mlpa");
+                                            if (atmosScanDone) {
+                                                atmosScanDone = false;
+                                                pendingAtmosTracks[0]++;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                @Override
+                                public int sampleData(DataReader inReader, int length, boolean allowEndOfInput, int part) throws IOException {
+                                    int toRead = Math.min(length, discardBuf.length);
+                                    int n = inReader.read(discardBuf, 0, toRead);
+                                    if (n == C.RESULT_END_OF_INPUT) {
+                                        if (allowEndOfInput) return C.RESULT_END_OF_INPUT;
+                                        throw new EOFException();
+                                    }
+                                    if (n > 0) {
+                                        if (!atmosScanDone) {
+                                            feedAudioForAtmos(discardBuf, 0, n);
+                                        } else if (videoHdrProbeActive && part == SAMPLE_DATA_PART_MAIN) {
+                                            scanBytesForHdr10PlusProbe(discardBuf, 0, n);
+                                            if (videoHdrProbeActive && !currentStreamHasDv
+                                                    && hdrPriority(detectedHdr[0]) < 3 && !sniffedSdrConfirmed
+                                                    && videoFramesProbed < 2) {
+                                                scanProbeHevcAnnexB(discardBuf, 0, n);
+                                            }
+                                        }
+                                    }
+                                    return n;
+                                }
+
+                                @Override
+                                public void sampleData(ParsableByteArray data, int length, int part) {
+                                    if (data == null || length <= 0) return;
+                                    if (!atmosScanDone || (videoHdrProbeActive && part == SAMPLE_DATA_PART_MAIN)) {
+                                        int pos = data.getPosition();
+                                        byte[] arr = data.getData();
+                                        int safeLen = Math.min(length, Math.max(0, arr.length - pos));
+                                        if (safeLen > 0) {
+                                            if (!atmosScanDone) {
+                                                feedAudioForAtmos(arr, pos, safeLen);
+                                            } else if (videoHdrProbeActive) {
+                                                scanBytesForHdr10PlusProbe(arr, pos, safeLen);
+                                                if (videoHdrProbeActive && !currentStreamHasDv
+                                                        && hdrPriority(detectedHdr[0]) < 3 && !sniffedSdrConfirmed
+                                                        && videoFramesProbed < 2) {
+                                                    scanProbeHevcAnnexB(arr, pos, safeLen);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    data.skipBytes(length);
+                                }
+
+                                @Override
+                                public void sampleMetadata(long timeUs, int flags, int size, int offset, CryptoData cryptoData) {
+                                    if (!atmosScanDone) {
+                                        packetsExamined++;
+                                        if (packetsExamined >= 32) {
+                                            finishAtmosScan();
+                                        }
+                                    }
+                                    if (type == C.TRACK_TYPE_VIDEO && probedVideoFps <= 1.0
+                                            && timeUs != C.TIME_UNSET && probeVidPtsCount < probeVidPts.length) {
+                                        probeVidPts[probeVidPtsCount++] = timeUs;
+                                        if (probeVidPtsCount >= 6) {
+                                            long[] sortedPts = Arrays.copyOf(probeVidPts, probeVidPtsCount);
+                                            Arrays.sort(sortedPts);
+                                            long[] deltas = new long[probeVidPtsCount - 1];
+                                            int dn = 0;
+                                            for (int di = 1; di < probeVidPtsCount; di++) {
+                                                long d = sortedPts[di] - sortedPts[di - 1];
+                                                if (d > 4000L && d < 100000L) deltas[dn++] = d;
+                                            }
+                                            if (dn >= 3) {
+                                                Arrays.sort(deltas, 0, dn);
+                                                long medUs = deltas[dn / 2];
+                                                double est = snapStandardFps(1000000.0 / (double) medUs);
+                                                if (est > 1.0 && gen == playbackGen) {
+                                                    probedVideoFps = est;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (videoHdrProbeActive) {
+                                        if (collectingNal) {
+                                            flushProbeNal();
+                                        }
+                                        hdr10pCarryLen = 0;
+                                        videoFramesProbed++;
+                                        if (videoFramesProbed >= 6 || ((currentStreamHasHdr10Plus || sniffedSdrConfirmed) && probedVideoFps > 1.0)) {
+                                            finishVideoHdrProbe();
+                                        }
+                                    }
+                                }
+                            };
+                        }
+
+                        @Override
+                        public void endTracks() {
+                            tracksEnded[0] = true;
+                        }
+
+                        @Override
+                        public void seekMap(SeekMap seekMap) {
+                        }
+                    });
+
+                    PositionHolder posHolder = new PositionHolder();
+                    long deadlineMs = SystemClock.elapsedRealtime() + 2400L;
+                    long totalBytesMoved = 0L;
+                    long lastInputPos = 0L;
+                    int seeks = 0;
+                    boolean publishedHeader = false;
+
+                    while (gen == playbackGen && active && SystemClock.elapsedRealtime() < deadlineMs) {
+                        int res = matched.read(input, posHolder);
+                        long curPos = input.getPosition();
+                        if (curPos > lastInputPos) {
+                            totalBytesMoved += (curPos - lastInputPos);
+                        }
+                        lastInputPos = curPos;
+
+                        if (tracksEnded[0] && !publishedHeader) {
+                            publishedHeader = true;
+                            publishProbeResultsAsync(gen, audList, subList, resolveEffectiveHdrTag(detectedHdr[0]));
+                            if (pendingAtmosTracks[0] <= 0 && pendingVideoHdr[0] <= 0) {
+                                break;
+                            }
+                        }
+                        if (tracksEnded[0] && pendingAtmosTracks[0] <= 0 && pendingVideoHdr[0] <= 0) {
+                            break;
+                        }
+                        if (res == Extractor.RESULT_END_OF_INPUT) {
+                            break;
+                        }
+                        if (res == Extractor.RESULT_SEEK) {
+                            seeks++;
+                            if (seeks > 8) break;
+                            long targetPos = Math.max(0L, posHolder.position);
+                            ds.close();
+                            ds.open(new DataSpec.Builder().setUri(uri).setPosition(targetPos).build());
+                            input = new DefaultExtractorInput(ds, targetPos, totalLen);
+                            lastInputPos = targetPos;
+                        }
+                        if (totalBytesMoved > 8L * 1024L * 1024L) {
+                            break;
+                        }
+                    }
+
+                    if (gen == playbackGen && active) {
+                        vodProbeCompleted = true;
+                        String finalHdr = resolveEffectiveHdrTag(detectedHdr[0]);
+                        if (!audList.isEmpty() || !subList.isEmpty() || !finalHdr.isEmpty() || sniffedSdrConfirmed || probedVideoFps > 1.0) {
+                            publishProbeResultsAsync(gen, audList, subList, finalHdr);
+                            Log.i(TAG, "VLC Media3 probe done: audio=" + audList.size()
+                                    + " sub=" + subList.size() + " hdr=" + finalHdr
+                                    + " (dv=" + currentStreamHasDv + (currentStreamDvProfile > 0 ? ("/P" + currentStreamDvProfile) : "")
+                                    + ", hdr10+=" + currentStreamHasHdr10Plus
+                                    + ", sdr=" + sniffedSdrConfirmed
+                                    + (probedVideoFps > 1.0 ? String.format(Locale.US, ", fps=%.3f", probedVideoFps) : "")
+                                    + ") readKB=" + (totalBytesMoved / 1024L));
+                        }
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "VLC Media3 track probe skipped/stopped: " + t.getMessage());
+                } finally {
+                    if (matched != null) {
+                        try { matched.release(); } catch (Throwable ignored) {}
+                    }
+                    if (ds != null) {
+                        try { ds.close(); } catch (Throwable ignored) {}
+                    }
+                    if (activeProbeDataSource == ds) {
+                        activeProbeDataSource = null;
+                    }
+                }
+            }
+        }, "VlcMetaProbe");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static boolean containsLangHint(String text, String lang) {
+        if (text == null || text.isEmpty() || lang == null || lang.trim().isEmpty()) return false;
+        String low = text.toLowerCase(Locale.ROOT);
+        String lg = lang.trim().toLowerCase(Locale.ROOT);
+        if (low.contains(lg)) return true;
+        if (lg.equals("pl") || lg.equals("pol")) {
+            return low.contains("pol") || low.contains("polish") || low.contains("[pl]") || low.endsWith(" pl");
+        }
+        if (lg.equals("en") || lg.equals("eng")) {
+            return low.contains("eng") || low.contains("ang") || low.contains("[en]") || low.endsWith(" en");
+        }
+        if (lg.equals("de") || lg.equals("deu") || lg.equals("ger")) {
+            return low.contains("deu") || low.contains("ger") || low.contains("niem");
+        }
+        if (lg.equals("fr") || lg.equals("fra") || lg.equals("fre")) {
+            return low.contains("fra") || low.contains("fre") || low.contains("fran");
+        }
+        if (lg.equals("es") || lg.equals("spa")) {
+            return low.contains("spa") || low.contains("esp") || low.contains("hisz");
+        }
+        if (lg.equals("it") || lg.equals("ita")) {
+            return low.contains("ita") || low.contains("wło");
+        }
+        if (lg.equals("ru") || lg.equals("rus")) {
+            return low.contains("rus") || low.contains("ros");
+        }
+        if (lg.equals("uk") || lg.equals("ukr")) {
+            return low.contains("ukr");
+        }
+        if (lg.equals("cs") || lg.equals("ces") || lg.equals("cze")) {
+            return low.contains("cze") || low.contains("ces");
+        }
+        return false;
+    }
+
+    private static String cleanVlcTrackName(String rawName) {
+        if (rawName == null) return "";
+        String s = rawName.trim();
+        if (s.isEmpty()) return "";
+        // VLC często zwraca "Track 1 - [Polski]" lub "Lektor PL - [Polski]"
+        int sep = s.indexOf(" - [");
+        if (sep > 0 && s.endsWith("]")) {
+            String left = s.substring(0, sep).trim();
+            String inner = s.substring(sep + 4, s.length() - 1).trim();
+            String lowLeft = left.toLowerCase(Locale.ROOT);
+            boolean genericLeft = lowLeft.startsWith("track ") || lowLeft.startsWith("ścieżka ") || lowLeft.startsWith("sciezka ");
+            if (genericLeft && !inner.isEmpty()) {
+                return inner;
+            }
+            if (!inner.isEmpty() && !containsLangHint(left, inner)) {
+                return left + " [" + inner + "]";
+            }
+            return left;
+        }
+        String low = s.toLowerCase(Locale.ROOT);
+        if (low.matches("^(track|ścieżka|sciezka)\\s+\\d+$")) {
+            return "";
+        }
+        return s;
     }
 
     private static String aspectTag(int w, int h, int sarNum, int sarDen) {
@@ -3138,8 +5688,10 @@ public class TvVlcController {
             return;
         }
 
-        Map<Integer, IMedia.AudioTrack> audioMeta = new HashMap<Integer, IMedia.AudioTrack>();
-        Map<Integer, IMedia.Track> subMeta = new HashMap<Integer, IMedia.Track>();
+        Map<Integer, IMedia.AudioTrack> audioMetaById = new HashMap<Integer, IMedia.AudioTrack>();
+        List<IMedia.AudioTrack> audioMetaList = new ArrayList<IMedia.AudioTrack>();
+        Map<Integer, IMedia.Track> subMetaById = new HashMap<Integer, IMedia.Track>();
+        List<IMedia.Track> subMetaList = new ArrayList<IMedia.Track>();
         IMedia m = null;
         try {
             m = mediaPlayer.getMedia();
@@ -3148,9 +5700,16 @@ public class TvVlcController {
                 for (IMedia.Track tr : freshTracks) {
                     if (tr == null) continue;
                     if (tr instanceof IMedia.AudioTrack) {
-                        audioMeta.put(tr.id, (IMedia.AudioTrack) tr);
+                        IMedia.AudioTrack at = (IMedia.AudioTrack) tr;
+                        audioMetaList.add(at);
+                        if (tr.id >= 0 && !audioMetaById.containsKey(tr.id)) {
+                            audioMetaById.put(tr.id, at);
+                        }
                     } else if (tr.type == IMedia.Track.Type.Text) {
-                        subMeta.put(tr.id, tr);
+                        subMetaList.add(tr);
+                        if (tr.id >= 0 && !subMetaById.containsKey(tr.id)) {
+                            subMetaById.put(tr.id, tr);
+                        }
                     }
                 }
             }
@@ -3164,6 +5723,9 @@ public class TvVlcController {
             }
         }
 
+        List<ProbedTrack> pAudSnap = probedAudioTracks;
+        List<ProbedTrack> pSubSnap = probedSubTracks;
+
         int curAudio = -1;
         try {
             curAudio = mediaPlayer.getAudioTrack();
@@ -3176,39 +5738,93 @@ public class TvVlcController {
         }
 
         if (aTracks != null) {
+            int audioPos = 0;
             for (MediaPlayer.TrackDescription td : aTracks) {
                 if (td == null || td.id == -1) continue;
-                String base = (td.name != null && !td.name.trim().isEmpty()) ? td.name.trim() : ("Audio #" + td.id);
-                IMedia.AudioTrack meta = audioMeta.get(td.id);
+                IMedia.AudioTrack meta = (td.id >= 0) ? audioMetaById.get(td.id) : null;
+                if (meta == null && audioPos < audioMetaList.size()) {
+                    meta = audioMetaList.get(audioPos);
+                }
+                ProbedTrack pm = (pAudSnap != null && audioPos < pAudSnap.size()) ? pAudSnap.get(audioPos) : null;
+
+                String lang = (pm != null && !pm.language.isEmpty()) ? pm.language
+                        : ((meta != null && meta.language != null && !meta.language.trim().isEmpty()
+                            && !"und".equalsIgnoreCase(meta.language.trim())) ? meta.language.trim() : "");
+                String cleanTd = cleanVlcTrackName(td.name);
+                String metaDesc = (meta != null && meta.description != null) ? meta.description.trim() : "";
+
+                String base;
+                if (pm != null && !pm.label.isEmpty()) {
+                    base = pm.label;
+                } else if (!metaDesc.isEmpty()) {
+                    base = metaDesc;
+                } else if (!cleanTd.isEmpty()) {
+                    base = cleanTd;
+                } else if (!lang.isEmpty()) {
+                    base = lang.toUpperCase(Locale.ROOT);
+                } else {
+                    base = "Audio #" + (audioPos + 1);
+                }
+
+                String ac = "";
                 if (meta != null) {
-                    StringBuilder extra = new StringBuilder();
-                    String ac = mapCodecName(meta.codec != null && !meta.codec.isEmpty() ? meta.codec : meta.originalCodec);
-                    if (!ac.isEmpty()) extra.append(ac);
-                    String ch = channelsTag(meta.channels);
-                    if (!ch.isEmpty()) {
-                        if (extra.length() > 0) extra.append(" ");
-                        extra.append(ch);
-                    }
-                    if (meta.bitrate > 0) {
-                        if (extra.length() > 0) extra.append(" ");
-                        extra.append(meta.bitrate / 1000).append("k");
-                    }
-                    if (meta.language != null && !meta.language.trim().isEmpty()
-                            && !base.toLowerCase(Locale.ROOT).contains(meta.language.trim().toLowerCase(Locale.ROOT))) {
-                        if (extra.length() > 0) extra.append(" ");
-                        extra.append(meta.language.trim().toUpperCase(Locale.ROOT));
-                    }
-                    if (extra.length() > 0) {
-                        base = base + "  (" + extra.toString() + ")";
+                    ac = mapCodecName(meta.codec != null && !meta.codec.isEmpty() ? meta.codec : meta.originalCodec);
+                }
+                if (pm != null && !pm.codec.isEmpty()) {
+                    if (ac.isEmpty() || ("DTS".equals(ac) && "DTS-HD".equals(pm.codec))) {
+                        ac = pm.codec;
                     }
                 }
+
+                String rawAtmosCheck = ((td.name != null ? td.name : "") + " "
+                        + (meta != null && meta.codec != null ? meta.codec : "") + " "
+                        + (meta != null && meta.originalCodec != null ? meta.originalCodec : "") + " "
+                        + metaDesc + " " + base).toLowerCase(Locale.ROOT);
+                boolean isAtmos = (pm != null && pm.isAtmos)
+                        || rawAtmosCheck.contains("atmos")
+                        || rawAtmosCheck.contains("joc")
+                        || rawAtmosCheck.contains("ec+3");
+
+                int chCount = (meta != null && meta.channels > 0) ? meta.channels : (pm != null ? pm.channels : 0);
+                int br = (meta != null && meta.bitrate > 0) ? meta.bitrate : (pm != null ? pm.bitrate : 0);
+
+                StringBuilder extra = new StringBuilder();
+                if (!ac.isEmpty()) extra.append(ac);
+                if (isAtmos) {
+                    if (extra.length() > 0) extra.append(" ");
+                    extra.append("Atmos");
+                }
+                String ch = channelsTag(chCount);
+                if (!ch.isEmpty()) {
+                    if (extra.length() > 0) extra.append(" ");
+                    extra.append(ch);
+                }
+                if (br > 0) {
+                    if (extra.length() > 0) extra.append(" ");
+                    extra.append(br / 1000).append("k");
+                }
+                if (!lang.isEmpty() && !containsLangHint(base, lang)) {
+                    if (extra.length() > 0) extra.append(" ");
+                    extra.append(lang.toUpperCase(Locale.ROOT));
+                }
+                if (extra.length() > 0) {
+                    base = base + "  (" + extra.toString() + ")";
+                }
                 audioItems.add(new TrackItem(td.id, base, td.id == curAudio, true));
+                audioPos++;
             }
         }
         if (audioItems.isEmpty()) {
             audioItems.add(new TrackItem(-1, "Brak dodatkowych ścieżek audio", false, false));
         } else {
             audioItems.add(new TrackItem(-1, "Wyłącz dźwięk (brak ścieżki)", curAudio == -1, true));
+        }
+        if (!customAudioMode) {
+            boolean isPcm = "pcm".equals(audioOutputMode);
+            boolean isHd = "hd".equals(audioOutputMode);
+            audioItems.add(new TrackItem(-100, "[TRYB] Audio: Auto ARC (AC3 / E-AC3 / DTS Core)", !isPcm && !isHd, true));
+            audioItems.add(new TrackItem(-102, "[TRYB] Audio: HD Bitstream (eARC: +DTS-HD / TrueHD)", isHd, true));
+            audioItems.add(new TrackItem(-101, "[TRYB] Audio: PCM (dekodowanie SW)", isPcm, true));
         }
 
         int curSub = -1;
@@ -3224,24 +5840,53 @@ public class TvVlcController {
 
         List<TrackItem> foundSubs = new ArrayList<TrackItem>();
         if (sTracks != null) {
+            int subPos = 0;
             for (MediaPlayer.TrackDescription td : sTracks) {
                 if (td == null || td.id == -1) continue;
-                String base = (td.name != null && !td.name.trim().isEmpty()) ? td.name.trim() : ("Napisy #" + td.id);
-                IMedia.Track meta = subMeta.get(td.id);
+                IMedia.Track meta = (td.id >= 0) ? subMetaById.get(td.id) : null;
+                if (meta == null && subPos < subMetaList.size()) {
+                    meta = subMetaList.get(subPos);
+                }
+                ProbedTrack pm = (pSubSnap != null && subPos < pSubSnap.size()) ? pSubSnap.get(subPos) : null;
+
+                String lang = (pm != null && !pm.language.isEmpty()) ? pm.language
+                        : ((meta != null && meta.language != null && !meta.language.trim().isEmpty()
+                            && !"und".equalsIgnoreCase(meta.language.trim())) ? meta.language.trim() : "");
+                String cleanTd = cleanVlcTrackName(td.name);
+                String metaDesc = (meta != null && meta.description != null) ? meta.description.trim() : "";
+
+                String base;
+                if (pm != null && !pm.label.isEmpty()) {
+                    base = pm.label;
+                } else if (!metaDesc.isEmpty()) {
+                    base = metaDesc;
+                } else if (!cleanTd.isEmpty()) {
+                    base = cleanTd;
+                } else if (!lang.isEmpty()) {
+                    base = lang.toUpperCase(Locale.ROOT);
+                } else {
+                    base = "Napisy #" + (subPos + 1);
+                }
+
+                String sc = "";
                 if (meta != null) {
-                    StringBuilder extra = new StringBuilder();
-                    String sc = mapCodecName(meta.codec != null && !meta.codec.isEmpty() ? meta.codec : meta.originalCodec);
-                    if (!sc.isEmpty()) extra.append(sc);
-                    if (meta.language != null && !meta.language.trim().isEmpty()
-                            && !base.toLowerCase(Locale.ROOT).contains(meta.language.trim().toLowerCase(Locale.ROOT))) {
-                        if (extra.length() > 0) extra.append(" ");
-                        extra.append(meta.language.trim().toUpperCase(Locale.ROOT));
-                    }
-                    if (extra.length() > 0) {
-                        base = base + "  (" + extra.toString() + ")";
-                    }
+                    sc = mapCodecName(meta.codec != null && !meta.codec.isEmpty() ? meta.codec : meta.originalCodec);
+                }
+                if (sc.isEmpty() && pm != null && !pm.codec.isEmpty()) {
+                    sc = pm.codec;
+                }
+
+                StringBuilder extra = new StringBuilder();
+                if (!sc.isEmpty()) extra.append(sc);
+                if (!lang.isEmpty() && !containsLangHint(base, lang)) {
+                    if (extra.length() > 0) extra.append(" ");
+                    extra.append(lang.toUpperCase(Locale.ROOT));
+                }
+                if (extra.length() > 0) {
+                    base = base + "  (" + extra.toString() + ")";
                 }
                 foundSubs.add(new TrackItem(td.id, base, td.id == curSub, true));
+                subPos++;
             }
         }
         if (foundSubs.isEmpty()) {
@@ -3257,11 +5902,11 @@ public class TvVlcController {
 
         int audioRealCount = 0;
         for (TrackItem it : audioItems) {
-            if (it.selectable && it.id != -1) audioRealCount++;
+            if (it.selectable && it.id >= 0) audioRealCount++;
         }
         int subRealCount = 0;
         for (TrackItem it : subItems) {
-            if (it.selectable && it.id != -1) subRealCount++;
+            if (it.selectable && it.id >= 0) subRealCount++;
         }
 
         tabAudioBtn.setText("AUDIO (" + audioRealCount + ")");
@@ -3391,14 +6036,14 @@ public class TvVlcController {
         }
         customAudioMode = false;
         pendingCustomAudioId = -1;
-        trackMenuOpen = true;
+        setTrackMenuOpenState(true);
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
                     ensureInitUi(activity);
                     if (mediaPlayer == null || !active) {
-                        trackMenuOpen = false;
+                        setTrackMenuOpenState(false);
                         return;
                     }
                     if (infobar != null) {
@@ -3418,7 +6063,7 @@ public class TvVlcController {
                     List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
                     trackSelIdx = 0;
                     for (int i = 0; i < list.size(); i++) {
-                        if (list.get(i).active) {
+                        if (list.get(i).active && list.get(i).id >= -1) {
                             trackSelIdx = i;
                             break;
                         }
@@ -3428,7 +6073,7 @@ public class TvVlcController {
                     trackPanel.setVisibility(View.VISIBLE);
                     trackPanel.bringToFront();
                 } catch (Throwable t) {
-                    trackMenuOpen = false;
+                    setTrackMenuOpenState(false);
                     Log.e(TAG, "openTrackMenu failed", t);
                 }
             }
@@ -3442,14 +6087,14 @@ public class TvVlcController {
         }
         customAudioMode = true;
         pendingCustomAudioId = -1;
-        trackMenuOpen = true;
+        setTrackMenuOpenState(true);
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
                     ensureInitUi(activity);
                     if (mediaPlayer == null || !active) {
-                        trackMenuOpen = false;
+                        setTrackMenuOpenState(false);
                         customAudioMode = false;
                         return;
                     }
@@ -3473,7 +6118,7 @@ public class TvVlcController {
                         audioItems.add(new TrackItem(id, lbl, id == currentId, true));
                     }
                     if (audioItems.isEmpty()) {
-                        trackMenuOpen = false;
+                        setTrackMenuOpenState(false);
                         customAudioMode = false;
                         return;
                     }
@@ -3494,7 +6139,7 @@ public class TvVlcController {
                     trackPanel.setVisibility(View.VISIBLE);
                     trackPanel.bringToFront();
                 } catch (Throwable t) {
-                    trackMenuOpen = false;
+                    setTrackMenuOpenState(false);
                     customAudioMode = false;
                     Log.e(TAG, "openCustomAudioMenu failed", t);
                 }
@@ -3509,7 +6154,7 @@ public class TvVlcController {
     }
 
     public static void closeTrackMenu() {
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         customAudioMode = false;
         pendingCustomAudioId = -1;
         final Activity activity = getActivity();
@@ -3553,7 +6198,7 @@ public class TvVlcController {
                 List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
                 trackSelIdx = 0;
                 for (int i = 0; i < list.size(); i++) {
-                    if (list.get(i).active) {
+                    if (list.get(i).active && list.get(i).id >= -1) {
                         trackSelIdx = i;
                         break;
                     }
@@ -3563,29 +6208,87 @@ public class TvVlcController {
         });
     }
 
+    private static void reopenCurrentStreamUi(final int overrideAudioTrack, final String toastMsg) {
+        final String recUrl = currentUrl;
+        if (recUrl == null || recUrl.isEmpty() || !active) {
+            return;
+        }
+        long resumeMs = 0L;
+        if (vodMode && mediaPlayer != null) {
+            try {
+                long cur = mediaPlayer.getTime();
+                if (cur > 0L) resumeMs = cur;
+            } catch (Throwable ignored) {
+            }
+        }
+        int curAud = -2;
+        int curSub = -2;
+        if (mediaPlayer != null) {
+            try { curAud = mediaPlayer.getAudioTrack(); } catch (Throwable ignored) {}
+            try { curSub = mediaPlayer.getSpuTrack(); } catch (Throwable ignored) {}
+        }
+        pendingRestoreAudioTrack = (overrideAudioTrack != -2) ? overrideAudioTrack : ((curAud >= -1) ? curAud : -2);
+        pendingRestoreSubTrack = (curSub >= -1) ? curSub : -2;
+        pendingSeekMs = (resumeMs >= 1000L) ? resumeMs : -1L;
+        forceReopenOnce = true;
+        currentStreamAudioMode = "";
+        final boolean savedFs = inFullscreen;
+        final boolean savedDeint = streamDeintPipeline;
+        if (toastMsg != null && !toastMsg.isEmpty()) {
+            showTopPillUi(toastMsg, 2800);
+        }
+        playWithOptions(recUrl, 0.0, 0.0, 1.0, 1.0, savedFs, savedDeint);
+    }
+
     public static void confirmTrackMenu() {
         final Activity activity = getActivity();
         if (activity == null || !trackMenuOpen) return;
         final boolean wasCustomAudio = customAudioMode;
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         customAudioMode = false;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                boolean reopened = false;
                 try {
                     List<TrackItem> list = (trackTab == 0) ? audioItems : subItems;
                     if (mediaPlayer != null && trackSelIdx >= 0 && trackSelIdx < list.size()) {
                         TrackItem item = list.get(trackSelIdx);
                         if (item.selectable) {
                             if (trackTab == 0) {
-                                if (wasCustomAudio) {
+                                if (item.id == -100 || item.id == -101 || item.id == -102) {
+                                    String newMode = (item.id == -101) ? "pcm" : ((item.id == -102) ? "hd" : "auto");
+                                    if (!newMode.equals(audioOutputMode)) {
+                                        audioOutputMode = newMode;
+                                        reopened = true;
+                                        String toastTxt = "pcm".equals(newMode)
+                                                ? "AUDIO: PCM (dekodowanie SW)"
+                                                : ("hd".equals(newMode)
+                                                    ? "AUDIO: HD Bitstream (eARC: +DTS-HD / TrueHD)"
+                                                    : "AUDIO: Auto ARC (AC3 / E-AC3 / DTS Core)");
+                                        reopenCurrentStreamUi(-2, toastTxt);
+                                    } else {
+                                        showTopPillUi("TRYB AUDIO: już aktywny", 1800);
+                                    }
+                                } else if (wasCustomAudio) {
                                     if (item.id >= 0) {
                                         pendingCustomAudioId = item.id;
                                         showTopPillUi("AUDIO: " + item.label, 2800);
                                     }
                                 } else {
-                                    mediaPlayer.setAudioTrack(item.id);
-                                    showTopPillUi("AUDIO: " + item.label, 2800);
+                                    int curAud = -2;
+                                    try { curAud = mediaPlayer.getAudioTrack(); } catch (Throwable ignored) {}
+                                    if (item.id == curAud) {
+                                        showTopPillUi("AUDIO: już aktywna", 1600);
+                                    } else if (!"pcm".equals(audioOutputMode) && item.id >= 0) {
+                                        // Czysty restart strumienia z :audio-track-id=X zapobiega rozjazdowi A/V
+                                        // przy przejściu PCM <-> AC-3 5.1 passthrough (SAT) oraz 10s przycięciu AudioTrack w MKV
+                                        reopened = true;
+                                        reopenCurrentStreamUi(item.id, "AUDIO: " + item.label);
+                                    } else {
+                                        mediaPlayer.setAudioTrack(item.id);
+                                        showTopPillUi("AUDIO: " + item.label, 2800);
+                                    }
                                 }
                             } else {
                                 mediaPlayer.setSpuTrack(item.id);
@@ -3599,7 +6302,9 @@ public class TvVlcController {
                     if (trackPanel != null) {
                         trackPanel.setVisibility(View.GONE);
                     }
-                    refreshDynamicInfobarUi();
+                    if (!reopened) {
+                        refreshDynamicInfobarUi();
+                    }
                 }
             }
         });
@@ -3618,15 +6323,31 @@ public class TvVlcController {
             IMedia.VideoTrack vt = null;
             IMedia.AudioTrack activeAt = null;
             IMedia.AudioTrack firstAt = null;
+            List<IMedia.AudioTrack> diagAudioList = new ArrayList<IMedia.AudioTrack>();
             int audioCount = 0;
             int subCount = 0;
             int selAudioId = -1;
+            int selAudioPos = -1;
             int selSubId = -1;
             int selVideoId = -1;
             try {
                 selAudioId = mediaPlayer.getAudioTrack();
                 selSubId = mediaPlayer.getSpuTrack();
                 selVideoId = mediaPlayer.getVideoTrack();
+                if (selAudioId != -1) {
+                    MediaPlayer.TrackDescription[] aDesc = mediaPlayer.getAudioTracks();
+                    if (aDesc != null) {
+                        int p = 0;
+                        for (MediaPlayer.TrackDescription td : aDesc) {
+                            if (td == null || td.id == -1) continue;
+                            if (td.id == selAudioId) {
+                                selAudioPos = p;
+                                break;
+                            }
+                            p++;
+                        }
+                    }
+                }
             } catch (Throwable ignored) {
             }
 
@@ -3671,8 +6392,9 @@ public class TvVlcController {
                     } else if (tr instanceof IMedia.AudioTrack) {
                         audioCount++;
                         IMedia.AudioTrack at = (IMedia.AudioTrack) tr;
+                        diagAudioList.add(at);
                         if (firstAt == null) firstAt = at;
-                        if (at.id == selAudioId) activeAt = at;
+                        if (at.id >= 0 && at.id == selAudioId) activeAt = at;
                     } else if (tr.type == IMedia.Track.Type.Text) {
                         subCount++;
                     }
@@ -3692,7 +6414,22 @@ public class TvVlcController {
             }
 
             if (activeAt == null && selAudioId != -1) {
-                activeAt = firstAt;
+                if (selAudioPos >= 0 && selAudioPos < diagAudioList.size()) {
+                    activeAt = diagAudioList.get(selAudioPos);
+                } else {
+                    activeAt = firstAt;
+                }
+            }
+            List<ProbedTrack> pAudDiag = probedAudioTracks;
+            ProbedTrack activePm = null;
+            if (selAudioId != -1 && pAudDiag != null && !pAudDiag.isEmpty()) {
+                int pmIdx = (selAudioPos >= 0 && selAudioPos < pAudDiag.size()) ? selAudioPos : 0;
+                activePm = pAudDiag.get(pmIdx);
+                if (audioCount < pAudDiag.size()) audioCount = pAudDiag.size();
+            }
+            List<ProbedTrack> pSubDiag = probedSubTracks;
+            if (pSubDiag != null && subCount < pSubDiag.size()) {
+                subCount = pSubDiag.size();
             }
 
             int vw = lastLayoutW;
@@ -3782,11 +6519,22 @@ public class TvVlcController {
                 }
                 String rawVc = (codecTrack.codec != null ? codecTrack.codec : "") + " " + (codecTrack.originalCodec != null ? codecTrack.originalCodec : "");
                 String lowVc = rawVc.toLowerCase(Locale.ROOT);
+                String bestHdr = "";
                 if (lowVc.contains("dvhe") || lowVc.contains("dvh1")) {
-                    lastHdrTag = "Dolby Vision";
-                } else if (lastHdrTag.isEmpty() && (vh >= 2000 || vw >= 3600) && vc.contains("HEVC")) {
-                    lastHdrTag = "HDR";
+                    currentStreamHasDv = true;
+                    bestHdr = "Dolby Vision";
                 }
+                if (hdrPriority(probedVideoHdrTag) > hdrPriority(bestHdr)) {
+                    bestHdr = probedVideoHdrTag;
+                }
+                if (hdrPriority(sniffedHdrTag) > hdrPriority(bestHdr)) {
+                    bestHdr = sniffedHdrTag;
+                }
+                if (bestHdr.isEmpty() && !sniffedSdrConfirmed && sniffedBt2020 && (vh >= 2000 || vw >= 3600) && vc.contains("HEVC")) {
+                    bestHdr = "HDR";
+                }
+                bestHdr = resolveEffectiveHdrTag(bestHdr);
+                lastHdrTag = bestHdr;
                 if (badgeHdr && !lastHdrTag.isEmpty()) {
                     sb.append("  •  ").append(lastHdrTag);
                 }
@@ -3796,32 +6544,47 @@ public class TvVlcController {
                 }
             }
 
-            if (activeAt != null) {
+            if (activeAt != null || activePm != null) {
                 StringBuilder ab = new StringBuilder();
-                String ac = mapCodecName(activeAt.codec != null && !activeAt.codec.isEmpty() ? activeAt.codec : activeAt.originalCodec);
+                String ac = (activeAt != null)
+                        ? mapCodecName(activeAt.codec != null && !activeAt.codec.isEmpty() ? activeAt.codec : activeAt.originalCodec)
+                        : "";
+                if (activePm != null && !activePm.codec.isEmpty()) {
+                    if (ac.isEmpty() || ("DTS".equals(ac) && "DTS-HD".equals(activePm.codec))) {
+                        ac = activePm.codec;
+                    }
+                }
                 if (!ac.isEmpty()) ab.append(ac);
-                String ch = channelsTag(activeAt.channels);
+                int chCnt = (activeAt != null && activeAt.channels > 0) ? activeAt.channels : (activePm != null ? activePm.channels : 0);
+                String ch = channelsTag(chCnt);
                 if (!ch.isEmpty()) {
                     if (ab.length() > 0) ab.append(" ");
                     ab.append(ch);
                 }
-                if (activeAt.rate > 0) {
+                if (activeAt != null && activeAt.rate > 0) {
                     if (ab.length() > 0) ab.append(" ");
                     ab.append(String.format(Locale.US, "%.0f kHz", activeAt.rate / 1000.0));
                 }
-                if (activeAt.bitrate > 0) {
-                    ab.append(" ").append(activeAt.bitrate / 1000).append("k");
+                int aBr = (activeAt != null && activeAt.bitrate > 0) ? activeAt.bitrate : (activePm != null ? activePm.bitrate : 0);
+                if (aBr > 0) {
+                    ab.append(" ").append(aBr / 1000).append("k");
                 }
-                if (activeAt.language != null && !activeAt.language.trim().isEmpty()) {
-                    ab.append(" [").append(activeAt.language.trim().toUpperCase(Locale.ROOT)).append("]");
+                String aLang = (activeAt != null && activeAt.language != null && !activeAt.language.trim().isEmpty())
+                        ? activeAt.language.trim() : (activePm != null ? activePm.language : "");
+                if (aLang != null && !aLang.isEmpty() && !"und".equalsIgnoreCase(aLang)) {
+                    ab.append(" [").append(aLang.toUpperCase(Locale.ROOT)).append("]");
                 }
                 if (audioCount > 1) {
                     ab.append(" (").append(audioCount).append(" aud)");
                 }
-                String rawAc = ((activeAt.codec != null ? activeAt.codec : "") + " "
-                        + (activeAt.originalCodec != null ? activeAt.originalCodec : "") + " "
-                        + (activeAt.description != null ? activeAt.description : "")).toLowerCase(Locale.ROOT);
-                lastAtmosTag = (rawAc.contains("atmos") || rawAc.contains("joc") || rawAc.contains("ec+3")) ? "ATMOS" : "";
+                String rawAc = ((activeAt != null && activeAt.codec != null ? activeAt.codec : "") + " "
+                        + (activeAt != null && activeAt.originalCodec != null ? activeAt.originalCodec : "") + " "
+                        + (activeAt != null && activeAt.description != null ? activeAt.description : "") + " "
+                        + (activePm != null ? activePm.label : "")).toLowerCase(Locale.ROOT);
+                boolean isAtmos = (activePm != null && activePm.isAtmos)
+                        || (!sniffedAtmosTag.isEmpty() && ("E-AC3".equals(ac) || "TrueHD".equals(ac)))
+                        || rawAc.contains("atmos") || rawAc.contains("joc") || rawAc.contains("ec+3");
+                lastAtmosTag = isAtmos ? "ATMOS" : "";
                 if (badgeAtmos && !lastAtmosTag.isEmpty()) {
                     if (ab.length() > 0) ab.append(" ");
                     ab.append(lastAtmosTag);
@@ -4132,11 +6895,19 @@ public class TvVlcController {
             lp.topMargin = top;
         }
 
-        videoView.setLayoutParams(lp);
+        boxW = w;
+        boxH = h;
+        videoContainer.setLayoutParams(lp);
+        videoContainer.setVisibility(View.VISIBLE);
         videoView.setVisibility(View.VISIBLE);
-        videoView.bringToFront();
+        if (subtitlesView != null) {
+            subtitlesView.setVisibility(View.VISIBLE);
+            subtitlesView.bringToFront();
+        }
+        int[] fitWh = updateVideoSurfaceLayoutUi();
+        videoContainer.bringToFront();
         if (!fullscreen) {
-            trackMenuOpen = false;
+            setTrackMenuOpenState(false);
             customAudioMode = false;
             pendingCustomAudioId = -1;
             if (trackPanel != null) trackPanel.setVisibility(View.GONE);
@@ -4160,11 +6931,129 @@ public class TvVlcController {
             if (trackPanel != null && trackMenuOpen) trackPanel.bringToFront();
             if (topPill != null) topPill.bringToFront();
         }
-        return new int[]{w, h};
+        return fitWh;
     }
 
     public static void play(final String url, final double fx, final double fy, final double fw, final double fh, final boolean fullscreen) {
         playWithOptions(url, fx, fy, fw, fh, fullscreen, fullscreen);
+    }
+
+    private static void startPlaybackNowUi(final Activity activity, final int reqGen,
+                                           final String url, final String uKey, final String reqMode,
+                                           final double fx, final double fy, final double fw, final double fh,
+                                           final boolean fullscreen, final boolean allowDeinterlace,
+                                           final boolean wantDeint, final String targetDeintMode,
+                                           final String targetAudioMode) {
+        try {
+            if (reqGen != playbackGen) {
+                return;
+            }
+            ensureInitUi(activity);
+            createFreshMediaPlayerUi(reqGen);
+            if (mediaPlayer == null) {
+                playbackState = -1;
+                lastStatus = "VLC BŁĄD: brak instancji MediaPlayer";
+                return;
+            }
+
+            int[] wh = applyBoundsUi(activity, fx, fy, fw, fh, fullscreen);
+            IVLCVout vout = mediaPlayer.getVLCVout();
+            if (!vout.areViewsAttached()) {
+                vout.setVideoView(videoView);
+                if (subtitlesView != null) {
+                    vout.setSubtitlesView(subtitlesView);
+                }
+                vout.attachViews(videoLayoutListener);
+            }
+            vout.setWindowSize(wh[0], wh[1]);
+
+            currentUrl = url;
+            streamDeintPipeline = wantDeint;
+            currentStreamDeintMode = targetDeintMode;
+            currentStreamAudioMode = targetAudioMode;
+            lastStatus = "VLC: Łączenie...";
+            String effectiveUrl = url;
+            boolean isNfsBridge = url.startsWith("e2nfs://");
+            boolean isE2iProxyPre = url.contains("/stream?ref=") || url.contains("/stream/");
+            boolean isHlsPre = isHlsStreamUrl(url);
+            boolean isDirectDvbPre = isDirectEnigmaDvbUrl(url);
+            boolean isVodFilePre = isNfsBridge || vodMode || url.contains("/file?file=");
+            boolean isBurstPre = !isVodFilePre && (isE2iProxyPre || isHlsPre || !isDirectDvbPre);
+            uiHandler.removeCallbacks(vlcBitratePollRunnable);
+            boolean isTsBridge = false;
+            if (isNfsBridge) {
+                NfsHttpBridge.stopActiveStreams();
+                effectiveUrl = NfsHttpBridge.registerStream(url);
+                Log.i(TAG, "VLC NFS bridge -> " + effectiveUrl);
+            } else if (isDirectDvbPre && !vodMode) {
+                try {
+                    NfsHttpBridge.stopActiveStreams();
+                    effectiveUrl = NfsHttpBridge.registerLiveTsStream(url, reqGen);
+                    isTsBridge = true;
+                    Log.i(TAG, "VLC DVB TS sniffer bridge -> " + effectiveUrl);
+                } catch (Throwable bt) {
+                    Log.w(TAG, "VLC DVB TS bridge fallback to direct URL", bt);
+                    effectiveUrl = url;
+                }
+            }
+            boolean isBridged = isNfsBridge || isTsBridge;
+            resetBitrateMeter(isBurstPre, isBridged);
+            Media media = new Media(libVlc, Uri.parse(effectiveUrl));
+            if (wantDeint) {
+                // Jawne dekodowanie programowe (avcodec) + filtr deinterlace:
+                // zapewnia prawdziwe 25i->50p także na Amlogic (Mi Box 4K), gdzie OMX nie spada sam na SW.
+                media.setHWDecoderEnabled(false, false);
+                media.addOption(":no-mediacodec-dr");
+                media.addOption(":no-omxil-dr");
+                media.addOption(":deinterlace=1");
+                media.addOption(":deinterlace-mode=" + targetDeintMode);
+                Log.i(TAG, "playWithOptions: SW+DEINT mode=" + targetDeintMode + " fs=" + fullscreen);
+            } else {
+                media.setHWDecoderEnabled(true, false);
+                media.addOption(":mediacodec-dr");
+                media.addOption(":avcodec-fast");
+                Log.i(TAG, "playWithOptions: HW direct mode=" + reqMode + " allowDeint=" + allowDeinterlace + " fs=" + fullscreen);
+            }
+            if (pendingRestoreAudioTrack >= 0) {
+                media.addOption(":audio-track-id=" + pendingRestoreAudioTrack);
+                Log.i(TAG, "Opening stream with initial :audio-track-id=" + pendingRestoreAudioTrack);
+            }
+            boolean isE2iProxy = url.contains("/stream?ref=") || url.contains("/stream/");
+            boolean isHls = isHlsStreamUrl(url);
+            boolean isKnownUhd = uhdStreamKeys.contains(uKey);
+            int cacheMs = (isNfsBridge || vodMode) ? 12000 : (isHls ? 5000 : (isKnownUhd ? 4000 : (isE2iProxy ? 2500 : 1800)));
+            lastCacheMs = cacheMs;
+            media.addOption(":network-caching=" + cacheMs);
+            media.addOption(":live-caching=" + cacheMs);
+            if (isNfsBridge || vodMode) {
+                media.addOption(":file-caching=" + cacheMs);
+            }
+            if (isHls) {
+                media.addOption(":adaptive-logic=highest");
+                media.addOption(":http-reconnect");
+                media.addOption(":http-user-agent=Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+            }
+            mediaPlayer.setMedia(media);
+            media.release();
+            mediaPlayer.setScale(0f);
+            mediaPlayer.setAspectRatio(null);
+            mediaPlayer.play();
+            if ("pcm".equals(targetAudioMode) || volume != 100) {
+                mediaPlayer.setVolume(volume);
+            }
+            active = true;
+            if (!isBridged) {
+                uiHandler.removeCallbacks(vlcBitratePollRunnable);
+                uiHandler.postDelayed(vlcBitratePollRunnable, BITRATE_BUCKET_MS);
+            }
+            if ((isNfsBridge || vodMode) && !vodProbeCompleted) {
+                startVodTrackProbeAsync(url, reqGen);
+            }
+        } catch (Throwable t) {
+            playbackState = -1;
+            lastStatus = "VLC WYJĄTEK: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+            Log.e(TAG, "play failed", t);
+        }
     }
 
     public static void playWithOptions(final String url, final double fx, final double fy, final double fw, final double fh,
@@ -4182,7 +7071,13 @@ public class TvVlcController {
                 && !"off".equals(reqMode)
                 && !uhdStreamKeys.contains(uKey);
         final String targetDeintMode = wantDeint ? reqMode : "off";
-        final boolean samePipeline = (streamDeintPipeline == wantDeint) && targetDeintMode.equals(currentStreamDeintMode);
+        final String targetAudioMode = audioOutputMode;
+        final boolean forceReopen = forceReopenOnce;
+        forceReopenOnce = false;
+        final boolean samePipeline = !forceReopen
+                && (streamDeintPipeline == wantDeint)
+                && targetDeintMode.equals(currentStreamDeintMode)
+                && targetAudioMode.equals(currentStreamAudioMode);
         final boolean preSame = url.equals(currentUrl) && active && playbackState == 2 && samePipeline;
         final int reqGen = preSame ? playbackGen : ++playbackGen;
         if (!preSame) {
@@ -4196,114 +7091,119 @@ public class TvVlcController {
                     if (reqGen != playbackGen) {
                         return;
                     }
+                    afrWaitingForHdmi = false;
+                    afrSawHdmiUnplug = false;
+                    uiHandler.removeCallbacks(afrResumeRunnable);
                     ensureInitUi(activity);
-                    boolean samePlaying = url.equals(currentUrl)
+                    boolean sameUrl = url.equals(currentUrl);
+                    boolean samePlaying = !forceReopen
+                            && sameUrl
                             && active
                             && mediaPlayer != null
                             && mediaPlayer.isPlaying()
                             && (streamDeintPipeline == wantDeint)
-                            && targetDeintMode.equals(currentStreamDeintMode);
-                    if (!samePlaying) {
-                        trackMenuOpen = false;
-                        customAudioMode = false;
-                        pendingCustomAudioId = -1;
-                        if (trackPanel != null) trackPanel.setVisibility(View.GONE);
-                        if (ibDeintBadge != null) ibDeintBadge.setVisibility(View.GONE);
-                        lastVideoW = 0;
-                        lastVideoH = 0;
-                        lastLayoutW = 0;
-                        lastLayoutH = 0;
-                        lastSarNum = 0;
-                        lastSarDen = 0;
-                        resetVlcFpsMeter();
-                        lastHdrTag = "";
-                        lastAtmosTag = "";
-                        lastResBadge = "";
-                        lastAspectBadge = "";
-                        lastVCodecBadge = "";
-                        lastAudioBadge = "";
-                        lastSubCountBadge = 0;
-                        lastSubActiveBadge = false;
-                        lastBitrateMbps = 0f;
-                        lastBufferingPct = 0;
-                        lastVlcLostPics = 0;
-                        clearSignalInfo();
-                        if (topHudGraph != null) topHudGraph.clearSamples();
-                        appliedSurfaceFrameRate = 0f;
-                        playbackState = 1;
-                        recreateMediaPlayerUi(reqGen);
+                            && targetDeintMode.equals(currentStreamDeintMode)
+                            && targetAudioMode.equals(currentStreamAudioMode);
+                    if (samePlaying) {
+                        int[] wh = applyBoundsUi(activity, fx, fy, fw, fh, fullscreen);
+                        IVLCVout vout = mediaPlayer.getVLCVout();
+                        if (!vout.areViewsAttached()) {
+                            vout.setVideoView(videoView);
+                            if (subtitlesView != null) {
+                                vout.setSubtitlesView(subtitlesView);
+                            }
+                            vout.attachViews(videoLayoutListener);
+                        }
+                        vout.setWindowSize(wh[0], wh[1]);
+                        return;
                     }
 
-                    int[] wh = applyBoundsUi(activity, fx, fy, fw, fh, fullscreen);
-
-                    IVLCVout vout = mediaPlayer.getVLCVout();
-                    if (!vout.areViewsAttached()) {
-                        vout.setVideoView(videoView);
-                        vout.attachViews(videoLayoutListener);
+                    if (!sameUrl) {
+                        abortActiveProbe();
+                        probedAudioTracks = Collections.emptyList();
+                        probedSubTracks = Collections.emptyList();
+                        probedVideoHdrTag = "";
+                        probedVideoFps = 0.0;
+                        vodProbeCompleted = false;
+                        sniffedHdrTag = "";
+                        sniffedAtmosTag = "";
+                        sniffedBt2020 = false;
+                        sniffedSdrConfirmed = false;
+                        currentStreamHasDv = false;
+                        currentStreamHasHdr10Plus = false;
+                        currentStreamDvProfile = -1;
+                        streamPmtInfo = "";
+                        pendingRestoreAudioTrack = -2;
+                        pendingRestoreSubTrack = -2;
                     }
-                    vout.setWindowSize(wh[0], wh[1]);
+                    setTrackMenuOpenState(false);
+                    customAudioMode = false;
+                    pendingCustomAudioId = -1;
+                    if (trackPanel != null) trackPanel.setVisibility(View.GONE);
+                    if (ibDeintBadge != null) ibDeintBadge.setVisibility(View.GONE);
+                    lastVideoW = 0;
+                    lastVideoH = 0;
+                    lastLayoutW = 0;
+                    lastLayoutH = 0;
+                    lastSarNum = 0;
+                    lastSarDen = 0;
+                    resetVlcFpsMeter();
+                    lastHdrTag = "";
+                    lastAtmosTag = "";
+                    lastResBadge = "";
+                    lastAspectBadge = "";
+                    lastVCodecBadge = "";
+                    lastAudioBadge = "";
+                    lastSubCountBadge = 0;
+                    lastSubActiveBadge = false;
+                    lastBitrateMbps = 0f;
+                    lastBufferingPct = 0;
+                    lastVlcLostPics = 0;
+                    clearSignalInfo();
+                    if (topHudGraph != null) topHudGraph.clearSamples();
+                    appliedSurfaceFrameRate = 0f;
+                    playbackState = 1;
+                    active = true;
 
-                    if (!samePlaying) {
-                        currentUrl = url;
-                        streamDeintPipeline = wantDeint;
-                        currentStreamDeintMode = targetDeintMode;
-                        lastStatus = "VLC: Łączenie...";
-                        String effectiveUrl = url;
-                        boolean isNfsBridge = url.startsWith("e2nfs://");
-                        boolean isE2iProxyPre = url.contains("/stream?ref=") || url.contains("/stream/");
-                        boolean isHlsPre = isHlsStreamUrl(url);
-                        boolean isDirectDvbPre = isDirectEnigmaDvbUrl(url);
-                        boolean isVodFilePre = isNfsBridge || vodMode || url.contains("/file?file=");
-                        boolean isBurstPre = !isVodFilePre && (isE2iProxyPre || isHlsPre || !isDirectDvbPre);
-                        uiHandler.removeCallbacks(vlcBitratePollRunnable);
-                        resetBitrateMeter(isBurstPre, isNfsBridge);
-                        if (isNfsBridge) {
-                            NfsHttpBridge.stopActiveStreams();
-                            effectiveUrl = NfsHttpBridge.registerStream(url);
-                            Log.i(TAG, "VLC NFS bridge -> " + effectiveUrl);
-                        }
-                        Media media = new Media(libVlc, Uri.parse(effectiveUrl));
-                        if (wantDeint) {
-                            // Jawne dekodowanie programowe (avcodec) + filtr deinterlace:
-                            // zapewnia prawdziwe 25i->50p także na Amlogic (Mi Box 4K), gdzie OMX nie spada sam na SW.
-                            media.setHWDecoderEnabled(false, false);
-                            media.addOption(":no-mediacodec-dr");
-                            media.addOption(":no-omxil-dr");
-                            media.addOption(":deinterlace=1");
-                            media.addOption(":deinterlace-mode=" + targetDeintMode);
-                            Log.i(TAG, "playWithOptions: SW+DEINT mode=" + targetDeintMode + " fs=" + fullscreen);
-                        } else {
-                            media.setHWDecoderEnabled(true, false);
-                            media.addOption(":mediacodec-dr");
-                            media.addOption(":avcodec-fast");
-                            Log.i(TAG, "playWithOptions: HW direct mode=" + reqMode + " allowDeint=" + allowDeinterlace + " fs=" + fullscreen);
-                        }
-                        boolean isE2iProxy = url.contains("/stream?ref=") || url.contains("/stream/");
-                        boolean isHls = isHlsStreamUrl(url);
-                        boolean isKnownUhd = uhdStreamKeys.contains(uKey);
-                        int cacheMs = (isNfsBridge || vodMode) ? 12000 : (isHls ? 5000 : (isKnownUhd ? 4000 : (isE2iProxy ? 2500 : 1800)));
-                        lastCacheMs = cacheMs;
-                        media.addOption(":network-caching=" + cacheMs);
-                        media.addOption(":live-caching=" + cacheMs);
-                        if (isNfsBridge || vodMode) {
-                            media.addOption(":file-caching=" + cacheMs);
-                        }
-                        if (isHls) {
-                            media.addOption(":adaptive-logic=highest");
-                            media.addOption(":http-reconnect");
-                            media.addOption(":http-user-agent=Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-                        }
-                        mediaPlayer.setMedia(media);
-                        media.release();
-                        mediaPlayer.setScale(0f);
-                        mediaPlayer.setAspectRatio(null);
-                        mediaPlayer.play();
-                        mediaPlayer.setVolume(volume);
-                        active = true;
-                        if (!isNfsBridge) {
-                            uiHandler.removeCallbacks(vlcBitratePollRunnable);
-                            uiHandler.postDelayed(vlcBitratePollRunnable, BITRATE_BUCKET_MS);
-                        }
+                    boolean prevWasBridged = currentUrl != null
+                            && (currentUrl.startsWith("e2nfs://") || isDirectEnigmaDvbUrl(currentUrl));
+                    final CountDownLatch waitLatch = (mediaPlayer != null)
+                            ? detachAndStopPlayerAsyncUi(prevWasBridged)
+                            : activeCleanupLatch;
+                    if (waitLatch != null && waitLatch.getCount() > 0L) {
+                        Thread waiter = new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                boolean cleanStop = true;
+                                try {
+                                    cleanStop = waitLatch.await(1100L, TimeUnit.MILLISECONDS);
+                                } catch (Throwable ignored) {
+                                }
+                                final boolean needFreshSurface = !cleanStop;
+                                uiHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (reqGen != playbackGen) {
+                                            return;
+                                        }
+                                        Activity actNow = getActivity();
+                                        if (actNow == null) return;
+                                        if (needFreshSurface) {
+                                            recreateVideoSurfaceViewUi(actNow);
+                                        }
+                                        startPlaybackNowUi(actNow, reqGen, url, uKey, reqMode,
+                                                fx, fy, fw, fh, fullscreen, allowDeinterlace,
+                                                wantDeint, targetDeintMode, targetAudioMode);
+                                    }
+                                });
+                            }
+                        }, "VlcStartWait");
+                        waiter.setDaemon(true);
+                        waiter.start();
+                    } else {
+                        startPlaybackNowUi(activity, reqGen, url, uKey, reqMode,
+                                fx, fy, fw, fh, fullscreen, allowDeinterlace,
+                                wantDeint, targetDeintMode, targetAudioMode);
                     }
                 } catch (Throwable t) {
                     playbackState = -1;
@@ -4330,6 +7230,9 @@ public class TvVlcController {
                     IVLCVout vout = mediaPlayer.getVLCVout();
                     if (!vout.areViewsAttached()) {
                         vout.setVideoView(videoView);
+                        if (subtitlesView != null) {
+                            vout.setSubtitlesView(subtitlesView);
+                        }
                         vout.attachViews(videoLayoutListener);
                     }
                     vout.setWindowSize(wh[0], wh[1]);
@@ -4507,7 +7410,7 @@ public class TvVlcController {
     }
 
     public static void hide() {
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         playbackGen++;
         playbackState = 0;
         final Activity activity = getActivity();
@@ -4515,6 +7418,10 @@ public class TvVlcController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                afrWaitingForHdmi = false;
+                afrSawHdmiUnplug = false;
+                afrPendingUrl = "";
+                uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
@@ -4522,15 +7429,10 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(vlcBitratePollRunnable);
                 resetBitrateMeter(false, false);
                 try {
-                    NfsHttpBridge.stopActiveStreams();
-                    if (mediaPlayer != null) {
-                        mediaPlayer.stop();
-                        IVLCVout vout = mediaPlayer.getVLCVout();
-                        if (vout.areViewsAttached()) {
-                            vout.detachViews();
-                        }
-                    }
+                    detachAndStopPlayerAsyncUi(true);
+                    if (videoContainer != null) videoContainer.setVisibility(View.GONE);
                     if (videoView != null) videoView.setVisibility(View.GONE);
+                    if (subtitlesView != null) subtitlesView.setVisibility(View.GONE);
                     if (infobar != null) infobar.setVisibility(View.GONE);
                     if (quickZapBar != null) {
                         quickZapBar.setVisibility(View.GONE);
@@ -4549,6 +7451,23 @@ public class TvVlcController {
                 inFullscreen = false;
                 streamDeintPipeline = false;
                 currentStreamDeintMode = "off";
+                abortActiveProbe();
+                probedAudioTracks = Collections.emptyList();
+                probedSubTracks = Collections.emptyList();
+                probedVideoHdrTag = "";
+                probedVideoFps = 0.0;
+                vodProbeCompleted = false;
+                sniffedHdrTag = "";
+                sniffedAtmosTag = "";
+                sniffedBt2020 = false;
+                sniffedSdrConfirmed = false;
+                currentStreamHasDv = false;
+                currentStreamHasHdr10Plus = false;
+                currentStreamDvProfile = -1;
+                streamPmtInfo = "";
+                currentStreamAudioMode = "";
+                pendingRestoreAudioTrack = -2;
+                pendingRestoreSubTrack = -2;
                 currentUrl = "";
                 lastVideoW = 0;
                 lastVideoH = 0;
@@ -4565,7 +7484,7 @@ public class TvVlcController {
     }
 
     public static void stopAndRelease() {
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         playbackGen++;
         playbackState = 0;
         final Activity activity = getActivity();
@@ -4573,6 +7492,10 @@ public class TvVlcController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                afrWaitingForHdmi = false;
+                afrSawHdmiUnplug = false;
+                afrPendingUrl = "";
+                uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
@@ -4587,20 +7510,12 @@ public class TvVlcController {
                     }
                     if (topHudGraph != null) topHudGraph.clearSamples();
                     clearSignalInfo();
-                    NfsHttpBridge.stopActiveStreams();
-                    if (mediaPlayer != null) {
-                        mediaPlayer.stop();
-                        IVLCVout vout = mediaPlayer.getVLCVout();
-                        if (vout.areViewsAttached()) {
-                            vout.detachViews();
-                        }
-                        mediaPlayer.release();
-                        mediaPlayer = null;
-                    }
-                    if (libVlc != null) {
-                        libVlc.release();
-                        libVlc = null;
-                    }
+                    final LibVLC oldLib = libVlc;
+                    libVlc = null;
+                    detachAndStopPlayerAsyncUi(true, oldLib);
+                    if (videoContainer != null) videoContainer.setVisibility(View.GONE);
+                    if (videoView != null) videoView.setVisibility(View.GONE);
+                    if (subtitlesView != null) subtitlesView.setVisibility(View.GONE);
                 } catch (Throwable t) {
                     Log.e(TAG, "stopAndRelease failed", t);
                 }
@@ -4612,6 +7527,23 @@ public class TvVlcController {
                 inFullscreen = false;
                 streamDeintPipeline = false;
                 currentStreamDeintMode = "off";
+                abortActiveProbe();
+                probedAudioTracks = Collections.emptyList();
+                probedSubTracks = Collections.emptyList();
+                probedVideoHdrTag = "";
+                probedVideoFps = 0.0;
+                vodProbeCompleted = false;
+                sniffedHdrTag = "";
+                sniffedAtmosTag = "";
+                sniffedBt2020 = false;
+                sniffedSdrConfirmed = false;
+                currentStreamHasDv = false;
+                currentStreamHasHdr10Plus = false;
+                currentStreamDvProfile = -1;
+                streamPmtInfo = "";
+                currentStreamAudioMode = "";
+                pendingRestoreAudioTrack = -2;
+                pendingRestoreSubTrack = -2;
                 currentUrl = "";
                 lastVideoW = 0;
                 lastVideoH = 0;
@@ -4624,12 +7556,17 @@ public class TvVlcController {
     }
 
     public static void finishApp() {
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
+        playbackGen++;
         final Activity activity = getActivity();
         if (activity == null) return;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                afrWaitingForHdmi = false;
+                afrSawHdmiUnplug = false;
+                afrPendingUrl = "";
+                uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
@@ -4638,20 +7575,18 @@ public class TvVlcController {
                 uiHandler.removeCallbacks(hideQuickZapRunnable);
                 resetBitrateMeter(false, false);
                 try {
-                    NfsHttpBridge.shutdown();
-                    if (mediaPlayer != null) {
-                        mediaPlayer.stop();
-                        IVLCVout vout = mediaPlayer.getVLCVout();
-                        if (vout.areViewsAttached()) {
-                            vout.detachViews();
+                    abortActiveProbe();
+                    final LibVLC oldLib = libVlc;
+                    libVlc = null;
+                    detachAndStopPlayerAsyncUi(true, oldLib);
+                    Thread sh = new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try { NfsHttpBridge.shutdown(); } catch (Throwable ignored) {}
                         }
-                        mediaPlayer.release();
-                        mediaPlayer = null;
-                    }
-                    if (libVlc != null) {
-                        libVlc.release();
-                        libVlc = null;
-                    }
+                    }, "NfsShutdown");
+                    sh.setDaemon(true);
+                    sh.start();
                 } catch (Throwable ignored) {
                 }
                 active = false;
@@ -4671,7 +7606,7 @@ public class TvVlcController {
                     public void run() {
                         android.os.Process.killProcess(android.os.Process.myPid());
                     }
-                }, 120L);
+                }, 180L);
             }
         });
     }
@@ -4979,9 +7914,10 @@ public class TvExoController {
     private static volatile int pendingCustomAudioId = -1;
     private static int trackTab = 0;      // 0 = Audio, 1 = Napisy, 2 = Wideo (DV/HDR)
     private static int trackSelIdx = 0;
-    private static volatile String hdrPlaybackMode = "auto";     // "auto" (DV/HDR) | "hdr10"
+    private static volatile String hdrPlaybackMode = "auto";     // "auto" (DV/HDR10+) | "dv_only" (usuń HDR10+ SEI) | "hdr10" (HEVC bez DV)
     private static volatile String audioDecodeMode = "auto";     // "auto" (Passthrough/Atmos) | "pcm_ffmpeg"
     private static volatile boolean currentStreamHasDv = false;
+    private static volatile boolean currentStreamHasHdr10Plus = false;
     private static volatile int currentStreamDvProfile = -1;
     private static volatile String pendingRestoreAudioId = null;
     private static volatile String pendingRestoreSubId = null;
@@ -5097,6 +8033,12 @@ public class TvExoController {
     private static final Set<String> sniffedAtmosTrackKeys = Collections.synchronizedSet(new HashSet<String>());
     private static volatile boolean sniffedBt2020 = false;
     private static volatile String mediaFormatHdrTag = "";
+    private static volatile boolean displayHdrCapsKnown = false;
+    private static volatile boolean displaySupportsDv = false;
+    private static volatile boolean displaySupportsHdr10 = false;
+    private static volatile boolean displaySupportsHlg = false;
+    private static volatile boolean displaySupportsHdr10Plus = false;
+    private static volatile String lastDisplayHdrCapsSig = "";
     private static volatile float lastBitrateMbps = 0f;
 
     private static LinearLayout quickZapBar;
@@ -5472,19 +8414,119 @@ public class TvExoController {
         if ("Dolby Vision".equals(tag)) return 5;
         if ("HDR10+".equals(tag)) return 4;
         if ("HDR10".equals(tag)) return 3;
-        if ("HLG".equals(tag)) return 3;
+        if ("HLG".equals(tag) || "HLG (SDR)".equals(tag)) return 3;
         if ("HDR".equals(tag)) return 1;
         return 1;
     }
 
+    private static void refreshDisplayHdrCapabilitiesUi(Activity activity) {
+        if (activity == null || Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        try {
+            Display disp = null;
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    Method gd = Activity.class.getMethod("getDisplay");
+                    disp = (Display) gd.invoke(activity);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (disp == null && activity.getWindowManager() != null) {
+                disp = activity.getWindowManager().getDefaultDisplay();
+            }
+            if (disp != null) {
+                Display.HdrCapabilities caps = disp.getHdrCapabilities();
+                int[] types = (caps != null) ? caps.getSupportedHdrTypes() : null;
+                boolean dv = false, hdr10 = false, hlg = false, hdr10p = false;
+                if (types != null) {
+                    for (int t : types) {
+                        if (t == 1) dv = true;
+                        else if (t == 2) hdr10 = true;
+                        else if (t == 3) hlg = true;
+                        else if (t == 4) hdr10p = true;
+                    }
+                }
+                displaySupportsDv = dv;
+                displaySupportsHdr10 = hdr10;
+                displaySupportsHlg = hlg;
+                displaySupportsHdr10Plus = hdr10p;
+                displayHdrCapsKnown = true;
+                String sig = Arrays.toString(types);
+                if (!sig.equals(lastDisplayHdrCapsSig)) {
+                    lastDisplayHdrCapsSig = sig;
+                    Log.i(TAG, "Display HDR capabilities: types=" + sig
+                            + " (DV=" + dv + ", HDR10=" + hdr10 + ", HLG=" + hlg + ", HDR10+=" + hdr10p + ")");
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "refreshDisplayHdrCapabilitiesUi failed", t);
+        }
+    }
+
+    // Telewizory Philips / TPV (procesor P5 / MediaTek) w trybie Auto dla hybrydowych plików DV + HDR10+
+    // zawsze przełączają panel na HDR10+ Adaptive zamiast Dolby Vision
+    private static boolean prefersHdr10PlusOverDvInAuto() {
+        String mfg = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase(Locale.ROOT) : "";
+        String brand = Build.BRAND != null ? Build.BRAND.toLowerCase(Locale.ROOT) : "";
+        String model = Build.MODEL != null ? Build.MODEL.toLowerCase(Locale.ROOT) : "";
+        return mfg.contains("tpv") || mfg.contains("philips")
+                || brand.contains("philips") || model.contains("philips");
+    }
+
+    private static String resolveEffectiveHdrTag(String rawDetHdr) {
+        String tag = (rawDetHdr != null) ? rawDetHdr : "";
+        boolean noDvCap = displayHdrCapsKnown && !displaySupportsDv;
+        boolean noHdr10PlusCap = displayHdrCapsKnown && !displaySupportsHdr10Plus && !prefersHdr10PlusOverDvInAuto();
+
+        if ("hdr10".equals(hdrPlaybackMode) && currentStreamDvProfile != 5) {
+            if ((currentStreamHasHdr10Plus || "HDR10+".equals(tag)) && !noHdr10PlusCap) {
+                return "HDR10+";
+            }
+            return "HDR10";
+        }
+        if ("dv_only".equals(hdrPlaybackMode) && currentStreamHasDv) {
+            return "Dolby Vision";
+        }
+        if ("auto".equals(hdrPlaybackMode) && currentStreamHasDv) {
+            if (noDvCap && currentStreamDvProfile != 5) {
+                if (currentStreamHasHdr10Plus && !noHdr10PlusCap) {
+                    return "HDR10+";
+                }
+                return "HDR10";
+            }
+            if (currentStreamDvProfile != 7 && currentStreamHasHdr10Plus && prefersHdr10PlusOverDvInAuto() && !noHdr10PlusCap) {
+                return "HDR10+";
+            }
+            return "Dolby Vision";
+        }
+        if (currentStreamHasHdr10Plus) {
+            if (noHdr10PlusCap) {
+                return "HDR10";
+            }
+            if (hdrPriority("HDR10+") > hdrPriority(tag)) {
+                return "HDR10+";
+            }
+        }
+        if ("HDR10+".equals(tag) && noHdr10PlusCap) {
+            return "HDR10";
+        }
+        if ("HLG".equals(tag) && displayHdrCapsKnown && !displaySupportsHlg) {
+            return "HLG (SDR)";
+        }
+        return tag;
+    }
+
     private static void publishSniffedHdr(final int gen, final String tag) {
         if (gen != playbackGen || tag == null || tag.isEmpty()) return;
-        if (hdrPriority(tag) <= hdrPriority(sniffedHdrTag)) return;
-        sniffedHdrTag = tag;
-        if (hdrPriority(tag) > hdrPriority(lastHdrTag)) {
-            lastHdrTag = tag;
+        boolean hdr10pOverride = "HDR10+".equals(tag) && currentStreamHasHdr10Plus;
+        if (!hdr10pOverride && hdrPriority(tag) <= hdrPriority(sniffedHdrTag)) return;
+        if (hdrPriority(tag) > hdrPriority(sniffedHdrTag)) {
+            sniffedHdrTag = tag;
         }
-        Log.i(TAG, "Live bitstream HDR detected: " + tag);
+        String baseTag = (hdrPriority(tag) > hdrPriority(lastHdrTag)) ? tag : lastHdrTag;
+        lastHdrTag = resolveEffectiveHdrTag(baseTag);
+        Log.i(TAG, "Live bitstream HDR detected: " + tag + " (effective=" + lastHdrTag + ")");
         uiHandler.post(new Runnable() {
             @Override
             public void run() {
@@ -5728,6 +8770,7 @@ public class TvExoController {
                             && (rbsp[pos + 2] & 0xFF) == 0x3C
                             && (rbsp[pos + 3] & 0xFF) == 0x00
                             && (rbsp[pos + 4] & 0xFF) == 0x01) {
+                        if (gen == playbackGen) currentStreamHasHdr10Plus = true;
                         publishSniffedHdr(gen, "HDR10+");
                         if (hdrPriority("HDR10+") > hdrPriority(best)) best = "HDR10+";
                     }
@@ -5743,17 +8786,756 @@ public class TvExoController {
         return best;
     }
 
+    private static String scanHevcCsdForHdr(byte[] csd, int gen) {
+        if (csd == null || csd.length < 6) return "";
+        String best = "";
+        try {
+            boolean isAnnexB = (csd[0] == 0 && csd[1] == 0
+                    && (csd[2] == 1 || (csd[2] == 0 && csd[3] == 1)));
+            if (isAnnexB) {
+                int i = 0;
+                int n = csd.length;
+                while (i + 3 < n) {
+                    int scLen = 0;
+                    if (csd[i] == 0 && csd[i + 1] == 0) {
+                        if (csd[i + 2] == 1) scLen = 3;
+                        else if (csd[i + 2] == 0 && i + 3 < n && csd[i + 3] == 1) scLen = 4;
+                    }
+                    if (scLen == 0) { i++; continue; }
+                    int ns = i + scLen;
+                    int j = ns;
+                    while (j + 3 < n) {
+                        if (csd[j] == 0 && csd[j + 1] == 0 && (csd[j + 2] == 1 || (csd[j + 2] == 0 && csd[j + 3] == 1))) {
+                            break;
+                        }
+                        j++;
+                    }
+                    int ne = (j + 3 < n) ? j : n;
+                    int nl = ne - ns;
+                    if (nl >= 3) {
+                        int nt = ((csd[ns] & 0xFF) >> 1) & 0x3F;
+                        if (nt == 33 || nt == 39 || nt == 40) {
+                            byte[] copy = Arrays.copyOfRange(csd, ns, ne);
+                            String r = (nt == 33) ? inspectHevcSpsForHdr(copy, nl, gen) : inspectHevcSeiForHdr(copy, nl, gen);
+                            if (hdrPriority(r) > hdrPriority(best)) best = r;
+                        }
+                    }
+                    i = ne;
+                }
+            } else if (csd.length >= 23 && (csd[0] & 0xFF) == 1) {
+                int numArrays = csd[22] & 0xFF;
+                int p = 23;
+                for (int a = 0; a < numArrays && p + 3 <= csd.length; a++) {
+                    int nt = csd[p] & 0x3F;
+                    int numNalus = ((csd[p + 1] & 0xFF) << 8) | (csd[p + 2] & 0xFF);
+                    p += 3;
+                    for (int u = 0; u < numNalus && p + 2 <= csd.length; u++) {
+                        int nl = ((csd[p] & 0xFF) << 8) | (csd[p + 1] & 0xFF);
+                        p += 2;
+                        if (nl <= 0 || p + nl > csd.length) break;
+                        if ((nt == 33 || nt == 39 || nt == 40) && nl >= 3) {
+                            byte[] copy = Arrays.copyOfRange(csd, p, p + nl);
+                            String r = (nt == 33) ? inspectHevcSpsForHdr(copy, nl, gen) : inspectHevcSeiForHdr(copy, nl, gen);
+                            if (hdrPriority(r) > hdrPriority(best)) best = r;
+                        }
+                        p += nl;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return best;
+    }
+
+    // === Konwerter Dolby Vision RPU Profile 7 -> Profile 8.1 (ETSI GS CCM 001 / mode 2) ===
+    private static int crc32Mpeg2(byte[] data, int off, int len) {
+        int crc = 0xFFFFFFFF;
+        int end = off + len;
+        for (int i = off; i < end; i++) {
+            crc ^= ((data[i] & 0xFF) << 24);
+            for (int b = 0; b < 8; b++) {
+                if ((crc & 0x80000000) != 0) {
+                    crc = (crc << 1) ^ 0x04C11DB7;
+                } else {
+                    crc <<= 1;
+                }
+            }
+        }
+        return crc;
+    }
+
+    private static class RpuBitReader {
+        final byte[] d;
+        final int baseOff;
+        final int totalBits;
+        int pos = 0;
+
+        RpuBitReader(byte[] data, int off, int len) {
+            this.d = data;
+            this.baseOff = off;
+            this.totalBits = len * 8;
+        }
+
+        int readBits(int n) {
+            if (n <= 0) return 0;
+            if (pos + n > totalBits) throw new IllegalStateException("eof");
+            int v = 0;
+            for (int i = 0; i < n; i++) {
+                int bi = baseOff + (pos >> 3);
+                int sh = 7 - (pos & 7);
+                v = (v << 1) | ((d[bi] >> sh) & 1);
+                pos++;
+            }
+            return v;
+        }
+
+        void skipBits(int n) {
+            if (n <= 0) return;
+            if (pos + n > totalBits) throw new IllegalStateException("eof");
+            pos += n;
+        }
+
+        int readUe() {
+            int z = 0;
+            while (readBits(1) == 0) {
+                z++;
+                if (z > 30) throw new IllegalStateException("ue");
+            }
+            if (z == 0) return 0;
+            return ((1 << z) - 1) + readBits(z);
+        }
+
+        int readSe() {
+            int c = readUe();
+            return ((c & 1) != 0) ? ((c + 1) >>> 1) : -(c >>> 1);
+        }
+    }
+
+    private static class RpuBitWriter {
+        private byte[] buf;
+        private int bitLen = 0;
+
+        RpuBitWriter(int capBytes) {
+            buf = new byte[Math.max(64, capBytes)];
+        }
+
+        private void ensureByte(int byteIdx) {
+            if (byteIdx >= buf.length) {
+                buf = Arrays.copyOf(buf, buf.length * 2);
+            }
+        }
+
+        void writeBit(int b) {
+            int bi = bitLen >> 3;
+            ensureByte(bi);
+            if ((bitLen & 7) == 0) {
+                buf[bi] = 0;
+            }
+            if ((b & 1) != 0) {
+                buf[bi] |= (byte) (1 << (7 - (bitLen & 7)));
+            }
+            bitLen++;
+        }
+
+        void writeBits(int val, int n) {
+            for (int i = n - 1; i >= 0; i--) {
+                writeBit((val >>> i) & 1);
+            }
+        }
+
+        void writeUe(int val) {
+            int v = val + 1;
+            int nb = 32 - Integer.numberOfLeadingZeros(v);
+            for (int i = 0; i < nb - 1; i++) writeBit(0);
+            writeBits(v, nb);
+        }
+
+        void writeSe(int val) {
+            int code = (val <= 0) ? (-2 * val) : (2 * val - 1);
+            writeUe(code);
+        }
+
+        void byteAlign() {
+            while ((bitLen & 7) != 0) {
+                writeBit(0);
+            }
+        }
+
+        int getByteLength() {
+            byteAlign();
+            return bitLen >> 3;
+        }
+
+        byte[] getBuffer() {
+            return buf;
+        }
+    }
+
+    private static boolean isValidDvExtLevel(int lvl) {
+        return (lvl >= 1 && lvl <= 11) || lvl == 254 || lvl == 255;
+    }
+
+    // meta[0]=dmHdrEndBit, meta[1]=v1AlignStyle (0=none, 1=once before loop, 2=before each),
+    // meta[2]=numExt1, meta[3]=v2StartBit (-1 if no CMv4.0), meta[4]=v2AlignStyle (0/1/2), meta[5]=numExt2
+    private static boolean verifyDmPayloadAtBit(byte[] body, int bodyOff, int bodyLen, int dmBitPos, int[] meta) {
+        try {
+            RpuBitReader br = new RpuBitReader(body, bodyOff, bodyLen);
+            br.pos = dmBitPos;
+            int aff = br.readUe();
+            int cur = br.readUe();
+            int srf = br.readUe();
+            if (aff > 15 || cur > 15 || srf > 1) return false;
+            // 9*16 + 3*32 + 9*16 = 384 bity macierzy YCC->RGB + RGB->LMS
+            if (br.pos + 384 + 16 + 16 + 16 + 32 + 5 + 2 + 2 + 2 + 12 + 12 + 10 > br.totalBits) return false;
+            br.skipBits(384);
+            int eotf = br.readBits(16);
+            int p0 = br.readBits(16);
+            int p1 = br.readBits(16);
+            int p2 = br.readBits(32);
+            int bdepth = br.readBits(5);
+            int cs = br.readBits(2);
+            int cf = br.readBits(2);
+            int fr = br.readBits(2);
+            int minPq = br.readBits(12);
+            int maxPq = br.readBits(12);
+            br.skipBits(10); // source_diagonal
+            if (eotf != 0xFFFF || p0 != 0 || p1 != 0 || p2 != 0) return false;
+            if (bdepth != 8 && bdepth != 10 && bdepth != 12 && bdepth != 14 && bdepth != 16) return false;
+            if (cs > 2 || cf > 2 || fr > 2 || maxPq <= minPq) return false;
+            int numExt1 = br.readUe();
+            if (numExt1 < 0 || numExt1 > 32) return false;
+            int hdrEnd = br.pos;
+            meta[0] = hdrEnd;
+            meta[2] = numExt1;
+            meta[3] = -1;
+            meta[4] = 0;
+            meta[5] = 0;
+
+            if (numExt1 == 0) {
+                int rem0 = br.totalBits - hdrEnd;
+                if (rem0 >= 0 && rem0 <= 7) {
+                    meta[1] = 0;
+                    return true;
+                }
+            }
+
+            // Próba DM v1 (alignStyle=1: standard ETSI/dovi_tool raz przed pętlą; alignStyle=2: przed każdym blokiem)
+            int maxStyle1 = (numExt1 == 0) ? 0 : 2;
+            int minStyle1 = (numExt1 == 0) ? 0 : 1;
+            for (int style1 = minStyle1; style1 <= maxStyle1; style1++) {
+                RpuBitReader er = new RpuBitReader(body, bodyOff, bodyLen);
+                er.pos = hdrEnd;
+                boolean ok1 = true;
+                try {
+                    if (style1 == 1) {
+                        while ((er.pos & 7) != 0) er.skipBits(1);
+                    }
+                    for (int k = 0; k < numExt1; k++) {
+                        if (style1 == 2) {
+                            while ((er.pos & 7) != 0) er.skipBits(1);
+                        }
+                        int blkLen = er.readUe();
+                        int blkLvl = er.readBits(8);
+                        if (blkLen < 0 || blkLen > 2048 || !isValidDvExtLevel(blkLvl)) {
+                            ok1 = false;
+                            break;
+                        }
+                        int payloadBits = blkLen * 8;
+                        if (er.pos + payloadBits > er.totalBits) {
+                            ok1 = false;
+                            break;
+                        }
+                        er.skipBits(payloadBits);
+                    }
+                } catch (Throwable ignored) {
+                    ok1 = false;
+                }
+                if (!ok1) continue;
+
+                int rem1 = er.totalBits - er.pos;
+                if (rem1 >= 0 && rem1 <= 7) {
+                    meta[1] = style1;
+                    meta[3] = -1;
+                    meta[4] = 0;
+                    meta[5] = 0;
+                    return true;
+                }
+
+                // Opcjonalna druga grupa ext_blocks: CMv4.0 / DM v2.x (np. L254, L3, L8, L9, L10, L11)
+                if (rem1 > 7) {
+                    int afterV1Pos = er.pos;
+                    for (int preAlign2 = 0; preAlign2 <= 1; preAlign2++) {
+                        for (int style2 = 1; style2 <= 2; style2++) {
+                            RpuBitReader er2 = new RpuBitReader(body, bodyOff, bodyLen);
+                            er2.pos = afterV1Pos;
+                            boolean ok2 = true;
+                            try {
+                                if (preAlign2 == 1) {
+                                    while ((er2.pos & 7) != 0) er2.skipBits(1);
+                                }
+                                int v2Start = er2.pos;
+                                int numExt2 = er2.readUe();
+                                if (numExt2 < 1 || numExt2 > 32) {
+                                    ok2 = false;
+                                } else {
+                                    if (style2 == 1) {
+                                        while ((er2.pos & 7) != 0) er2.skipBits(1);
+                                    }
+                                    for (int k = 0; k < numExt2; k++) {
+                                        if (style2 == 2) {
+                                            while ((er2.pos & 7) != 0) er2.skipBits(1);
+                                        }
+                                        int blkLen = er2.readUe();
+                                        int blkLvl = er2.readBits(8);
+                                        if (blkLen < 0 || blkLen > 2048 || !isValidDvExtLevel(blkLvl)) {
+                                            ok2 = false;
+                                            break;
+                                        }
+                                        int payloadBits = blkLen * 8;
+                                        if (er2.pos + payloadBits > er2.totalBits) {
+                                            ok2 = false;
+                                            break;
+                                        }
+                                        er2.skipBits(payloadBits);
+                                    }
+                                    if (ok2) {
+                                        int rem2 = er2.totalBits - er2.pos;
+                                        if (rem2 >= 0 && rem2 <= 7) {
+                                            meta[1] = style1;
+                                            meta[3] = v2Start;
+                                            meta[4] = style2 | (preAlign2 << 4);
+                                            meta[5] = numExt2;
+                                            return true;
+                                        }
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    // Awaryjny skaner 80-bitowej sygnatury DM (FFFF 0000 0000 0000 0000) z pełną walidacją DM v1 + CMv4.0
+    private static int scanDmBitPosFallback(byte[] body, int bodyOff, int bodyLen, int minBitPos, int[] meta) {
+        int totalBits = bodyLen * 8;
+        int minSigBit = Math.max(minBitPos + 3 + 384, 387);
+        int maxSigBit = totalBits - (80 + 5 + 6 + 34);
+        RpuBitReader probe = new RpuBitReader(body, bodyOff, bodyLen);
+        for (int sigBit = minSigBit; sigBit <= maxSigBit; sigBit++) {
+            probe.pos = sigBit;
+            if (probe.readBits(16) != 0xFFFF) continue;
+            if (probe.readBits(16) != 0) continue;
+            if (probe.readBits(16) != 0) continue;
+            if (probe.readBits(32) != 0) continue;
+            // Cofnij o 384 bity macierzy + 3..15 bitów (aff/cur/srf)
+            int matStart = sigBit - 384;
+            for (int delta = 3; delta <= 15; delta++) {
+                int cand = matStart - delta;
+                if (cand < minBitPos) break;
+                if (verifyDmPayloadAtBit(body, bodyOff, bodyLen, cand, meta)) {
+                    return cand;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static String bytesToHexPrefix(byte[] arr, int off, int len, int maxBytes) {
+        if (arr == null || len <= 0) return "";
+        int n = Math.min(len, maxBytes);
+        StringBuilder sb = new StringBuilder(n * 3);
+        for (int i = 0; i < n; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(String.format(Locale.ROOT, "%02X", arr[off + i] & 0xFF));
+        }
+        return sb.toString();
+    }
+
+    private static void copyDmExtGroup(RpuBitReader dmR, RpuBitWriter bw, int numExt, int alignStyle) {
+        if (numExt <= 0) return;
+        if (alignStyle == 1) {
+            while ((dmR.pos & 7) != 0) dmR.skipBits(1);
+            bw.byteAlign();
+        }
+        for (int k = 0; k < numExt; k++) {
+            if (alignStyle == 2) {
+                while ((dmR.pos & 7) != 0) dmR.skipBits(1);
+                bw.byteAlign();
+            }
+            int blkLen = dmR.readUe();
+            int blkLvl = dmR.readBits(8);
+            bw.writeUe(blkLen);
+            bw.writeBits(blkLvl, 8);
+            int pBits = blkLen * 8;
+            for (int b = 0; b < pBits; b++) {
+                bw.writeBit(dmR.readBits(1));
+            }
+        }
+    }
+
+    // Konwertuje NAL 62 (RPU Profile 7 -> Profile 8.1, zgodny z ETSI GS CCM 001 / dovi_tool -m 2 + CMv4.0).
+    // Zwraca liczbę zapisanych bajtów lub -1 jeśli wejściowy NAL nie wymagał / nie przeszedł konwersji.
+    // opcjonalny outDiag[0] otrzymuje opis konwersji lub przyczynę niepowodzenia (do jednorazowego logu).
+    private static int convertP7RpuNalToP81(byte[] in, int scStart, int nalStart, int nalEnd,
+                                            byte[] out, int outPos, boolean lengthPrefixed, String[] outDiag) {
+        int payLen = nalEnd - (nalStart + 2);
+        if (payLen < 12) {
+            if (outDiag != null) outDiag[0] = "short_pay=" + payLen;
+            return -1;
+        }
+        byte[] rbsp = stripHevcEpb(in, nalStart + 2, payLen);
+        if (rbsp.length < 12 || (rbsp[0] & 0xFF) != 0x19) {
+            if (outDiag != null) outDiag[0] = "bad_prefix=" + bytesToHexPrefix(rbsp, 0, rbsp.length, 8);
+            return -1;
+        }
+
+        int end = rbsp.length;
+        while (end > 1 && rbsp[end - 1] == 0x00) end--;
+        if (end < 7 || (rbsp[end - 1] & 0xFF) != 0x80) {
+            if (outDiag != null) outDiag[0] = "no_0x80_tail";
+            return -1;
+        }
+
+        int bodyOff = 1;
+        int bodyLen = end - 6;
+        if (bodyLen < 6) {
+            if (outDiag != null) outDiag[0] = "short_body=" + bodyLen;
+            return -1;
+        }
+
+        int storedCrc = ((rbsp[end - 5] & 0xFF) << 24)
+                | ((rbsp[end - 4] & 0xFF) << 16)
+                | ((rbsp[end - 3] & 0xFF) << 8)
+                | (rbsp[end - 2] & 0xFF);
+        int calcCrc = crc32Mpeg2(rbsp, bodyOff, bodyLen);
+        if (calcCrc != storedCrc) {
+            if (outDiag != null) outDiag[0] = "crc_mismatch";
+            return -1;
+        }
+
+        try {
+            RpuBitReader br = new RpuBitReader(rbsp, bodyOff, bodyLen);
+            int rpuType = br.readBits(6);
+            if (rpuType != 2) {
+                if (outDiag != null) outDiag[0] = "rpuType=" + rpuType;
+                return -1;
+            }
+            int rpuFormat = br.readBits(11);
+            int vdrRpuProfile = br.readBits(4);
+            int vdrRpuLevel = br.readBits(4);
+            int vdrSeqInfo = br.readBits(1);
+            // Zgodnie z FFmpeg libavcodec/dovi_rpu.c:
+            // vdr_rpu_profile == 0 to Profile 5; vdr_rpu_profile == 1 to Profile 4 / 7 / 8!
+            // Profile 7: vdr_rpu_profile=1, el_srf=1, disable_residual=0
+            // Profile 8.1: vdr_rpu_profile=1, el_srf=0, disable_residual=1
+            if (vdrRpuProfile != 1 || vdrSeqInfo != 1) {
+                if (outDiag != null) outDiag[0] = "prof=" + vdrRpuProfile + ",seq=" + vdrSeqInfo;
+                return -1;
+            }
+
+            int chromaExp = br.readBits(1);
+            int coefType = br.readBits(2);
+            int coefDenom = (coefType == 0) ? br.readUe() : 0;
+            if (coefType == 0 && (coefDenom < 1 || coefDenom > 23)) {
+                if (outDiag != null) outDiag[0] = "coefDenom=" + coefDenom;
+                return -1;
+            }
+            int normIdc = br.readBits(2);
+            int fullRange = br.readBits(1);
+
+            int blBd = 2, elBd = 2, vdrBd = 4, srfHint = 0, res3 = 0, elSrf = 0, disableRes = 1;
+            if ((rpuFormat & 0x700) == 0) {
+                blBd = br.readUe();
+                elBd = br.readUe();
+                vdrBd = br.readUe();
+                srfHint = br.readBits(1);
+                res3 = br.readBits(3);
+                elSrf = br.readBits(1);
+                disableRes = br.readBits(1);
+            }
+            int dmPresent = br.readBits(1);
+            int usePrev = br.readBits(1);
+            int prevId = (usePrev != 0) ? br.readUe() : 0;
+            int afterHeaderPos = br.pos;
+
+            // Jeśli RPU już jest czystym Profile 8.1 (vdr_rpu_profile=1, el_srf=0, disable_res=1), nie trzeba przepisywać
+            if (elSrf == 0 && disableRes == 1) {
+                if (outDiag != null) outDiag[0] = "already_p81";
+                return -1;
+            }
+
+            int rpuId = 0;
+            int dmBitPos = -1;
+            boolean dmVerified = false;
+            int[] dmMeta = new int[6];
+
+            if (usePrev != 0) {
+                dmBitPos = afterHeaderPos;
+                if (dmPresent != 0) {
+                    dmVerified = verifyDmPayloadAtBit(rbsp, bodyOff, bodyLen, dmBitPos, dmMeta);
+                } else {
+                    dmVerified = (br.totalBits - dmBitPos >= 0 && br.totalBits - dmBitPos <= 7);
+                }
+            } else {
+                // Dokładny parser vdr_rpu_data_payload() zgodny bit-w-bit z FFmpeg libavcodec/dovi_rpu.c
+                try {
+                    rpuId = br.readUe();
+                    br.readUe(); // mapping_color_space
+                    br.readUe(); // mapping_chroma_format_idc
+                    int blBits = blBd + 8;
+                    int elBits = elBd + 8;
+                    int coefBits = (coefType == 0) ? coefDenom : 32;
+                    int[] numPivots = new int[3];
+                    for (int c = 0; c < 3; c++) {
+                        int np = br.readUe() + 2;
+                        if (np < 2 || np > 9) throw new IllegalStateException("pivots");
+                        numPivots[c] = np;
+                        for (int i = 0; i < np; i++) br.skipBits(blBits);
+                    }
+                    boolean useNlq = ((rpuFormat & 0x700) == 0) && (disableRes == 0);
+                    int nlqMethod = useNlq ? br.readBits(3) : 0;
+                    int nx = br.readUe();
+                    int ny = br.readUe();
+                    if (nx > 8 || ny > 8) throw new IllegalStateException("parts");
+                    for (int c = 0; c < 3; c++) {
+                        for (int p = 0; p < numPivots[c] - 1; p++) {
+                            int midc = br.readUe();
+                            if (midc == 0) {
+                                int po = br.readUe();
+                                int lin = (po == 0) ? br.readBits(1) : 0;
+                                if (po == 0 && lin == 1) {
+                                    if (coefType == 0) br.readSe();
+                                    br.skipBits(coefBits);
+                                    if (p == numPivots[c] - 2) {
+                                        if (coefType == 0) br.readSe();
+                                        br.skipBits(coefBits);
+                                    }
+                                } else {
+                                    for (int k = 0; k < po + 2; k++) {
+                                        if (coefType == 0) br.readSe();
+                                        br.skipBits(coefBits);
+                                    }
+                                }
+                            } else if (midc == 1) {
+                                int mo = br.readBits(2) + 1;
+                                if (coefType == 0) br.readSe();
+                                br.skipBits(coefBits);
+                                for (int j = 0; j < mo; j++) {
+                                    for (int k = 0; k < 7; k++) {
+                                        if (coefType == 0) br.readSe();
+                                        br.skipBits(coefBits);
+                                    }
+                                }
+                            } else {
+                                throw new IllegalStateException("midc");
+                            }
+                        }
+                    }
+                    if (useNlq) {
+                        for (int c = 0; c < 3; c++) {
+                            br.skipBits(elBits); // nlq_offset
+                            if (coefType == 0) br.readUe();
+                            br.skipBits(coefBits); // vdr_in_max
+                            if (nlqMethod == 0) {
+                                if (coefType == 0) br.readUe();
+                                br.skipBits(coefBits); // slope
+                                if (coefType == 0) br.readUe();
+                                br.skipBits(coefBits); // threshold
+                            }
+                        }
+                    }
+                    int candPos = br.pos;
+                    if (dmPresent == 0) {
+                        if (br.totalBits - candPos >= 0 && br.totalBits - candPos <= 7) {
+                            dmBitPos = candPos;
+                            dmVerified = true;
+                        }
+                    } else if (verifyDmPayloadAtBit(rbsp, bodyOff, bodyLen, candPos, dmMeta)) {
+                        dmBitPos = candPos;
+                        dmVerified = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+
+                // Awaryjny skaner 80-bitowej sygnatury DM (v1 + CMv4.0)
+                if (dmPresent != 0 && !dmVerified) {
+                    int fbPos = scanDmBitPosFallback(rbsp, bodyOff, bodyLen, afterHeaderPos, dmMeta);
+                    if (fbPos >= 0) {
+                        dmBitPos = fbPos;
+                        dmVerified = true;
+                    }
+                }
+            }
+
+            if (dmBitPos < 0 || !dmVerified) {
+                if (outDiag != null) {
+                    outDiag[0] = "dm_not_found(prof=" + vdrRpuProfile + ",fmt=" + rpuFormat
+                            + ",el=" + elSrf + ",dr=" + disableRes + ",body=" + bodyLen
+                            + ",head=" + bytesToHexPrefix(rbsp, 0, rbsp.length, 16) + ")";
+                }
+                return -1;
+            }
+
+            // Zapis nowego RPU Profile 8.1 (100% zgodny z FFmpeg dovi_rpuenc.c / dovi_tool -m 2):
+            // vdr_rpu_profile = 1, el_spatial_resampling_filter_flag = 0, disable_residual_flag = 1
+            int outDenom = (coefType == 0 && coefDenom >= 13 && coefDenom <= 23) ? coefDenom : 23;
+            RpuBitWriter bw = new RpuBitWriter(bodyLen + 64);
+            bw.writeBits(2, 6);               // rpu_type = 2
+            bw.writeBits(rpuFormat, 11);      // rpu_format (18)
+            bw.writeBits(1, 4);               // vdr_rpu_profile = 1 (WYMAGANE dla Profile 8.1!)
+            bw.writeBits(vdrRpuLevel, 4);     // vdr_rpu_level = 0
+            bw.writeBits(1, 1);               // vdr_seq_info_present_flag = 1
+            bw.writeBits(chromaExp, 1);       // chroma_resampling_explicit_filter_flag
+            bw.writeBits(0, 2);               // coefficient_data_type = 0 (fixed)
+            bw.writeUe(outDenom);             // coefficient_log2_denom
+            bw.writeBits(normIdc, 2);         // vdr_rpu_normalized_idc
+            bw.writeBits(0, 1);               // bl_video_full_range_flag = 0 (HDR10 limited)
+            if ((rpuFormat & 0x700) == 0) {
+                bw.writeUe(blBd);             // bl_bit_depth_minus8 (2 -> 10-bit)
+                bw.writeUe(elBd);             // el_bit_depth_minus8 (2 -> 10-bit)
+                bw.writeUe(vdrBd);            // vdr_bit_depth_minus8 (4 -> 12-bit)
+                bw.writeBits(srfHint, 1);     // spatial_resampling_filter_hint_flag
+                bw.writeBits(res3, 3);        // reserved_zero_3bits
+                bw.writeBits(0, 1);           // el_spatial_resampling_filter_flag = 0 (Profile 8.1!)
+                bw.writeBits(1, 1);           // disable_residual_flag = 1 (Profile 8.1!)
+            }
+            bw.writeBits(dmPresent, 1);
+            bw.writeBits(usePrev, 1);
+            if (usePrev != 0) {
+                bw.writeUe(prevId);
+            } else {
+                bw.writeUe(rpuId);            // vdr_rpu_id
+                bw.writeUe(0);                // mapping_color_space = 0
+                bw.writeUe(0);                // mapping_chroma_format_idc = 0
+                int blBits = blBd + 8;
+                int maxBl = (1 << blBits) - 1;
+                for (int c = 0; c < 3; c++) {
+                    bw.writeUe(0);            // num_pivots_minus2 = 0 (2 pivoty)
+                    bw.writeBits(0, blBits);  // pivot[0] = 0
+                    bw.writeBits(maxBl, blBits); // delta pivot[1] = 1023
+                }
+                bw.writeUe(0);                // num_x_partitions_minus1 = 0
+                bw.writeUe(0);                // num_y_partitions_minus1 = 0
+                for (int c = 0; c < 3; c++) {
+                    bw.writeUe(0);            // mapping_idc = 0 (POLY — bez mapping_param_pred_flag!)
+                    bw.writeUe(0);            // poly_order_minus1 = 0 (order 1)
+                    bw.writeBit(0);           // linear_interp_flag = 0
+                    bw.writeSe(0);            // poly_coef_int[0] = 0
+                    bw.writeBits(0, outDenom);// poly_coef[0] = 0
+                    bw.writeSe(1);            // poly_coef_int[1] = 1
+                    bw.writeBits(0, outDenom);// poly_coef[1] = 0
+                }
+            }
+
+            boolean hasCmv40 = false;
+            if (dmPresent != 0) {
+                RpuBitReader dmR = new RpuBitReader(rbsp, bodyOff, bodyLen);
+                dmR.pos = dmBitPos;
+                int hdrBits = dmMeta[0] - dmBitPos;
+                for (int i = 0; i < hdrBits; i++) {
+                    bw.writeBit(dmR.readBits(1));
+                }
+                int style1 = dmMeta[1];
+                int numExt1 = dmMeta[2];
+                if (numExt1 > 0 && style1 > 0) {
+                    copyDmExtGroup(dmR, bw, numExt1, style1);
+                }
+                int v2Start = dmMeta[3];
+                if (v2Start >= 0) {
+                    hasCmv40 = true;
+                    int rawStyle2 = dmMeta[4];
+                    int preAlign2 = (rawStyle2 >>> 4) & 1;
+                    int style2 = rawStyle2 & 0x0F;
+                    int numExt2 = dmMeta[5];
+                    if (preAlign2 != 0) {
+                        while ((dmR.pos & 7) != 0) dmR.skipBits(1);
+                        bw.byteAlign();
+                    }
+                    int readNumExt2 = dmR.readUe();
+                    bw.writeUe(readNumExt2);
+                    copyDmExtGroup(dmR, bw, numExt2, style2);
+                }
+            }
+
+            int outBodyLen = bw.getByteLength();
+            byte[] outBody = bw.getBuffer();
+            int outCrc = crc32Mpeg2(outBody, 0, outBodyLen);
+
+            byte[] outRbsp = new byte[1 + outBodyLen + 4 + 1];
+            outRbsp[0] = 0x19;
+            System.arraycopy(outBody, 0, outRbsp, 1, outBodyLen);
+            outRbsp[1 + outBodyLen] = (byte) ((outCrc >>> 24) & 0xFF);
+            outRbsp[2 + outBodyLen] = (byte) ((outCrc >>> 16) & 0xFF);
+            outRbsp[3 + outBodyLen] = (byte) ((outCrc >>> 8) & 0xFF);
+            outRbsp[4 + outBodyLen] = (byte) (outCrc & 0xFF);
+            outRbsp[5 + outBodyLen] = (byte) 0x80;
+
+            int wp;
+            if (lengthPrefixed) {
+                wp = outPos + 4;
+                out[wp++] = in[nalStart];
+                out[wp++] = in[nalStart + 1];
+            } else {
+                int hdrLen = (nalStart + 2) - scStart;
+                System.arraycopy(in, scStart, out, outPos, hdrLen);
+                wp = outPos + hdrLen;
+            }
+            int zeros = 0;
+            for (int i = 0; i < outRbsp.length; i++) {
+                int b = outRbsp[i] & 0xFF;
+                if (zeros >= 2 && (b == 0x00 || b == 0x01 || b == 0x02 || b == 0x03)) {
+                    out[wp++] = 0x03;
+                    zeros = 0;
+                }
+                out[wp++] = (byte) b;
+                zeros = (b == 0) ? (zeros + 1) : 0;
+            }
+            if (lengthPrefixed) {
+                int nalBytes = (wp - outPos) - 4;
+                out[outPos] = (byte) ((nalBytes >>> 24) & 0xFF);
+                out[outPos + 1] = (byte) ((nalBytes >>> 16) & 0xFF);
+                out[outPos + 2] = (byte) ((nalBytes >>> 8) & 0xFF);
+                out[outPos + 3] = (byte) (nalBytes & 0xFF);
+            }
+            int writtenTotal = wp - outPos;
+            if (outDiag != null) {
+                outDiag[0] = "ok(rpu=" + (nalEnd - scStart) + "->" + writtenTotal
+                        + "B,p81_hdr=1/0/1,v1=" + dmMeta[2] + "/s" + dmMeta[1]
+                        + ",cmv40=" + hasCmv40 + (hasCmv40 ? ("/v2=" + dmMeta[5]) : "") + ")";
+            }
+            return writtenTotal;
+        } catch (Throwable t) {
+            if (outDiag != null) outDiag[0] = "ex:" + t.getMessage();
+            return -1;
+        }
+    }
+
     private static int parseDvProfile(String codecs) {
         if (codecs == null || codecs.isEmpty()) return -1;
         String low = codecs.trim().toLowerCase(Locale.ROOT);
-        if (!(low.startsWith("dvhe.") || low.startsWith("dvh1.") || low.startsWith("dav1.")
-                || low.startsWith("dvav.") || low.startsWith("dva1."))) {
+        boolean dvPrefix = low.startsWith("dvhe.") || low.startsWith("dvh1.") || low.startsWith("dav1.")
+                || low.startsWith("dvav.") || low.startsWith("dva1.");
+        boolean hevcDvPrefix = low.startsWith("hev1.") || low.startsWith("hvc1.");
+        if (!dvPrefix && !hevcDvPrefix) {
             return -1;
         }
         String[] parts = low.split("\\.");
         if (parts.length >= 2) {
             try {
-                return Integer.parseInt(parts[1]);
+                // Dla hev1.08.06 (Media3 DolbyVisionConfig) profil jest 2-cyfrowy (04..10)
+                if (hevcDvPrefix && (parts.length != 3 || parts[1].length() != 2)) {
+                    return -1;
+                }
+                int prof = Integer.parseInt(parts[1]);
+                if (prof >= 1 && prof <= 20) {
+                    return prof;
+                }
             } catch (Throwable ignored) {
             }
         }
@@ -6296,6 +10078,7 @@ public class TvExoController {
         private final Extractor delegate;
         private final int gen;
         private final boolean allowVideoPatch;
+        private final List<HdrFixingTrackOutput> trackOutputs = new ArrayList<HdrFixingTrackOutput>();
 
         HdrFixingExtractor(Extractor delegate, int gen, boolean allowVideoPatch) {
             this.delegate = delegate;
@@ -6310,7 +10093,8 @@ public class TvExoController {
 
         @Override
         public void init(ExtractorOutput output) {
-            delegate.init(new HdrFixingExtractorOutput(output, gen, allowVideoPatch));
+            trackOutputs.clear();
+            delegate.init(new HdrFixingExtractorOutput(output, gen, allowVideoPatch, trackOutputs));
         }
 
         @Override
@@ -6320,11 +10104,17 @@ public class TvExoController {
 
         @Override
         public void seek(long position, long timeUs) {
+            for (HdrFixingTrackOutput to : trackOutputs) {
+                to.resetPendingFrame();
+            }
             delegate.seek(position, timeUs);
         }
 
         @Override
         public void release() {
+            for (HdrFixingTrackOutput to : trackOutputs) {
+                to.resetPendingFrame();
+            }
             delegate.release();
         }
 
@@ -6338,18 +10128,23 @@ public class TvExoController {
         private final ExtractorOutput delegate;
         private final int gen;
         private final boolean allowVideoPatch;
+        private final List<HdrFixingTrackOutput> trackOutputs;
 
-        HdrFixingExtractorOutput(ExtractorOutput delegate, int gen, boolean allowVideoPatch) {
+        HdrFixingExtractorOutput(ExtractorOutput delegate, int gen, boolean allowVideoPatch,
+                                 List<HdrFixingTrackOutput> trackOutputs) {
             this.delegate = delegate;
             this.gen = gen;
             this.allowVideoPatch = allowVideoPatch;
+            this.trackOutputs = trackOutputs;
         }
 
         @Override
         public TrackOutput track(int id, int type) {
             TrackOutput out = delegate.track(id, type);
             if (type == C.TRACK_TYPE_VIDEO || type == C.TRACK_TYPE_AUDIO) {
-                return new HdrFixingTrackOutput(out, type, gen, allowVideoPatch);
+                HdrFixingTrackOutput wrapped = new HdrFixingTrackOutput(out, type, gen, allowVideoPatch);
+                trackOutputs.add(wrapped);
+                return wrapped;
             }
             return out;
         }
@@ -6393,6 +10188,465 @@ public class TvExoController {
         private int audioFilled = 0;
         private final byte[] readScratch = new byte[4096];
         private final ParsableByteArray scratchPba = new ParsableByteArray();
+
+        // Filtr ramkowy w trybie hybrydowym DV + HDR10+:
+        // 0 = brak, 1 = wytnij HDR10+ SEI (B5 00 3C 00 01 -> czyste DV), 2 = wytnij DV RPU/EL NAL 62/63 (czyste HDR10/HDR10+)
+        private static final int STRIP_NONE = 0;
+        private static final int STRIP_HDR10_PLUS = 1;
+        private static final int STRIP_DV_RPU = 2;
+        private static final int STRIP_P7_TO_P81 = 3;
+        private int stripMode = STRIP_NONE;
+        private boolean loggedFrameStrip = false;
+        private boolean lastRpuConverted = false;
+        private boolean lastElStripped = false;
+        private String lastRpuDiag = "";
+        private boolean probeHdr10PlusOnly = false;
+        private boolean hdr10PlusProbeDone = false;
+        private int hdr10PlusProbeFrames = 0;
+        private final byte[] hdr10pCarry = new byte[5];
+        private int hdr10pCarryLen = 0;
+        private byte[] frameBuf = null;
+        private int frameLen = 0;
+        private int[] segPart = new int[8];
+        private int[] segOff = new int[8];
+        private int[] segLen = new int[8];
+        private int segCount = 0;
+        private byte[] filteredBuf = null;
+        private final ParsableByteArray frameOutPba = new ParsableByteArray();
+        private static final int MAX_FILTER_FRAME_BYTES = 16 * 1024 * 1024;
+
+        void resetPendingFrame() {
+            frameLen = 0;
+            segCount = 0;
+            hdr10pCarryLen = 0;
+        }
+
+        private static boolean containsHdr10PlusAppSig(byte[] arr, int off, int len) {
+            if (arr == null || len < 6) return false;
+            int end = Math.min(arr.length, off + len) - 5;
+            for (int i = off; i < end; i++) {
+                if ((arr[i] & 0xFF) == 0xB5
+                        && (arr[i + 1] & 0xFF) == 0x00
+                        && (arr[i + 2] & 0xFF) == 0x3C
+                        && (arr[i + 3] & 0xFF) == 0x00
+                        && (arr[i + 4] & 0xFF) == 0x01
+                        && (arr[i + 5] & 0xFF) == 0x04) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void onHdr10PlusDetected() {
+            hdr10PlusProbeDone = true;
+            if (gen == playbackGen && !currentStreamHasHdr10Plus) {
+                currentStreamHasHdr10Plus = true;
+                Log.i(TAG, "HdrFixingTrackOutput: HDR10+ dynamic metadata detected (ST 2094-40)");
+                publishSniffedHdr(gen, "HDR10+");
+            }
+        }
+
+        private void scanBytesForHdr10Plus(byte[] data, int off, int len) {
+            if (hdr10PlusProbeDone || data == null || len <= 0 || gen != playbackGen) return;
+            int end = Math.min(data.length, off + len);
+            if (hdr10pCarryLen > 0) {
+                int take = Math.min(5, end - off);
+                byte[] comb = new byte[hdr10pCarryLen + take];
+                System.arraycopy(hdr10pCarry, 0, comb, 0, hdr10pCarryLen);
+                System.arraycopy(data, off, comb, hdr10pCarryLen, take);
+                if (containsHdr10PlusAppSig(comb, 0, comb.length)) {
+                    onHdr10PlusDetected();
+                    return;
+                }
+            }
+            if (containsHdr10PlusAppSig(data, off, end - off)) {
+                onHdr10PlusDetected();
+                return;
+            }
+            int avail = end - off;
+            if (avail >= 5) {
+                System.arraycopy(data, end - 5, hdr10pCarry, 0, 5);
+                hdr10pCarryLen = 5;
+            } else {
+                int keepOld = Math.min(hdr10pCarryLen, 5 - avail);
+                if (keepOld > 0 && keepOld < hdr10pCarryLen) {
+                    System.arraycopy(hdr10pCarry, hdr10pCarryLen - keepOld, hdr10pCarry, 0, keepOld);
+                }
+                System.arraycopy(data, off, hdr10pCarry, keepOld, avail);
+                hdr10pCarryLen = keepOld + avail;
+            }
+        }
+
+        private void recordSegment(int part, int startOff, int len) {
+            if (len <= 0) return;
+            if (segCount > 0 && segPart[segCount - 1] == part
+                    && (segOff[segCount - 1] + segLen[segCount - 1]) == startOff) {
+                segLen[segCount - 1] += len;
+                return;
+            }
+            if (segCount >= segPart.length) {
+                segPart = Arrays.copyOf(segPart, segPart.length * 2);
+                segOff = Arrays.copyOf(segOff, segOff.length * 2);
+                segLen = Arrays.copyOf(segLen, segLen.length * 2);
+            }
+            segPart[segCount] = part;
+            segOff[segCount] = startOff;
+            segLen[segCount] = len;
+            segCount++;
+        }
+
+        private void flushBufferedSegmentsRaw() {
+            for (int s = 0; s < segCount; s++) {
+                int sOff = segOff[s];
+                int sLen = segLen[s];
+                if (sLen > 0) {
+                    frameOutPba.reset(frameBuf, sOff + sLen);
+                    frameOutPba.setPosition(sOff);
+                    delegate.sampleData(frameOutPba, sLen, segPart[s]);
+                }
+            }
+            frameLen = 0;
+            segCount = 0;
+        }
+
+        private void ensureFrameCap(int needed) {
+            if (frameBuf == null) {
+                int cap = Math.max(262144, needed);
+                frameBuf = new byte[cap];
+                return;
+            }
+            if (needed <= frameBuf.length) return;
+            int cap = frameBuf.length;
+            while (cap < needed) {
+                cap = (cap < 4 * 1024 * 1024) ? (cap * 2) : (cap + 2 * 1024 * 1024);
+            }
+            frameBuf = Arrays.copyOf(frameBuf, cap);
+        }
+
+        private void ensureFilteredCap(int needed) {
+            if (filteredBuf == null || filteredBuf.length < needed) {
+                int cap = Math.max(262144, needed);
+                filteredBuf = new byte[cap];
+            }
+        }
+
+        private static boolean containsHdr10PlusSig(byte[] arr, int off, int len) {
+            if (arr == null || len < 5) return false;
+            int end = Math.min(arr.length, off + len) - 4;
+            for (int i = off; i < end; i++) {
+                if ((arr[i] & 0xFF) == 0xB5
+                        && (arr[i + 1] & 0xFF) == 0x00
+                        && (arr[i + 2] & 0xFF) == 0x3C
+                        && (arr[i + 3] & 0xFF) == 0x00
+                        && (arr[i + 4] & 0xFF) == 0x01) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean isHdr10PlusSeiNal(byte[] data, int nalStart, int nalEnd) {
+            int payloadLen = nalEnd - (nalStart + 2);
+            if (payloadLen < 7) return false;
+            byte[] rbsp = stripHevcEpb(data, nalStart + 2, payloadLen);
+            int pos = 0;
+            int n = rbsp.length;
+            while (pos < n) {
+                if ((rbsp[pos] & 0xFF) == 0x80 && pos == n - 1) break;
+                int ptype = 0;
+                while (pos < n && (rbsp[pos] & 0xFF) == 0xFF) { ptype += 255; pos++; }
+                if (pos >= n) break;
+                ptype += (rbsp[pos++] & 0xFF);
+                int psize = 0;
+                while (pos < n && (rbsp[pos] & 0xFF) == 0xFF) { psize += 255; pos++; }
+                if (pos >= n) break;
+                psize += (rbsp[pos++] & 0xFF);
+                if (psize < 0 || pos + psize > n) break;
+                if (ptype == 4 && psize >= 5
+                        && (rbsp[pos] & 0xFF) == 0xB5
+                        && (rbsp[pos + 1] & 0xFF) == 0x00
+                        && (rbsp[pos + 2] & 0xFF) == 0x3C
+                        && (rbsp[pos + 3] & 0xFF) == 0x00
+                        && (rbsp[pos + 4] & 0xFF) == 0x01) {
+                    return true;
+                }
+                pos += psize;
+            }
+            // Fallback wewnątrz PREFIX_SEI / SUFFIX_SEI (gdy poprzedni komunikat ma nietypowy padding)
+            return containsHdr10PlusSig(rbsp, 0, rbsp.length);
+        }
+
+        // Przebudowuje SEI NAL bez wiadomości HDR10+ (ptype=4, B5 00 3C 00 01).
+        // Zwraca 0, jeśli NAL zawierał WYŁĄCZNIE HDR10+ (cały NAL do pominięcia).
+        // Jeśli lengthPrefixed=true, wpisuje 4-bajtową długość HVCC zamiast start-code Annex-B.
+        private static int rebuildSeiNalWithoutHdr10Plus(byte[] in, int scStart, int nalStart, int nalEnd,
+                                                         byte[] out, int outPos, boolean lengthPrefixed) {
+            int payloadLen = nalEnd - (nalStart + 2);
+            if (payloadLen < 2) return 0;
+            byte[] rbsp = stripHevcEpb(in, nalStart + 2, payloadLen);
+            int n = rbsp.length;
+            byte[] kept = new byte[n + 2];
+            int keptLen = 0;
+            int pos = 0;
+            boolean strippedAny = false;
+            while (pos < n) {
+                if ((rbsp[pos] & 0xFF) == 0x80 && pos == n - 1) break;
+                int msgStart = pos;
+                int ptype = 0;
+                while (pos < n && (rbsp[pos] & 0xFF) == 0xFF) { ptype += 255; pos++; }
+                if (pos >= n) break;
+                ptype += (rbsp[pos++] & 0xFF);
+                int psize = 0;
+                while (pos < n && (rbsp[pos] & 0xFF) == 0xFF) { psize += 255; pos++; }
+                if (pos >= n) break;
+                psize += (rbsp[pos++] & 0xFF);
+                if (psize < 0 || pos + psize > n) break;
+                int msgEnd = pos + psize;
+                boolean isHdr10p = (ptype == 4 && psize >= 5
+                        && (rbsp[pos] & 0xFF) == 0xB5
+                        && (rbsp[pos + 1] & 0xFF) == 0x00
+                        && (rbsp[pos + 2] & 0xFF) == 0x3C
+                        && (rbsp[pos + 3] & 0xFF) == 0x00
+                        && (rbsp[pos + 4] & 0xFF) == 0x01);
+                if (isHdr10p) {
+                    strippedAny = true;
+                } else {
+                    int mLen = msgEnd - msgStart;
+                    System.arraycopy(rbsp, msgStart, kept, keptLen, mLen);
+                    keptLen += mLen;
+                }
+                pos = msgEnd;
+            }
+            // Jeśli wykryto sygnaturę przez fallback, a parser nie wyciął jej selektywnie — usuń cały SEI NAL
+            if (!strippedAny || keptLen == 0) {
+                return 0;
+            }
+            kept[keptLen++] = (byte) 0x80;
+
+            int wp;
+            if (lengthPrefixed) {
+                wp = outPos + 4;
+                out[wp++] = in[nalStart];
+                out[wp++] = in[nalStart + 1];
+            } else {
+                int hdrLen = (nalStart + 2) - scStart;
+                System.arraycopy(in, scStart, out, outPos, hdrLen);
+                wp = outPos + hdrLen;
+            }
+            int zeros = 0;
+            for (int i = 0; i < keptLen; i++) {
+                int b = kept[i] & 0xFF;
+                if (zeros >= 2 && (b == 0x00 || b == 0x01 || b == 0x02 || b == 0x03)) {
+                    out[wp++] = 0x03;
+                    zeros = 0;
+                }
+                out[wp++] = (byte) b;
+                zeros = (b == 0) ? (zeros + 1) : 0;
+            }
+            if (lengthPrefixed) {
+                int nalBytes = (wp - outPos) - 4;
+                out[outPos] = (byte) ((nalBytes >>> 24) & 0xFF);
+                out[outPos + 1] = (byte) ((nalBytes >>> 16) & 0xFF);
+                out[outPos + 2] = (byte) ((nalBytes >>> 8) & 0xFF);
+                out[outPos + 3] = (byte) (nalBytes & 0xFF);
+            }
+            return wp - outPos;
+        }
+
+        private static String bytesToHex(byte[] arr, int off, int maxLen) {
+            if (arr == null || off >= arr.length || maxLen <= 0) return "";
+            int end = Math.min(arr.length, off + maxLen);
+            StringBuilder sb = new StringBuilder();
+            for (int i = off; i < end; i++) {
+                if (i > off) sb.append(' ');
+                sb.append(String.format(Locale.ROOT, "%02X", arr[i] & 0xFF));
+            }
+            return sb.toString();
+        }
+
+        private int filterFrameStripMetadata(byte[] in, int inOff, int inLen, int mode) {
+            if (in == null || inLen < 8 || inOff < 0 || inOff + inLen > in.length || mode == STRIP_NONE) return -1;
+            int inEnd = inOff + inLen;
+            int maxNals = 64;
+            int[] scStarts = new int[maxNals];
+            int[] nalStarts = new int[maxNals];
+            int[] nalEnds = new int[maxNals];
+            int nalCount = 0;
+            boolean lengthPrefixed = false;
+
+            boolean looksAnnexB = (in[inOff] == 0 && in[inOff + 1] == 0
+                    && (in[inOff + 2] == 1 || (in[inOff + 2] == 0 && in[inOff + 3] == 1)));
+
+            if (looksAnnexB) {
+                int i = inOff;
+                while (i + 3 < inEnd) {
+                    if (in[i] == 0 && in[i + 1] == 0) {
+                        if (in[i + 2] == 1) {
+                            if (nalCount >= scStarts.length) {
+                                scStarts = Arrays.copyOf(scStarts, scStarts.length * 2);
+                                nalStarts = Arrays.copyOf(nalStarts, nalStarts.length * 2);
+                                nalEnds = Arrays.copyOf(nalEnds, nalEnds.length * 2);
+                            }
+                            scStarts[nalCount] = i;
+                            nalStarts[nalCount] = i + 3;
+                            nalCount++;
+                            i += 3;
+                            continue;
+                        } else if (in[i + 2] == 0 && i + 3 < inEnd && in[i + 3] == 1) {
+                            if (nalCount >= scStarts.length) {
+                                scStarts = Arrays.copyOf(scStarts, scStarts.length * 2);
+                                nalStarts = Arrays.copyOf(nalStarts, nalStarts.length * 2);
+                                nalEnds = Arrays.copyOf(nalEnds, nalEnds.length * 2);
+                            }
+                            scStarts[nalCount] = i;
+                            nalStarts[nalCount] = i + 4;
+                            nalCount++;
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    i++;
+                }
+                for (int k = 0; k < nalCount; k++) {
+                    nalEnds[k] = (k + 1 < nalCount) ? scStarts[k + 1] : inEnd;
+                }
+            } else {
+                // Próba parsowania 4-bajtowych długości NAL (HVCC / MP4)
+                int p = inOff;
+                boolean okHvcc = true;
+                while (p + 4 < inEnd) {
+                    int nl = ((in[p] & 0xFF) << 24) | ((in[p + 1] & 0xFF) << 16)
+                            | ((in[p + 2] & 0xFF) << 8) | (in[p + 3] & 0xFF);
+                    if (nl <= 0 || p + 4 + nl > inEnd) {
+                        okHvcc = false;
+                        break;
+                    }
+                    if (nalCount >= scStarts.length) {
+                        scStarts = Arrays.copyOf(scStarts, scStarts.length * 2);
+                        nalStarts = Arrays.copyOf(nalStarts, nalStarts.length * 2);
+                        nalEnds = Arrays.copyOf(nalEnds, nalEnds.length * 2);
+                    }
+                    scStarts[nalCount] = p;
+                    nalStarts[nalCount] = p + 4;
+                    nalEnds[nalCount] = p + 4 + nl;
+                    nalCount++;
+                    p += 4 + nl;
+                }
+                if (okHvcc && p == inEnd && nalCount > 0) {
+                    lengthPrefixed = true;
+                } else {
+                    nalCount = 0;
+                    int i = inOff;
+                    while (i + 3 < inEnd) {
+                        if (in[i] == 0 && in[i + 1] == 0) {
+                            if (in[i + 2] == 1) {
+                                if (nalCount >= scStarts.length) {
+                                    scStarts = Arrays.copyOf(scStarts, scStarts.length * 2);
+                                    nalStarts = Arrays.copyOf(nalStarts, nalStarts.length * 2);
+                                    nalEnds = Arrays.copyOf(nalEnds, nalEnds.length * 2);
+                                }
+                                scStarts[nalCount] = i;
+                                nalStarts[nalCount] = i + 3;
+                                nalCount++;
+                                i += 3;
+                                continue;
+                            } else if (in[i + 2] == 0 && i + 3 < inEnd && in[i + 3] == 1) {
+                                if (nalCount >= scStarts.length) {
+                                    scStarts = Arrays.copyOf(scStarts, scStarts.length * 2);
+                                    nalStarts = Arrays.copyOf(nalStarts, nalStarts.length * 2);
+                                    nalEnds = Arrays.copyOf(nalEnds, nalEnds.length * 2);
+                                }
+                                scStarts[nalCount] = i;
+                                nalStarts[nalCount] = i + 4;
+                                nalCount++;
+                                i += 4;
+                                continue;
+                            }
+                        }
+                        i++;
+                    }
+                    for (int k = 0; k < nalCount; k++) {
+                        nalEnds[k] = (k + 1 < nalCount) ? scStarts[k + 1] : inEnd;
+                    }
+                }
+            }
+
+            if (nalCount == 0) return -1;
+
+            boolean needsStrip = false;
+            for (int k = 0; k < nalCount; k++) {
+                int ns = nalStarts[k];
+                int ne = nalEnds[k];
+                if (ns + 2 < ne) {
+                    int nalType = ((in[ns] & 0xFF) >> 1) & 0x3F;
+                    if (mode == STRIP_HDR10_PLUS) {
+                        if ((nalType == 39 || nalType == 40) && isHdr10PlusSeiNal(in, ns, ne)) {
+                            needsStrip = true;
+                            break;
+                        }
+                    } else if (mode == STRIP_DV_RPU) {
+                        if (nalType == 62 || nalType == 63) {
+                            needsStrip = true;
+                            break;
+                        }
+                    } else if (mode == STRIP_P7_TO_P81) {
+                        if (nalType == 62 || nalType == 63
+                                || ((nalType == 39 || nalType == 40) && isHdr10PlusSeiNal(in, ns, ne))) {
+                            needsStrip = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!needsStrip) return -1;
+
+            ensureFilteredCap(inLen + 512);
+            int wp = 0;
+            if (scStarts[0] > inOff) {
+                int lead = scStarts[0] - inOff;
+                System.arraycopy(in, inOff, filteredBuf, 0, lead);
+                wp = lead;
+            }
+            for (int k = 0; k < nalCount; k++) {
+                int sc = scStarts[k];
+                int ns = nalStarts[k];
+                int ne = nalEnds[k];
+                int nalType = (ns < ne) ? (((in[ns] & 0xFF) >> 1) & 0x3F) : -1;
+                if ((mode == STRIP_HDR10_PLUS || mode == STRIP_P7_TO_P81)
+                        && (nalType == 39 || nalType == 40) && isHdr10PlusSeiNal(in, ns, ne)) {
+                    int written = rebuildSeiNalWithoutHdr10Plus(in, sc, ns, ne, filteredBuf, wp, lengthPrefixed);
+                    wp += written;
+                } else if (mode == STRIP_DV_RPU && (nalType == 62 || nalType == 63)) {
+                    // Pomijamy pakiet Dolby Vision RPU (NAL 62) oraz EL (NAL 63) dla czystego HDR10/HDR10+
+                } else if (mode == STRIP_P7_TO_P81 && nalType == 63) {
+                    // Usuwamy warstwę rozszerzającą EL (NAL 63) przy konwersji Profile 7 -> Profile 8.1
+                    lastElStripped = true;
+                } else if (mode == STRIP_P7_TO_P81 && nalType == 62) {
+                    String[] diagArr = !loggedFrameStrip ? new String[1] : null;
+                    int convLen = convertP7RpuNalToP81(in, sc, ns, ne, filteredBuf, wp, lengthPrefixed, diagArr);
+                    if (diagArr != null && diagArr[0] != null) {
+                        lastRpuDiag = diagArr[0];
+                    }
+                    if (convLen > 0) {
+                        lastRpuConverted = true;
+                        wp += convLen;
+                    } else {
+                        int len = ne - sc;
+                        if (len > 0) {
+                            System.arraycopy(in, sc, filteredBuf, wp, len);
+                            wp += len;
+                        }
+                    }
+                } else {
+                    int len = ne - sc;
+                    if (len > 0) {
+                        System.arraycopy(in, sc, filteredBuf, wp, len);
+                        wp += len;
+                    }
+                }
+            }
+            return wp;
+        }
 
         HdrFixingTrackOutput(TrackOutput delegate, int trackType, int gen, boolean allowVideoPatch) {
             this.delegate = delegate;
@@ -6543,9 +10797,13 @@ public class TvExoController {
                         if (dvProf > 0) {
                             currentStreamDvProfile = dvProf;
                         }
-                        // Jeśli użytkownik wybrał wymuszenie HDR10 (dozwolone dla hybrydowych profili DV != 5),
-                        // przepisujemy początkowy Format na bazowy HEVC/AV1/AVC + BT.2020/ST2084 przed pierwszą próbką
-                        if ("hdr10".equals(hdrPlaybackMode) && currentStreamDvProfile != 5) {
+                        // Jeśli użytkownik wybrał wymuszenie HDR10 lub ekran nie obsługuje Dolby Vision (np. Shield TV 2017),
+                        // przepisujemy początkowy Format (dla hybrydowych profili DV != 5) na bazowy HEVC/AV1/AVC + BT.2020/ST2084
+                        // i wycinamy DV RPU/EL (NAL 62/63) przed pierwszą próbką
+                        boolean autoFallbackNoDv = "auto".equals(hdrPlaybackMode)
+                                && displayHdrCapsKnown && !displaySupportsDv
+                                && currentStreamDvProfile != 5;
+                        if (("hdr10".equals(hdrPlaybackMode) && currentStreamDvProfile != 5) || autoFallbackNoDv) {
                             String baseMime = "video/hevc";
                             if (codecs.startsWith("dav1")) baseMime = "video/av01";
                             else if (codecs.startsWith("dvav") || codecs.startsWith("dva1")) baseMime = "video/avc";
@@ -6554,17 +10812,100 @@ public class TvExoController {
                             if (baseCi == null || baseCi.colorSpace == Format.NO_VALUE) cb.setColorSpace(C.COLOR_SPACE_BT2020);
                             if (baseCi == null || baseCi.colorRange == Format.NO_VALUE) cb.setColorRange(C.COLOR_RANGE_LIMITED);
                             if (baseCi == null || baseCi.colorTransfer == Format.NO_VALUE) cb.setColorTransfer(C.COLOR_TRANSFER_ST2084);
-                            Format hdr10Fmt = format.buildUpon()
+                            Format.Builder fb = format.buildUpon()
                                     .setSampleMimeType(baseMime)
                                     .setCodecs(null)
-                                    .setColorInfo(cb.build())
-                                    .build();
+                                    .setColorInfo(cb.build());
                             formatAlreadyHasHdr = true;
                             scanStopped = true;
+                            loggedFrameStrip = false;
+                            frameLen = 0;
+                            segCount = 0;
+                            if ("video/hevc".equals(baseMime)) {
+                                stripMode = STRIP_DV_RPU;
+                                if (format.initializationData != null && !format.initializationData.isEmpty()) {
+                                    boolean csdChanged = false;
+                                    List<byte[]> newCsd = new ArrayList<byte[]>(format.initializationData.size());
+                                    for (int ci = 0; ci < format.initializationData.size(); ci++) {
+                                        byte[] csd = format.initializationData.get(ci);
+                                        if (csd != null && csd.length >= 8) {
+                                            int fl = filterFrameStripMetadata(csd, 0, csd.length, STRIP_DV_RPU);
+                                            if (fl > 0) {
+                                                newCsd.add(Arrays.copyOf(filteredBuf, fl));
+                                                csdChanged = true;
+                                                continue;
+                                            }
+                                        }
+                                        newCsd.add(csd);
+                                    }
+                                    if (csdChanged) {
+                                        fb.setInitializationData(newCsd);
+                                    }
+                                }
+                            } else {
+                                stripMode = STRIP_NONE;
+                            }
                             Log.i(TAG, "HdrFixingTrackOutput: DV (profile=" + currentStreamDvProfile
-                                    + ") forced to HDR10 -> mime=" + baseMime);
-                            delegate.format(hdr10Fmt);
+                                    + ") " + (autoFallbackNoDv ? "auto-fallback (no DV display)" : "forced")
+                                    + " to HDR10/HDR10+ -> mime=" + baseMime
+                                    + (stripMode == STRIP_DV_RPU ? " (stripping DV RPU NAL 62/63)" : ""));
+                            delegate.format(fb.build());
                             return;
+                        }
+                        boolean autoConvertP7OnTv = "auto".equals(hdrPlaybackMode)
+                                && currentStreamDvProfile == 7
+                                && prefersHdr10PlusOverDvInAuto()
+                                && (!displayHdrCapsKnown || displaySupportsDv);
+                        if (("dv_only".equals(hdrPlaybackMode) || autoConvertP7OnTv)
+                                && !codecs.startsWith("dav1") && !codecs.startsWith("dvav") && !codecs.startsWith("dva1")) {
+                            boolean convertP7 = (currentStreamDvProfile == 7);
+                            stripMode = convertP7 ? STRIP_P7_TO_P81 : STRIP_HDR10_PLUS;
+                            loggedFrameStrip = false;
+                            frameLen = 0;
+                            segCount = 0;
+                            int csdCount = (format.initializationData != null) ? format.initializationData.size() : 0;
+                            if (convertP7) {
+                                // Profile 7 -> Profile 8.1: kierujemy strumień bezpośrednio do OMX.dolby.vision.dvhe.st.decoder
+                                // (omija OMX.dolby.vision.dvhe.stn.decoder, który na TV Philips/MediaTek gra w SDR i blokuje DV HAL)
+                                String levelStr = "06";
+                                String[] cp = codecs.split("\\.");
+                                if (cp.length >= 3 && cp[2].length() == 2) {
+                                    levelStr = cp[2];
+                                }
+                                String p81Codecs = "hev1.08." + levelStr;
+                                format = format.buildUpon()
+                                        .setSampleMimeType("video/dolby-vision")
+                                        .setCodecs(p81Codecs)
+                                        .build();
+                                Log.i(TAG, "HdrFixingTrackOutput: DV Profile 7 -> Profile 8.1 conversion enabled ("
+                                        + (autoConvertP7OnTv ? "auto-TV" : "forced")
+                                        + ", codecs=" + codecs + " -> " + p81Codecs + ", csd=" + csdCount + ")");
+                            } else {
+                                Log.i(TAG, "HdrFixingTrackOutput: DV-only mode enabled (profile=" + currentStreamDvProfile
+                                        + ", codecs=" + codecs + ", csd=" + csdCount
+                                        + ") — stripping HDR10+ SEI from CSD & video frames");
+                            }
+                            if (csdCount > 0) {
+                                boolean csdChanged = false;
+                                List<byte[]> newCsd = new ArrayList<byte[]>(csdCount);
+                                for (int ci = 0; ci < csdCount; ci++) {
+                                    byte[] csd = format.initializationData.get(ci);
+                                    if (csd != null && csd.length >= 8) {
+                                        int fl = filterFrameStripMetadata(csd, 0, csd.length, stripMode);
+                                        if (fl > 0) {
+                                            Log.i(TAG, "HdrFixingTrackOutput: filtered CSD[" + ci
+                                                    + "] (" + csd.length + " -> " + fl + " B, mode=" + stripMode + ")");
+                                            newCsd.add(Arrays.copyOf(filteredBuf, fl));
+                                            csdChanged = true;
+                                            continue;
+                                        }
+                                    }
+                                    newCsd.add(csd);
+                                }
+                                if (csdChanged) {
+                                    format = format.buildUpon().setInitializationData(newCsd).build();
+                                }
+                            }
                         }
                     }
                     isHevcVideo = mime.contains("hevc") || mime.contains("h265") || mime.contains("dolby-vision");
@@ -6579,6 +10920,26 @@ public class TvExoController {
                         }
                         if (format.colorInfo.colorSpace == C.COLOR_SPACE_BT2020) {
                             sniffedBt2020 = true;
+                        }
+                    }
+                    if (!allowVideoPatch && isHevcVideo) {
+                        // Read-only skanowanie CSD (hvcC / Annex-B) na obecność SPS VUI (HDR10 PQ / HLG / BT.2020)
+                        // oraz SEI 137/144/147/HDR10+ — bez modyfikacji Format (100% bezpieczne w trybie Tunneled)
+                        if (format.initializationData != null) {
+                            for (byte[] csd : format.initializationData) {
+                                if (csd != null && csd.length >= 6) {
+                                    scanHevcCsdForHdr(csd, gen);
+                                    if (!currentStreamHasHdr10Plus && containsHdr10PlusAppSig(csd, 0, csd.length)) {
+                                        onHdr10PlusDetected();
+                                    }
+                                }
+                            }
+                        }
+                        if (stripMode == STRIP_NONE) {
+                            probeHdr10PlusOnly = true;
+                            hdr10PlusProbeDone = currentStreamHasHdr10Plus;
+                            hdr10PlusProbeFrames = 0;
+                            hdr10pCarryLen = 0;
                         }
                     }
                     if (!allowVideoPatch || !isHevcVideo) {
@@ -6625,6 +10986,48 @@ public class TvExoController {
 
         @Override
         public int sampleData(DataReader input, int length, boolean allowEndOfInput, int sampleDataPart) throws IOException {
+            if (stripMode != STRIP_NONE && trackType == C.TRACK_TYPE_VIDEO && length > 0) {
+                if (gen == playbackGen && frameLen + length <= MAX_FILTER_FRAME_BYTES) {
+                    ensureFrameCap(frameLen + length);
+                    int startOff = frameLen;
+                    int bytesRead = input.read(frameBuf, startOff, length);
+                    if (bytesRead == C.RESULT_END_OF_INPUT) {
+                        if (allowEndOfInput) return C.RESULT_END_OF_INPUT;
+                        throw new EOFException();
+                    }
+                    if (bytesRead > 0) {
+                        frameLen += bytesRead;
+                        recordSegment(sampleDataPart, startOff, bytesRead);
+                    }
+                    return bytesRead;
+                } else {
+                    if (segCount > 0) {
+                        flushBufferedSegmentsRaw();
+                    }
+                    stripMode = STRIP_NONE;
+                }
+            }
+            if (probeHdr10PlusOnly && !hdr10PlusProbeDone && gen == playbackGen
+                    && trackType == C.TRACK_TYPE_VIDEO && sampleDataPart == SAMPLE_DATA_PART_MAIN && length > 0) {
+                int toRead = Math.min(length, readScratch.length);
+                int bytesRead = input.read(readScratch, 0, toRead);
+                if (bytesRead == C.RESULT_END_OF_INPUT) {
+                    if (allowEndOfInput) return C.RESULT_END_OF_INPUT;
+                    throw new EOFException();
+                }
+                if (bytesRead > 0) {
+                    scanBytesForHdr10Plus(readScratch, 0, bytesRead);
+                    if (!currentStreamHasDv && hdrPriority(sniffedHdrTag) < 3 && hdr10PlusProbeFrames < 2) {
+                        boolean prevStop = scanStopped;
+                        scanStopped = false;
+                        scanHevcAnnexB(readScratch, 0, bytesRead);
+                        scanStopped = prevStop;
+                    }
+                    scratchPba.reset(readScratch, bytesRead);
+                    delegate.sampleData(scratchPba, bytesRead, sampleDataPart);
+                }
+                return bytesRead;
+            }
             if (!scanStopped && gen == playbackGen && trackType == C.TRACK_TYPE_AUDIO
                     && (isEac3Audio || isTrueHdAudio) && length > 0) {
                 int toRead = Math.min(length, readScratch.length);
@@ -6647,6 +11050,37 @@ public class TvExoController {
 
         @Override
         public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+            if (stripMode != STRIP_NONE && trackType == C.TRACK_TYPE_VIDEO && data != null && length > 0) {
+                if (gen == playbackGen && frameLen + length <= MAX_FILTER_FRAME_BYTES) {
+                    ensureFrameCap(frameLen + length);
+                    int startOff = frameLen;
+                    data.readBytes(frameBuf, startOff, length);
+                    frameLen += length;
+                    recordSegment(sampleDataPart, startOff, length);
+                    return;
+                } else {
+                    if (segCount > 0) {
+                        flushBufferedSegmentsRaw();
+                    }
+                    stripMode = STRIP_NONE;
+                }
+            }
+            if (probeHdr10PlusOnly && !hdr10PlusProbeDone && gen == playbackGen
+                    && trackType == C.TRACK_TYPE_VIDEO && sampleDataPart == SAMPLE_DATA_PART_MAIN
+                    && data != null && length > 0) {
+                int p = data.getPosition();
+                byte[] arr = data.getData();
+                int safeLen = Math.min(length, Math.max(0, arr.length - p));
+                if (safeLen > 0) {
+                    scanBytesForHdr10Plus(arr, p, safeLen);
+                    if (!currentStreamHasDv && hdrPriority(sniffedHdrTag) < 3 && hdr10PlusProbeFrames < 2) {
+                        boolean prevStop = scanStopped;
+                        scanStopped = false;
+                        scanHevcAnnexB(arr, p, p + safeLen);
+                        scanStopped = prevStop;
+                    }
+                }
+            }
             if (!scanStopped && gen == playbackGen && data != null && length > 0) {
                 int pos = data.getPosition();
                 byte[] arr = data.getData();
@@ -6662,8 +11096,132 @@ public class TvExoController {
 
         @Override
         public void sampleMetadata(long timeUs, int flags, int size, int offset, CryptoData cryptoData) {
+            if (segCount > 0) {
+                if (stripMode == STRIP_NONE || gen != playbackGen || trackType != C.TRACK_TYPE_VIDEO) {
+                    // Gwarantuje spójność SampleQueue przy zmianie generacji w środku klatki (brak błędu LoadTask)
+                    flushBufferedSegmentsRaw();
+                    delegate.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+                    return;
+                }
+                int outSize = size;
+                int mainIdx = -1;
+                int mainCount = 0;
+                for (int s = 0; s < segCount; s++) {
+                    if (segPart[s] == SAMPLE_DATA_PART_MAIN) {
+                        mainIdx = s;
+                        mainCount++;
+                    }
+                }
+
+                boolean strippedApplied = false;
+                if (cryptoData == null && offset == 0 && size == frameLen && mainCount == 1 && mainIdx >= 0) {
+                    int mOff = segOff[mainIdx];
+                    int mLen = segLen[mainIdx];
+                    if (stripMode == STRIP_DV_RPU && !currentStreamHasHdr10Plus && mLen >= 6
+                            && containsHdr10PlusAppSig(frameBuf, mOff, mLen)) {
+                        onHdr10PlusDetected();
+                    }
+                    lastRpuConverted = false;
+                    lastElStripped = false;
+                    lastRpuDiag = "";
+                    int filteredLen = filterFrameStripMetadata(frameBuf, mOff, mLen, stripMode);
+                    if (filteredLen > 0) {
+                        int delta = mLen - filteredLen;
+                        boolean hasSuppFlag = (flags & C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA) != 0;
+                        boolean prefixOk = true;
+                        boolean suppPrefixUpdated = false;
+                        int prefOff = -1;
+                        if (hasSuppFlag) {
+                            if (segCount >= 2 && segLen[0] >= 4) {
+                                int p0 = segOff[0];
+                                int prefVal = ((frameBuf[p0] & 0xFF) << 24)
+                                        | ((frameBuf[p0 + 1] & 0xFF) << 16)
+                                        | ((frameBuf[p0 + 2] & 0xFF) << 8)
+                                        | (frameBuf[p0 + 3] & 0xFF);
+                                if (prefVal == mLen) {
+                                    prefOff = p0;
+                                } else {
+                                    prefixOk = false;
+                                }
+                            } else {
+                                prefixOk = false;
+                            }
+                        }
+
+                        if (prefixOk) {
+                            if (prefOff >= 0) {
+                                frameBuf[prefOff] = (byte) ((filteredLen >>> 24) & 0xFF);
+                                frameBuf[prefOff + 1] = (byte) ((filteredLen >>> 16) & 0xFF);
+                                frameBuf[prefOff + 2] = (byte) ((filteredLen >>> 8) & 0xFF);
+                                frameBuf[prefOff + 3] = (byte) (filteredLen & 0xFF);
+                                suppPrefixUpdated = true;
+                            }
+                            for (int s = 0; s < segCount; s++) {
+                                if (s == mainIdx) {
+                                    frameOutPba.reset(filteredBuf, filteredLen);
+                                    delegate.sampleData(frameOutPba, filteredLen, SAMPLE_DATA_PART_MAIN);
+                                } else {
+                                    int sOff = segOff[s];
+                                    int sLen = segLen[s];
+                                    if (sLen > 0) {
+                                        frameOutPba.reset(frameBuf, sOff + sLen);
+                                        frameOutPba.setPosition(sOff);
+                                        delegate.sampleData(frameOutPba, sLen, segPart[s]);
+                                    }
+                                }
+                            }
+                            outSize = size - delta;
+                            strippedApplied = true;
+                            if (stripMode == STRIP_HDR10_PLUS) {
+                                currentStreamHasHdr10Plus = true;
+                            }
+                            if (!loggedFrameStrip) {
+                                loggedFrameStrip = true;
+                                if (stripMode == STRIP_P7_TO_P81) {
+                                    Log.i(TAG, "HdrFixingTrackOutput: DV P7 -> P8.1 (main " + mLen
+                                            + " -> " + filteredLen + " B, total " + size + " -> " + outSize
+                                            + " B, elStripped=" + lastElStripped
+                                            + ", rpuConverted=" + lastRpuConverted
+                                            + ", rpu=" + lastRpuDiag
+                                            + ", suppPrefixUpdated=" + suppPrefixUpdated + ")");
+                                } else if (stripMode == STRIP_HDR10_PLUS) {
+                                    Log.i(TAG, "HdrFixingTrackOutput: stripped HDR10+ SEI (main " + mLen
+                                            + " -> " + filteredLen + " B, total " + size + " -> " + outSize
+                                            + " B, suppPrefixUpdated=" + suppPrefixUpdated
+                                            + ") — Dolby Vision priority active");
+                                } else {
+                                    Log.i(TAG, "HdrFixingTrackOutput: stripped DV RPU NAL 62/63 (main " + mLen
+                                            + " -> " + filteredLen + " B, total " + size + " -> " + outSize
+                                            + " B, suppPrefixUpdated=" + suppPrefixUpdated
+                                            + ") — pure HDR10/HDR10+ active");
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!strippedApplied) {
+                    flushBufferedSegmentsRaw();
+                } else {
+                    frameLen = 0;
+                    segCount = 0;
+                }
+                delegate.sampleMetadata(timeUs, flags, outSize, offset, cryptoData);
+                return;
+            }
             if (gen == playbackGen) {
                 if (trackType == C.TRACK_TYPE_VIDEO) {
+                    if (probeHdr10PlusOnly && !hdr10PlusProbeDone) {
+                        if (collectingNal) {
+                            flushNal();
+                        }
+                        pendingFormatUpgrade = false;
+                        hdr10pCarryLen = 0;
+                        hdr10PlusProbeFrames++;
+                        if (hdr10PlusProbeFrames >= 5) {
+                            hdr10PlusProbeDone = true;
+                        }
+                    }
                     if (!scanStopped) {
                         flushNal();
                         videoFramesScanned++;
@@ -7014,6 +11572,14 @@ public class TvExoController {
 
     public static boolean isTrackMenuOpen() {
         return trackMenuOpen;
+    }
+
+    private static void setTrackMenuOpenState(boolean open) {
+        trackMenuOpen = open;
+        try {
+            PythonActivity.setTvTrackMenuBypass(open);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void setTunnelingMode(final boolean enabled) {
@@ -8782,6 +13348,7 @@ public class TvExoController {
     }
 
     private static void ensureViewsUi(final Activity activity) {
+        refreshDisplayHdrCapabilitiesUi(activity);
         if (videoContainer != null && aspectLayout != null && videoView != null) {
             return;
         }
@@ -8828,6 +13395,30 @@ public class TvExoController {
         buildInfobarUi(activity, content);
         buildTrackMenuUi(activity, content);
         applySkinStyleUi(activity);
+    }
+
+    private static void recreateVideoSurfaceViewUi(Activity activity) {
+        if (activity == null || aspectLayout == null) return;
+        try {
+            if (videoView != null) {
+                aspectLayout.removeView(videoView);
+            }
+            SurfaceView fresh = new SurfaceView(activity);
+            fresh.setZOrderMediaOverlay(true);
+            fresh.setKeepScreenOn(true);
+            fresh.setVisibility(active ? View.VISIBLE : View.GONE);
+            FrameLayout.LayoutParams svLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+            );
+            svLp.gravity = Gravity.CENTER;
+            aspectLayout.addView(fresh, 0, svLp);
+            videoView = fresh;
+            appliedSurfaceFrameRate = 0f;
+            Log.i(TAG, "Recreated fresh video SurfaceView (clean tunneled/DV surface)");
+        } catch (Throwable t) {
+            Log.w(TAG, "recreateVideoSurfaceViewUi failed", t);
+        }
     }
 
     private static void releaseExoPlayerUi() {
@@ -9314,6 +13905,7 @@ public class TvExoController {
                 .setTsExtractorFlags(
                         DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
                         | DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+                        | DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
                 )
                 .setTsExtractorTimestampSearchBytes(1500 * 188);
 
@@ -9695,8 +14287,12 @@ public class TvExoController {
                         }
                         if (!mfHdr.isEmpty() && hdrPriority(mfHdr) > hdrPriority(mediaFormatHdrTag)) {
                             mediaFormatHdrTag = mfHdr;
-                            if (hdrPriority(mfHdr) > hdrPriority(lastHdrTag)) {
-                                lastHdrTag = mfHdr;
+                            if ("HDR10+".equals(mfHdr)) {
+                                currentStreamHasHdr10Plus = true;
+                            }
+                            String effMf = resolveEffectiveHdrTag(hdrPriority(mfHdr) > hdrPriority(lastHdrTag) ? mfHdr : lastHdrTag);
+                            if (!effMf.equals(lastHdrTag)) {
+                                lastHdrTag = effMf;
                                 uiHandler.post(new Runnable() {
                                     @Override
                                     public void run() {
@@ -9794,19 +14390,31 @@ public class TvExoController {
         if (m.contains("hevc") || c.startsWith("hvc") || c.startsWith("hev")) return "H.265/HEVC";
         if (m.contains("mp2v") || m.contains("mpeg2")) return "MPEG-2";
         if (m.contains("mp4v") || m.contains("xvid") || m.contains("divx")) return "MPEG-4";
-        if (m.contains("av01")) return "AV1";
-        if (m.contains("vp9")) return "VP9";
+        if (m.contains("av01") || c.startsWith("av01")) return "AV1";
+        if (m.contains("vp9") || c.startsWith("vp09")) return "VP9";
+        if (m.contains("vp8") || c.startsWith("vp08")) return "VP8";
+        if (m.contains("vc1") || m.contains("wvc1") || c.startsWith("vc-1")) return "VC-1";
         if (m.equals("audio/ac3") || c.startsWith("ac-3")) return "AC3";
         if (m.equals("audio/eac3") || m.equals("audio/eac3-joc") || c.startsWith("ec-3") || c.startsWith("ec+3")) return "E-AC3";
         if (m.equals("audio/ac4") || c.startsWith("ac-4")) return "AC-4";
         if (m.equals("audio/true-hd") || c.startsWith("mlpa")) return "TrueHD";
+        if (m.contains("mhm1") || m.contains("mha1") || c.startsWith("mhm1") || c.startsWith("mha1")) return "MPEG-H 3D";
         if (m.equals("audio/mpeg-l2")) return "MP2";
         if (m.equals("audio/mpeg-l1")) return "MP1";
         if (m.equals("audio/mpeg")) return "MPEG";
+        if (c.startsWith("mp4a.40.5") || c.startsWith("mp4a.40.29") || m.contains("he-aac")) return "HE-AAC";
+        if (m.equals("audio/mp4a-latm")) return "AAC";
         if (m.contains("mp4a") || m.contains("aac")) return "AAC";
+        if (m.contains("dts.uhd") || c.contains("dtsx")) return "DTS:X";
+        if (m.contains("dts.hd") || m.contains("dts-hd") || c.startsWith("dtsh") || c.startsWith("dtsl") || c.startsWith("dtse")) return "DTS-HD";
         if (m.contains("dts")) return "DTS";
         if (m.contains("opus")) return "OPUS";
         if (m.contains("flac")) return "FLAC";
+        if (m.contains("vorbis")) return "Vorbis";
+        if (m.contains("alac")) return "ALAC";
+        if (m.contains("dra")) return "DRA";
+        if (m.contains("x-ms-wma") || m.contains("wma")) return "WMA";
+        if (m.equals("audio/raw") || m.contains("pcm")) return "PCM";
         if (m.contains("dvbsubs")) return "DVB Sub";
         if (m.contains("subrip")) return "SRT";
         if (m.contains("x-ssa") || m.contains("ass")) return "ASS/SSA";
@@ -9974,10 +14582,36 @@ public class TvExoController {
                 videoModeItems.add(new TrackItem(-200, 0, "Auto — Dolby Vision (Profil 5)", true, true));
                 videoModeItems.add(new TrackItem(-200, -1, "HDR10 niedostępny (Profil 5 bez warstwy HDR10)", false, false));
             } else {
+                boolean isDvOnly = "dv_only".equals(hdrPlaybackMode);
                 boolean isHdr10 = "hdr10".equals(hdrPlaybackMode);
+                boolean isAuto = !isDvOnly && !isHdr10;
+                boolean noDvDisp = displayHdrCapsKnown && !displaySupportsDv;
+                boolean noHdr10pDisp = displayHdrCapsKnown && !displaySupportsHdr10Plus && !prefersHdr10PlusOverDvInAuto();
                 String profTag = (currentStreamDvProfile > 0) ? (" (Profil " + currentStreamDvProfile + ")") : "";
-                videoModeItems.add(new TrackItem(-200, 0, "Auto — Dolby Vision" + profTag, !isHdr10, true));
-                videoModeItems.add(new TrackItem(-200, 1, "Wymuś HDR10 (HEVC 10-bit — bez RPU DV)", isHdr10, true));
+                String autoHint;
+                if (noDvDisp) {
+                    autoHint = (currentStreamHasHdr10Plus && !noHdr10pDisp)
+                            ? " — brak DV: auto HDR10+"
+                            : " — brak DV: auto HDR10";
+                } else if (currentStreamDvProfile == 7 && prefersHdr10PlusOverDvInAuto()) {
+                    autoHint = " — auto P7 → P8.1";
+                } else if (currentStreamHasHdr10Plus && prefersHdr10PlusOverDvInAuto() && !noHdr10pDisp) {
+                    autoHint = " — TV: HDR10+";
+                } else {
+                    autoHint = "";
+                }
+                String dvForceLbl = (currentStreamDvProfile == 7)
+                        ? "Wymuś Dolby Vision (konwersja P7 → P8.1)"
+                        : "Wymuś Dolby Vision (usuń HDR10+ SEI)";
+                if (noDvDisp) {
+                    dvForceLbl = dvForceLbl + " [ekran bez DV]";
+                }
+                String hdr10Lbl = noHdr10pDisp
+                        ? "Wymuś HDR10 (HEVC 10-bit — bez DV)"
+                        : "Wymuś HDR10 / HDR10+ (HEVC 10-bit — bez DV)";
+                videoModeItems.add(new TrackItem(-200, 0, "Auto — domyślny TV (DV / HDR10+)" + profTag + autoHint, isAuto, true));
+                videoModeItems.add(new TrackItem(-200, 2, dvForceLbl, isDvOnly, true));
+                videoModeItems.add(new TrackItem(-200, 1, hdr10Lbl, isHdr10, true));
             }
         }
     }
@@ -10033,11 +14667,13 @@ public class TvExoController {
         final String recUrl = currentUrl;
         final long resumeMs = vodMode ? Math.max(0L, getPositionMs()) : -1L;
         final boolean savedHasDv = currentStreamHasDv;
+        final boolean savedHasHdr10Plus = currentStreamHasHdr10Plus;
         final int savedDvProf = currentStreamDvProfile;
         captureCurrentTrackIdsForRestore();
 
         final int newGen = ++playbackGen;
         releaseExoPlayerUi();
+        recreateVideoSurfaceViewUi(getActivity());
 
         lastVideoFormat = null;
         lastAudioFormat = null;
@@ -10048,6 +14684,7 @@ public class TvExoController {
         sniffedHdrTag = "";
         mediaFormatHdrTag = "";
         currentStreamHasDv = savedHasDv;
+        currentStreamHasHdr10Plus = savedHasHdr10Plus;
         currentStreamDvProfile = savedDvProf;
 
         final String[] ua = extractAuthAndCleanUrl(recUrl);
@@ -10088,7 +14725,7 @@ public class TvExoController {
                     Log.e(TAG, "reopenCurrentStreamInPlaceUi failed", t);
                 }
             }
-        }, 160L);
+        }, 350L);
     }
 
     private static void renderTrackMenuUi(Activity a) {
@@ -10112,7 +14749,9 @@ public class TvExoController {
         tabSubBtn.setText("NAPISY (" + subRealCount + ")");
         if (tabVideoBtn != null) {
             tabVideoBtn.setVisibility(showVideoTab ? View.VISIBLE : View.GONE);
-            tabVideoBtn.setText("hdr10".equals(hdrPlaybackMode) ? "WIDEO (HDR10)" : "WIDEO (DV/HDR)");
+            boolean _noDv = displayHdrCapsKnown && !displaySupportsDv;
+            boolean _has10pOut = currentStreamHasHdr10Plus && !(displayHdrCapsKnown && !displaySupportsHdr10Plus && !prefersHdr10PlusOverDvInAuto());
+            tabVideoBtn.setText("hdr10".equals(hdrPlaybackMode) ? (_has10pOut ? "WIDEO (HDR10+)" : "WIDEO (HDR10)") : ("dv_only".equals(hdrPlaybackMode) ? "WIDEO (DV)" : ((_noDv && currentStreamDvProfile != 5) ? (_has10pOut ? "WIDEO (HDR10+)" : "WIDEO (HDR10)") : ((_has10pOut && prefersHdr10PlusOverDvInAuto()) ? "WIDEO (HDR10+)" : "WIDEO (DV/HDR)"))));
         }
         if (trackTitleView != null && !customAudioMode) {
             trackTitleView.setText(showVideoTab ? "AUDIO, NAPISY I WIDEO (DV / HDR)" : "AUDIO I NAPISY");
@@ -10248,14 +14887,14 @@ public class TvExoController {
         }
         customAudioMode = false;
         pendingCustomAudioId = -1;
-        trackMenuOpen = true;
+        setTrackMenuOpenState(true);
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
                     ensureViewsUi(activity);
                     if (exoPlayer == null || !active) {
-                        trackMenuOpen = false;
+                        setTrackMenuOpenState(false);
                         return;
                     }
                     if (infobar != null) {
@@ -10287,7 +14926,7 @@ public class TvExoController {
                     trackPanel.setVisibility(View.VISIBLE);
                     trackPanel.bringToFront();
                 } catch (Throwable t) {
-                    trackMenuOpen = false;
+                    setTrackMenuOpenState(false);
                     Log.e(TAG, "openTrackMenu failed", t);
                 }
             }
@@ -10301,14 +14940,14 @@ public class TvExoController {
         }
         customAudioMode = true;
         pendingCustomAudioId = -1;
-        trackMenuOpen = true;
+        setTrackMenuOpenState(true);
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
                     ensureViewsUi(activity);
                     if (exoPlayer == null || !active) {
-                        trackMenuOpen = false;
+                        setTrackMenuOpenState(false);
                         customAudioMode = false;
                         return;
                     }
@@ -10332,7 +14971,7 @@ public class TvExoController {
                         audioItems.add(new TrackItem(id, 0, lbl, id == currentId, true));
                     }
                     if (audioItems.isEmpty()) {
-                        trackMenuOpen = false;
+                        setTrackMenuOpenState(false);
                         customAudioMode = false;
                         return;
                     }
@@ -10353,7 +14992,7 @@ public class TvExoController {
                     trackPanel.setVisibility(View.VISIBLE);
                     trackPanel.bringToFront();
                 } catch (Throwable t) {
-                    trackMenuOpen = false;
+                    setTrackMenuOpenState(false);
                     customAudioMode = false;
                     Log.e(TAG, "openCustomAudioMenu failed", t);
                 }
@@ -10368,7 +15007,7 @@ public class TvExoController {
     }
 
     public static void closeTrackMenu() {
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         customAudioMode = false;
         pendingCustomAudioId = -1;
         final Activity activity = getActivity();
@@ -10429,7 +15068,7 @@ public class TvExoController {
         final Activity activity = getActivity();
         if (activity == null || !trackMenuOpen) return;
         final boolean wasCustomAudio = customAudioMode;
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         customAudioMode = false;
         activity.runOnUiThread(new Runnable() {
             @Override
@@ -10453,14 +15092,16 @@ public class TvExoController {
                                     showTopPillUi("TRYB AUDIO: już aktywny", 1800);
                                 }
                             } else if (item.groupIndex == -200) {
-                                String newHdrMode = (item.trackIndex == 1) ? "hdr10" : "auto";
+                                String newHdrMode = (item.trackIndex == 1) ? "hdr10" : ((item.trackIndex == 2) ? "dv_only" : "auto");
                                 if (!newHdrMode.equals(hdrPlaybackMode)) {
                                     hdrPlaybackMode = newHdrMode;
                                     reopened = true;
-                                    reopenCurrentStreamInPlaceUi(
-                                            "hdr10".equals(newHdrMode)
-                                                    ? "WIDEO: Wymuszono HDR10 (HEVC 10-bit)"
-                                                    : "WIDEO: Auto (Dolby Vision)");
+                                    String msg = "hdr10".equals(newHdrMode)
+                                            ? "WIDEO: Wymuszono HDR10 / HDR10+ (bez DV)"
+                                            : ("dv_only".equals(newHdrMode)
+                                                ? (currentStreamDvProfile == 7 ? "WIDEO: Dolby Vision (konwersja P7 → P8.1)" : "WIDEO: Wymuszono Dolby Vision (bez HDR10+)")
+                                                : "WIDEO: Auto — domyślny TV (DV / HDR10+)");
+                                    reopenCurrentStreamInPlaceUi(msg);
                                 } else {
                                     showTopPillUi("WIDEO: ten tryb jest już aktywny", 1800);
                                 }
@@ -10687,6 +15328,7 @@ public class TvExoController {
             if (detHdr.isEmpty() && isBt2020 && (vh >= 2000 || vw >= 3600)) {
                 detHdr = "HDR";
             }
+            detHdr = resolveEffectiveHdrTag(detHdr);
             lastHdrTag = detHdr;
             if (badgeHdr && !detHdr.isEmpty()) {
                 if (sb.length() > 0) sb.append("  •  ");
@@ -11063,7 +15705,7 @@ public class TvExoController {
         videoContainer.requestLayout();
 
         if (!fullscreen) {
-            trackMenuOpen = false;
+            setTrackMenuOpenState(false);
             customAudioMode = false;
             pendingCustomAudioId = -1;
             if (trackPanel != null) trackPanel.setVisibility(View.GONE);
@@ -11128,7 +15770,7 @@ public class TvExoController {
                     applyBoundsUi(activity, fx, fy, fw, fh, fullscreen);
 
                     if (!samePlaying) {
-                        trackMenuOpen = false;
+                        setTrackMenuOpenState(false);
                         customAudioMode = false;
                         pendingCustomAudioId = -1;
                         if (trackPanel != null) trackPanel.setVisibility(View.GONE);
@@ -11150,6 +15792,7 @@ public class TvExoController {
                         sniffedAtmosTag = "";
                         sniffedAtmosTrackKeys.clear();
                         currentStreamHasDv = false;
+                        currentStreamHasHdr10Plus = false;
                         currentStreamDvProfile = -1;
                         hdrPlaybackMode = "auto";
                         audioDecodeMode = "auto";
@@ -11437,7 +16080,7 @@ public class TvExoController {
     }
 
     public static void hide() {
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         playbackGen++;
         playbackState = 0;
         final Activity activity = getActivity();
@@ -11489,6 +16132,7 @@ public class TvExoController {
                 sniffedAtmosTag = "";
                 sniffedAtmosTrackKeys.clear();
                 currentStreamHasDv = false;
+                currentStreamHasHdr10Plus = false;
                 currentStreamDvProfile = -1;
                 hdrPlaybackMode = "auto";
                 audioDecodeMode = "auto";
@@ -11508,7 +16152,7 @@ public class TvExoController {
     }
 
     public static void stopAndRelease() {
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         playbackGen++;
         playbackState = 0;
         final Activity activity = getActivity();
@@ -11564,6 +16208,7 @@ public class TvExoController {
                 sniffedAtmosTag = "";
                 sniffedAtmosTrackKeys.clear();
                 currentStreamHasDv = false;
+                currentStreamHasHdr10Plus = false;
                 currentStreamDvProfile = -1;
                 hdrPlaybackMode = "auto";
                 audioDecodeMode = "auto";
@@ -11579,7 +16224,7 @@ public class TvExoController {
     }
 
     public static void finishApp() {
-        trackMenuOpen = false;
+        setTrackMenuOpenState(false);
         final Activity activity = getActivity();
         if (activity == null) return;
         activity.runOnUiThread(new Runnable() {
@@ -13488,15 +18133,20 @@ public class NfsDataSource implements DataSource {
 
 NFS_HTTP_BRIDGE_JAVA = r'''package org.kivy.android;
 
+import android.net.Uri;
+import android.util.Base64;
 import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -13522,7 +18172,10 @@ public class NfsHttpBridge {
     private static final AtomicLong totalBytesServed = new AtomicLong(0L);
     private static volatile String activeToken = "";
     private static final Map<String, String> tokenToNfsUrl = new ConcurrentHashMap<String, String>();
+    private static final Map<String, String> tokenToTsUrl = new ConcurrentHashMap<String, String>();
+    private static final Map<String, Integer> tokenToTsGen = new ConcurrentHashMap<String, Integer>();
     private static final List<Socket> activeClients = Collections.synchronizedList(new ArrayList<Socket>());
+    private static final List<HttpURLConnection> activeUpstreamConns = Collections.synchronizedList(new ArrayList<HttpURLConnection>());
 
     public static long getTotalBytesServed() {
         return totalBytesServed.get();
@@ -13574,8 +18227,33 @@ public class NfsHttpBridge {
         return "http://127.0.0.1:" + listenPort + "/nfs/" + tok + "/" + encName;
     }
 
+    public static String registerLiveTsStream(String httpTsUrl, int gen) throws IOException {
+        ensureStarted();
+        String tok = "t" + tokenGen.incrementAndGet();
+        if (tokenToTsUrl.size() > 16) {
+            tokenToTsUrl.clear();
+            tokenToTsGen.clear();
+        }
+        tokenToTsUrl.put(tok, httpTsUrl);
+        tokenToTsGen.put(tok, Integer.valueOf(gen));
+        activeToken = tok;
+        totalBytesServed.set(0L);
+        return "http://127.0.0.1:" + listenPort + "/ts/" + tok + "/stream.ts";
+    }
+
     public static void stopActiveStreams() {
         activeToken = "";
+        List<HttpURLConnection> upSnap;
+        synchronized (activeUpstreamConns) {
+            upSnap = new ArrayList<HttpURLConnection>(activeUpstreamConns);
+            activeUpstreamConns.clear();
+        }
+        for (HttpURLConnection c : upSnap) {
+            try {
+                c.disconnect();
+            } catch (Throwable ignored) {
+            }
+        }
         List<Socket> snap;
         synchronized (activeClients) {
             snap = new ArrayList<Socket>(activeClients);
@@ -13602,6 +18280,8 @@ public class NfsHttpBridge {
                 serverSocket = null;
             }
             tokenToNfsUrl.clear();
+            tokenToTsUrl.clear();
+            tokenToTsGen.clear();
         }
     }
 
@@ -13622,6 +18302,89 @@ public class NfsHttpBridge {
                 if (running) {
                     Log.w(TAG, "acceptLoop error", t);
                 }
+            }
+        }
+    }
+
+    private static void handleLiveTsClient(Socket client, OutputStream out, String method, String token) {
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        try {
+            String upstreamUrl = tokenToTsUrl.get(token);
+            Integer genObj = tokenToTsGen.get(token);
+            if (upstreamUrl == null || upstreamUrl.isEmpty() || !token.equals(activeToken)) {
+                out.write("HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes("US-ASCII"));
+                out.flush();
+                return;
+            }
+            if ("HEAD".equals(method)) {
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n".getBytes("US-ASCII"));
+                out.flush();
+                return;
+            }
+
+            String cleanUrl = upstreamUrl;
+            String authHeader = "";
+            try {
+                Uri uri = Uri.parse(upstreamUrl);
+                String ui = uri.getUserInfo();
+                if (ui != null && !ui.isEmpty()) {
+                    String dec = Uri.decode(ui);
+                    String b64 = Base64.encodeToString(dec.getBytes("UTF-8"), Base64.NO_WRAP);
+                    String host = uri.getHost();
+                    int port = uri.getPort();
+                    String cleanAuth = (host != null ? host : "") + (port != -1 ? (":" + port) : "");
+                    cleanUrl = uri.buildUpon().encodedAuthority(cleanAuth).build().toString();
+                    authHeader = "Basic " + b64;
+                }
+            } catch (Throwable ignored) {
+            }
+
+            conn = (HttpURLConnection) new URL(cleanUrl).openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(15000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "EnigmaTV-VLC");
+            conn.setRequestProperty("Connection", "close");
+            if (!authHeader.isEmpty()) {
+                conn.setRequestProperty("Authorization", authHeader);
+            }
+            activeUpstreamConns.add(conn);
+
+            int code = conn.getResponseCode();
+            if (code >= 400) {
+                String errResp = "HTTP/1.1 " + code + " Upstream Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                out.write(errResp.getBytes("US-ASCII"));
+                out.flush();
+                return;
+            }
+
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n".getBytes("US-ASCII"));
+            out.flush();
+
+            in = conn.getInputStream();
+            int gen = (genObj != null) ? genObj.intValue() : TvVlcController.getPlaybackGen();
+            TvVlcController.TsLiveSniffer sniffer = new TvVlcController.TsLiveSniffer(upstreamUrl, gen);
+            byte[] buf = new byte[16384];
+            while (!client.isClosed() && token.equals(activeToken)) {
+                int n = in.read(buf, 0, buf.length);
+                if (n <= 0) break;
+                out.write(buf, 0, n);
+                totalBytesServed.addAndGet((long) n);
+                TvVlcController.recordBridgeBytes(n);
+                if (!sniffer.isDone()) {
+                    sniffer.feedBytes(buf, 0, n);
+                }
+            }
+            out.flush();
+        } catch (Throwable ignored) {
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) {}
+            }
+            if (conn != null) {
+                activeUpstreamConns.remove(conn);
+                try { conn.disconnect(); } catch (Throwable ignored) {}
             }
         }
     }
@@ -13668,6 +18431,14 @@ public class NfsHttpBridge {
                         rangeHeader = hdr.substring(col + 1).trim();
                     }
                 }
+            }
+
+            if (path.startsWith("/ts/")) {
+                String rest = path.substring(4);
+                int sl = rest.indexOf('/');
+                String tsTok = (sl >= 0) ? rest.substring(0, sl) : rest;
+                handleLiveTsClient(client, out, method, tsTok);
+                return;
             }
 
             // /nfs/<token>/<filename>
@@ -13801,27 +18572,28 @@ def _patch_python_activity(dist_dir):
         print(f"[HOOK] UWAGA: nie znaleziono {pa}")
         return
     text = pa.read_text(encoding="utf-8")
-    if "TV_KEY_FIELDS_V27_BEGIN" in text and "TV_DISPATCH_V27_BEGIN" in text:
-        print("[HOOK] PythonActivity.java już ma obsługę pilota Android TV v2.7 (Long-OK)")
+    if "TV_KEY_FIELDS_V34C_BEGIN" in text and "TV_DISPATCH_V34C_BEGIN" in text:
+        print("[HOOK] PythonActivity.java już ma obsługę pilota Android TV v3.4c (Long-OK / Long-UP / Long-DOWN)")
         return
 
-    # Usuń poprzednią wersję patcha (v1.7-v2.5) jeśli istnieje w reużywanym dist
-    if "TV_KEY_FIELDS_V17_BEGIN" in text:
-        text = re.sub(
-            r"\s*// TV_KEY_FIELDS_V17_BEGIN.*?// TV_KEY_FIELDS_V17_END\s*",
-            "\n",
-            text,
-            count=1,
-            flags=re.DOTALL,
-        )
-    if "TV_DISPATCH_V17_BEGIN" in text:
-        text = re.sub(
-            r"\s*// TV_DISPATCH_V17_BEGIN.*?// TV_DISPATCH_V17_END\s*",
-            "\n",
-            text,
-            count=1,
-            flags=re.DOTALL,
-        )
+    # Usuń poprzednie wersje patcha (v1.7-v3.4b) jeśli istnieją w reużywanym dist
+    for _ver_tag in ("V17", "V27", "V34", "V34B"):
+        if f"TV_KEY_FIELDS_{_ver_tag}_BEGIN" in text:
+            text = re.sub(
+                rf"\s*// TV_KEY_FIELDS_{_ver_tag}_BEGIN.*?// TV_KEY_FIELDS_{_ver_tag}_END\s*",
+                "\n",
+                text,
+                count=1,
+                flags=re.DOTALL,
+            )
+        if f"TV_DISPATCH_{_ver_tag}_BEGIN" in text:
+            text = re.sub(
+                rf"\s*// TV_DISPATCH_{_ver_tag}_BEGIN.*?// TV_DISPATCH_{_ver_tag}_END\s*",
+                "\n",
+                text,
+                count=1,
+                flags=re.DOTALL,
+            )
 
     # Jeśli istniejący dist ma bardzo starą wersję patcha (v1.4-v1.6)
     if "pollTvKey()" in text:
@@ -13867,11 +18639,11 @@ def _patch_python_activity(dist_dir):
             count=1,
         )
 
-    if "TV_KEY_FIELDS_V27_BEGIN" not in text or "TV_DISPATCH_V27_BEGIN" not in text:
-        raise RuntimeError(f"[HOOK] Nie udało się wstawić obsługi pilota Android TV v2.7 do {pa}")
+    if "TV_KEY_FIELDS_V34C_BEGIN" not in text or "TV_DISPATCH_V34C_BEGIN" not in text:
+        raise RuntimeError(f"[HOOK] Nie udało się wstawić obsługi pilota Android TV v3.4c do {pa}")
 
     pa.write_text(text, encoding="utf-8")
-    print(f"[HOOK] Dodano przechwytywanie pilota Android TV v2.7 (Long-OK) do: {pa}")
+    print(f"[HOOK] Dodano przechwytywanie pilota Android TV v3.4c (Long-OK / Long-UP / Long-DOWN) do: {pa}")
 
 
 def _write_tv_vlc_controller(dist_dir):
@@ -13879,7 +18651,7 @@ def _write_tv_vlc_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvVlcController.java"
     target.write_text(TV_VLC_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v3.3 (Skórki + HUD + NFSv3 + AFR 50Hz + VOD/Nagrania + Deinterlace + Failover): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz LibVLC v3.4o (Media3 FPS/PTS Probe + Safe AFR Probe Resume + HLG(SDR) Sink Badge + DTS+DD+ DirectProbe + Live SAT Sniffer): {target}")
 
 
 def _write_nfs_v3_classes(dist_dir):
@@ -13900,7 +18672,7 @@ def _write_tv_exo_controller(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     target = java_dir / "TvExoController.java"
     target.write_text(TV_EXO_CONTROLLER_JAVA, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v3.3 (HW + Tunneled + NFSv3 + DV/HDR10 + Atmos + HUD): {target}")
+    print(f"[HOOK] Zapisano natywny odtwarzacz AndroidX Media3 / ExoPlayer v3.4u (Auto Philips DV P7->P8.1 + Fresh SurfaceView + HLG(SDR) Sink Badge + Shield 2017 Auto HDR10): {target}")
 
 
 def _slim_gradle(dist_dir):
