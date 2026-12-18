@@ -15,15 +15,15 @@ Przetestowano na: **Philips 65OLED806 (Android TV 11)**, **Philips 65PUS8536 (An
 
 ## Zrzuty ekranu
 
-| NAS (NFSv3) — Wykrywanie folderów `BDMV` i obrazów `Blu-ray ISO` | Blu-ray 4K UHD — Wybór tytułu / wersji montażowej (`.mpls`) i rozdziałów |
+| NAS (NFSv3) — Wykrywanie folderów `BDMV` z NAS | Blu-ray 4K UHD — Wybór tytułu / wersji montażowej (`.mpls`) i rozdziałów z `BDMV` |
 | :---: | :---: |
 | ![Blu-ray BDMV i ISO na NAS NFSv3](screenshots/bd01.png) | ![Blu-ray wybór tytułu mpls i rozdziałów](screenshots/bd02.png) |
 
-| Blu-ray 4K UHD — Odtwarzanie `Dolby Vision` (`P7 → P8.1`) + Infobar / HUD | Blu-ray 4K UHD — Menu wyboru ścieżek `AUDIO` (`AC3 Core / TrueHD / DTS` + tryb ARC/eARC) |
+| Blu-ray 4K UHD — Odtwarzanie `Dolby Vision` (`P7 → P8.1`) + Infobar / HUD z `BDMV` | NAS (NFSv3) — Wykrywanie obrazów `ISO` z NAS |
 | :---: | :---: |
 | ![Blu-ray 4K UHD odtwarzanie z NAS](screenshots/bd03.png) | ![Blu-ray menu ścieżek Audio i tryby ARC eARC](screenshots/bd04.png) |
 
-| Blu-ray 4K UHD — Menu `NAPISY (PGS)` i zakładka `WIDEO (DV / HDR10)` | Blu-ray 4K UHD — Seamless Branching (`HDR10+ / DTS-HD MA`) z Pełnym HUD |
+| Blu-ray 4K UHD — Wybór tytułu / wersji montażowej (.mpls) i rozdziałów z pliku `ISO` | Blu-ray 4K UHD — Odtwarzanie Blu-ray 4K UHD + Pełny HUD i bitrate ~94Mbps z pliku `ISO` |
 | :---: | :---: |
 | ![Blu-ray napisy PGS i zakładka Wideo DV HDR](screenshots/bd05.png) | ![Blu-ray 4K UHD Seamless Branching i HUD](screenshots/bd06.png) |
 
