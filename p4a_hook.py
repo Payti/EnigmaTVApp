@@ -653,6 +653,8 @@ public class TvVlcController {
     private static volatile int pendingRestoreSubTrack = -2;
     private static volatile List<ProbedTrack> probedAudioTracks = Collections.emptyList();
     private static volatile List<ProbedTrack> probedSubTracks = Collections.emptyList();
+    private static volatile Map<Integer, ProbedTrack> probedAudioByPid = Collections.emptyMap();
+    private static volatile Map<Integer, ProbedTrack> probedSubByPid = Collections.emptyMap();
     private static volatile String probedVideoHdrTag = "";
     private static volatile double probedVideoFps = 0.0;
     private static volatile boolean vodProbeCompleted = false;
@@ -820,6 +822,27 @@ public class TvVlcController {
     private static volatile long pendingSeekMs = -1L;
     private static volatile long lastPosMs = 0L;
     private static volatile long lastDurMs = 0L;
+    private static volatile boolean currentStreamIsBd = false;
+    private static volatile boolean bdStartPending = false;
+    private static volatile long bdBaseOffsetMs = 0L;
+    private static volatile long bdTotalDurationMs = 0L;
+    private static volatile long bdAccumElapsedMs = 0L;
+    private static volatile long bdLastVlcTimeMs = -1L;
+    private static volatile long bdWallClockLastMs = 0L;
+    private static volatile long queuedSeekTargetMs = -1L;
+    private static volatile long queuedSeekDeltaSumMs = 0L;
+    private static final Runnable commitBdSeekRunnable = new Runnable() {
+        @Override
+        public void run() {
+            long target = queuedSeekTargetMs;
+            queuedSeekTargetMs = -1L;
+            queuedSeekDeltaSumMs = 0L;
+            if (target < 0L || !active || !currentStreamIsBd) {
+                return;
+            }
+            reopenBlurayAtMsUi(target, null);
+        }
+    };
     private static volatile String afrMode = "auto"; // "off", "auto", "force_50hz"
     private static volatile float currentDisplayHz = 0f;
 
@@ -864,6 +887,10 @@ public class TvVlcController {
     private static volatile String afrPendingUrl = "";
     private static volatile boolean afrPendingDeint = false;
     private static volatile long afrPendingResumeMs = 0L;
+    private static volatile String afrLockedUrl = "";
+    private static volatile int afrSwitchCountForUrl = 0;
+    private static volatile long lastSeekTargetMs = -1L;
+    private static volatile long lastSeekIssuedElapsedMs = 0L;
     private static volatile boolean forceReopenOnce = false;
     private static volatile CountDownLatch activeCleanupLatch = null;
 
@@ -1114,9 +1141,11 @@ public class TvVlcController {
                                 if (gen != playbackGen || !active || afrWaitingForHdmi) {
                                     return;
                                 }
-                                if (pendingSeekMs > 0L && mediaPlayer != null) {
+                                if (pendingSeekMs > 0L && mediaPlayer != null && !currentStreamIsBd) {
                                     final long targetMs = pendingSeekMs;
                                     pendingSeekMs = -1L;
+                                    lastSeekTargetMs = targetMs;
+                                    lastSeekIssuedElapsedMs = SystemClock.elapsedRealtime();
                                     try {
                                         mediaPlayer.setTime(targetMs);
                                         lastPosMs = targetMs;
@@ -1220,7 +1249,7 @@ public class TvVlcController {
     private static boolean isDirectEnigmaDvbUrl(String url) {
         if (url == null || url.isEmpty()) return false;
         String low = url.toLowerCase(Locale.ROOT);
-        if (low.startsWith("e2nfs://") || low.contains(".m3u8")
+        if (low.startsWith("e2nfs://") || low.startsWith("e2bd://") || low.contains(".m3u8")
                 || low.contains("/stream?ref=") || low.contains("/stream/")
                 || low.contains("/file?file=")) {
             return false;
@@ -2701,6 +2730,50 @@ public class TvVlcController {
     }
 
     public static long getPositionMs() {
+        if (currentStreamIsBd && active) {
+            if (queuedSeekTargetMs >= 0L) {
+                return queuedSeekTargetMs;
+            }
+            if (bdStartPending && pendingSeekMs > 0L) {
+                return pendingSeekMs;
+            }
+            long nowMs = SystemClock.elapsedRealtime();
+            if (mediaPlayer != null && playbackState == 2 && !pausedState) {
+                long t = -1L;
+                try {
+                    t = mediaPlayer.getTime();
+                } catch (Throwable ignored) {
+                }
+                if (t > 0L) {
+                    if (bdLastVlcTimeMs < 0L) {
+                        bdLastVlcTimeMs = t;
+                    } else {
+                        long d = t - bdLastVlcTimeMs;
+                        if (d > 0L && d < 15000L) {
+                            bdAccumElapsedMs += d;
+                        }
+                        bdLastVlcTimeMs = t;
+                    }
+                    bdWallClockLastMs = nowMs;
+                } else {
+                    if (bdWallClockLastMs > 0L) {
+                        long wd = nowMs - bdWallClockLastMs;
+                        if (wd > 0L && wd < 15000L) {
+                            bdAccumElapsedMs += wd;
+                        }
+                    }
+                    bdWallClockLastMs = nowMs;
+                }
+            } else {
+                bdWallClockLastMs = 0L;
+            }
+            long pos = bdBaseOffsetMs + bdAccumElapsedMs;
+            if (bdTotalDurationMs > 0L && pos > bdTotalDurationMs) {
+                pos = bdTotalDurationMs;
+            }
+            lastPosMs = pos;
+            return pos;
+        }
         if (mediaPlayer != null && active) {
             try {
                 long t = mediaPlayer.getTime();
@@ -2712,6 +2785,10 @@ public class TvVlcController {
     }
 
     public static long getDurationMs() {
+        if (currentStreamIsBd && bdTotalDurationMs > 0L) {
+            lastDurMs = bdTotalDurationMs;
+            return bdTotalDurationMs;
+        }
         if (mediaPlayer != null && active) {
             try {
                 long d = mediaPlayer.getLength();
@@ -2720,6 +2797,41 @@ public class TvVlcController {
             }
         }
         return lastDurMs;
+    }
+
+    private static void reopenBlurayAtMsUi(final long targetMs, final String toastMsg) {
+        final String recUrl = currentUrl;
+        if (recUrl == null || !recUrl.startsWith("e2bd://") || !active) {
+            return;
+        }
+        long clamped = Math.max(0L, targetMs);
+        if (bdTotalDurationMs > 2000L && clamped > bdTotalDurationMs - 2000L) {
+            clamped = bdTotalDurationMs - 2000L;
+        }
+        int curAud = -2;
+        int curSub = -2;
+        if (mediaPlayer != null) {
+            try { curAud = mediaPlayer.getAudioTrack(); } catch (Throwable ignored) {}
+            try { curSub = mediaPlayer.getSpuTrack(); } catch (Throwable ignored) {}
+        }
+        if (curAud >= -1) {
+            pendingRestoreAudioTrack = curAud;
+        }
+        if (curSub >= -1) {
+            pendingRestoreSubTrack = curSub;
+        }
+        pendingSeekMs = clamped;
+        bdBaseOffsetMs = clamped;
+        bdAccumElapsedMs = 0L;
+        bdLastVlcTimeMs = -1L;
+        bdWallClockLastMs = 0L;
+        lastPosMs = clamped;
+        forceReopenOnce = true;
+        Log.i(TAG, "BD VLC EP_map seek -> targetMs=" + clamped + " (aud=" + pendingRestoreAudioTrack + ", sub=" + pendingRestoreSubTrack + ")");
+        if (toastMsg != null && !toastMsg.isEmpty()) {
+            showTopPillUi(toastMsg, 2200);
+        }
+        playWithOptions(recUrl, 0.0, 0.0, 1.0, 1.0, inFullscreen, streamDeintPipeline);
     }
 
     public static void seekToMs(final long posMs) {
@@ -2732,6 +2844,20 @@ public class TvVlcController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (currentStreamIsBd) {
+                    uiHandler.removeCallbacks(commitBdSeekRunnable);
+                    queuedSeekTargetMs = -1L;
+                    queuedSeekDeltaSumMs = 0L;
+                    if (bdStartPending || mediaPlayer == null) {
+                        pendingSeekMs = target;
+                        bdBaseOffsetMs = target;
+                        lastPosMs = target;
+                        Log.i(TAG, "BD VLC seekToMs queued for start -> " + target + "ms");
+                        return;
+                    }
+                    reopenBlurayAtMsUi(target, "PRZEWIŃ  (" + fmtHmsMs(target) + ")");
+                    return;
+                }
                 if (mediaPlayer != null && active && playbackState == 2) {
                     try {
                         mediaPlayer.setTime(target);
@@ -2752,7 +2878,27 @@ public class TvVlcController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (mediaPlayer == null || !active) return;
+                if (!active) return;
+                if (currentStreamIsBd) {
+                    long base = (queuedSeekTargetMs >= 0L) ? queuedSeekTargetMs : getPositionMs();
+                    long dur = getDurationMs();
+                    long target = Math.max(0L, base + deltaMs);
+                    if (dur > 2000L && target > dur - 2000L) {
+                        target = dur - 2000L;
+                    }
+                    queuedSeekTargetMs = target;
+                    queuedSeekDeltaSumMs += deltaMs;
+                    lastPosMs = target;
+                    long sumSec = Math.abs(queuedSeekDeltaSumMs) / 1000L;
+                    String sign = queuedSeekDeltaSumMs >= 0L ? "+" : "-";
+                    String step = (sumSec >= 60L && sumSec % 60L == 0L) ? ((sumSec / 60L) + " min") : (sumSec + " s");
+                    showTopPillUi(sign + step + "  (" + fmtHmsMs(target) + ")", 2200);
+                    refreshDynamicInfobarUi();
+                    uiHandler.removeCallbacks(commitBdSeekRunnable);
+                    uiHandler.postDelayed(commitBdSeekRunnable, 450L);
+                    return;
+                }
+                if (mediaPlayer == null) return;
                 try {
                     long cur = Math.max(0L, mediaPlayer.getTime());
                     long dur = mediaPlayer.getLength();
@@ -2832,7 +2978,7 @@ public class TvVlcController {
                 }
             }
             if (vt != null && vt.frameRateNum > 0 && vt.frameRateDen > 0) {
-                double fps = (double) vt.frameRateNum / (double) vt.frameRateDen;
+                double fps = snapStandardFps((double) vt.frameRateNum / (double) vt.frameRateDen);
                 if (fps > 1.0 && fps < 240.0) {
                     lastVideoFps = fps;
                 }
@@ -2915,6 +3061,16 @@ public class TvVlcController {
                             final int bestW = best.getPhysicalWidth();
                             final int bestH = best.getPhysicalHeight();
                             if (bestId != appliedDisplayModeId && bestId != cur.getModeId()) {
+                                boolean sameLockedUrl = (currentUrl != null && currentUrl.equals(afrLockedUrl));
+                                if (sameLockedUrl) {
+                                    // Blokada pętli ping-pong (np. 24.0 Hz <-> 23.976 Hz na MKV z 1ms PTS)
+                                    if (afrSwitchCountForUrl >= 2
+                                            || Math.abs(cur.getRefreshRate() - targetHz) <= 0.15f
+                                            || (afrSwitchCountForUrl >= 1 && lastVideoFps <= 1.0)) {
+                                        appliedDisplayModeId = cur.getModeId();
+                                        return;
+                                    }
+                                }
                                 if (active && inFullscreen && mediaPlayer != null
                                         && currentUrl != null && !currentUrl.isEmpty() && !afrWaitingForHdmi) {
                                     // Bezpieczny AFR: zamknij AudioTrack/MediaPlayer ZANIM zmiana Hz zresetuje łącze HDMI
@@ -2928,8 +3084,11 @@ public class TvVlcController {
                                             if (t > 0L) rMs = t;
                                         } catch (Throwable ignored) {
                                         }
-                                        if (rMs <= 0L && pendingSeekMs > 0L) {
+                                        if (rMs <= 1000L && pendingSeekMs > 0L) {
                                             rMs = pendingSeekMs;
+                                        } else if (rMs <= 1000L && lastSeekTargetMs > 0L
+                                                && (SystemClock.elapsedRealtime() - lastSeekIssuedElapsedMs) < 8000L) {
+                                            rMs = lastSeekTargetMs;
                                         }
                                     }
                                     final int afrGen = ++playbackGen;
@@ -2938,6 +3097,11 @@ public class TvVlcController {
                                             : String.format(Locale.US, "%.2f Hz", bestHz);
                                     playbackState = 1;
                                     lastStatus = "VLC: AFR " + hzText + "...";
+                                    if (!recUrl.equals(afrLockedUrl)) {
+                                        afrLockedUrl = recUrl;
+                                        afrSwitchCountForUrl = 0;
+                                    }
+                                    afrSwitchCountForUrl++;
                                     afrPendingGen = afrGen;
                                     afrPendingUrl = recUrl;
                                     afrPendingDeint = savedDeint;
@@ -2951,7 +3115,7 @@ public class TvVlcController {
                                     uiHandler.removeCallbacks(vlcBitratePollRunnable);
                                     showTopPillUi("AFR: przełączam HDMI na " + hzText + "...", 2400);
 
-                                    final CountDownLatch stopLatch = detachAndStopPlayerAsyncUi(recUrl.startsWith("e2nfs://") || (!vodMode && isDirectEnigmaDvbUrl(recUrl)));
+                                    final CountDownLatch stopLatch = detachAndStopPlayerAsyncUi(recUrl.startsWith("e2nfs://") || recUrl.startsWith("e2bd://") || (!vodMode && isDirectEnigmaDvbUrl(recUrl)));
                                     Thread afrThread = new Thread(new Runnable() {
                                         @Override
                                         public void run() {
@@ -3507,6 +3671,7 @@ public class TvVlcController {
         String probeSource = "edid";
 
         // [Tier 1a] Cyfrowe wyjścia zewnętrzne AudioDeviceInfo (HDMI / ARC / eARC / SPDIF / BUS / AUX)
+        boolean sawExplicitExternalEdid = false;
         AudioDeviceInfo[] outs = null;
         try {
             if (activity != null && Build.VERSION.SDK_INT >= 23) {
@@ -3527,7 +3692,8 @@ public class TvVlcController {
                                     || t == AudioDeviceInfo.TYPE_LINE_DIGITAL
                                     || t == AudioDeviceInfo.TYPE_AUX_LINE
                                     || t == 21) {
-                                if (encs != null) {
+                                if (encs != null && encs.length > 0) {
+                                    sawExplicitExternalEdid = true;
                                     for (int e : encs) {
                                         rawAll.add(e);
                                         if (isAllowedPassthroughEncoding(e, allowHdBitstream)) {
@@ -3611,7 +3777,8 @@ public class TvVlcController {
                 } catch (Throwable ignored) {
                 }
             }
-            if (plugEncs != null) {
+            if (plugEncs != null && plugEncs.length > 0) {
+                sawExplicitExternalEdid = true;
                 for (int e : plugEncs) {
                     rawAll.add(e);
                     if (isAllowedPassthroughEncoding(e, allowHdBitstream)) {
@@ -3622,8 +3789,12 @@ public class TvVlcController {
             }
         }
 
-        // [Tier 4] Bezpieczny fallback dla wbudowanych telewizorów Android TV (Leanback), gdy HAL ukrywa EDID/DirectProbe
-        if (filtered.isEmpty() && activity != null) {
+        // [Tier 4] Bezpieczny fallback dla wbudowanych telewizorów Android TV (Leanback), gdy HAL ukrywa EDID/DirectProbe.
+        // Jeśli zewnętrzne wyjście HDMI (np. Mi Box 4K -> TV 1080p) jawnie zgłosiło tylko PCM (t9=[2]),
+        // NIE wymuszamy passthrough — pozwalamy LibVLC zdekodować AC3/DTS/TrueHD programowo do PCM!
+        if (filtered.isEmpty() && sawExplicitExternalEdid) {
+            probeSource = "edid_pcm_only";
+        } else if (filtered.isEmpty() && activity != null) {
             boolean isTvDevice = false;
             try {
                 isTvDevice = activity.getPackageManager().hasSystemFeature("android.software.leanback");
@@ -4240,6 +4411,14 @@ public class TvVlcController {
             }
         }
         return false;
+    }
+
+    static void notifyBlurayHdr10Plus(final int gen) {
+        if (gen != playbackGen || !active) return;
+        if (!currentStreamHasHdr10Plus) {
+            currentStreamHasHdr10Plus = true;
+            publishSniffedHdr(gen, "HDR10+");
+        }
     }
 
     private static void publishSniffedHdr(final int gen, final String tag) {
@@ -5157,7 +5336,7 @@ public class TvVlcController {
                                 // Sonda HDR10+ (ST 2094-40), SPS/SEI oraz FPS z PTS na pierwszych klatkach VOD
                                 private boolean videoHdrProbeActive = false;
                                 private int videoFramesProbed = 0;
-                                private final long[] probeVidPts = new long[12];
+                                private final long[] probeVidPts = new long[16];
                                 private int probeVidPtsCount = 0;
                                 private final byte[] hdr10pCarry = new byte[5];
                                 private int hdr10pCarryLen = 0;
@@ -5471,19 +5650,21 @@ public class TvVlcController {
                                     if (type == C.TRACK_TYPE_VIDEO && probedVideoFps <= 1.0
                                             && timeUs != C.TIME_UNSET && probeVidPtsCount < probeVidPts.length) {
                                         probeVidPts[probeVidPtsCount++] = timeUs;
-                                        if (probeVidPtsCount >= 6) {
+                                        if (probeVidPtsCount >= 10) {
                                             long[] sortedPts = Arrays.copyOf(probeVidPts, probeVidPtsCount);
                                             Arrays.sort(sortedPts);
-                                            long[] deltas = new long[probeVidPtsCount - 1];
-                                            int dn = 0;
+                                            long sumDelta = 0L;
+                                            int validCnt = 0;
                                             for (int di = 1; di < probeVidPtsCount; di++) {
                                                 long d = sortedPts[di] - sortedPts[di - 1];
-                                                if (d > 4000L && d < 100000L) deltas[dn++] = d;
+                                                if (d > 4000L && d < 100000L) {
+                                                    sumDelta += d;
+                                                    validCnt++;
+                                                }
                                             }
-                                            if (dn >= 3) {
-                                                Arrays.sort(deltas, 0, dn);
-                                                long medUs = deltas[dn / 2];
-                                                double est = snapStandardFps(1000000.0 / (double) medUs);
+                                            if (validCnt >= 8 && sumDelta > 0L) {
+                                                double avgUs = (double) sumDelta / (double) validCnt;
+                                                double est = snapStandardFps(1000000.0 / avgUs);
                                                 if (est > 1.0 && gen == playbackGen) {
                                                     probedVideoFps = est;
                                                 }
@@ -5496,7 +5677,8 @@ public class TvVlcController {
                                         }
                                         hdr10pCarryLen = 0;
                                         videoFramesProbed++;
-                                        if (videoFramesProbed >= 6 || ((currentStreamHasHdr10Plus || sniffedSdrConfirmed) && probedVideoFps > 1.0)) {
+                                        if ((videoFramesProbed >= 12)
+                                                || (videoFramesProbed >= 6 && probedVideoFps > 1.0 && (currentStreamHasHdr10Plus || sniffedSdrConfirmed || videoFramesProbed >= 10))) {
                                             finishVideoHdrProbe();
                                         }
                                     }
@@ -5745,7 +5927,9 @@ public class TvVlcController {
                 if (meta == null && audioPos < audioMetaList.size()) {
                     meta = audioMetaList.get(audioPos);
                 }
-                ProbedTrack pm = (pAudSnap != null && audioPos < pAudSnap.size()) ? pAudSnap.get(audioPos) : null;
+                ProbedTrack pm = (td.id >= 0 && !probedAudioByPid.isEmpty())
+                        ? probedAudioByPid.get(Integer.valueOf(td.id))
+                        : ((pAudSnap != null && audioPos < pAudSnap.size()) ? pAudSnap.get(audioPos) : null);
 
                 String lang = (pm != null && !pm.language.isEmpty()) ? pm.language
                         : ((meta != null && meta.language != null && !meta.language.trim().isEmpty()
@@ -5847,7 +6031,9 @@ public class TvVlcController {
                 if (meta == null && subPos < subMetaList.size()) {
                     meta = subMetaList.get(subPos);
                 }
-                ProbedTrack pm = (pSubSnap != null && subPos < pSubSnap.size()) ? pSubSnap.get(subPos) : null;
+                ProbedTrack pm = (td.id >= 0 && !probedSubByPid.isEmpty())
+                        ? probedSubByPid.get(Integer.valueOf(td.id))
+                        : ((pSubSnap != null && subPos < pSubSnap.size()) ? pSubSnap.get(subPos) : null);
 
                 String lang = (pm != null && !pm.language.isEmpty()) ? pm.language
                         : ((meta != null && meta.language != null && !meta.language.trim().isEmpty()
@@ -6214,12 +6400,8 @@ public class TvVlcController {
             return;
         }
         long resumeMs = 0L;
-        if (vodMode && mediaPlayer != null) {
-            try {
-                long cur = mediaPlayer.getTime();
-                if (cur > 0L) resumeMs = cur;
-            } catch (Throwable ignored) {
-            }
+        if (vodMode) {
+            resumeMs = getPositionMs();
         }
         int curAud = -2;
         int curSub = -2;
@@ -6227,7 +6409,15 @@ public class TvVlcController {
             try { curAud = mediaPlayer.getAudioTrack(); } catch (Throwable ignored) {}
             try { curSub = mediaPlayer.getSpuTrack(); } catch (Throwable ignored) {}
         }
-        pendingRestoreAudioTrack = (overrideAudioTrack != -2) ? overrideAudioTrack : ((curAud >= -1) ? curAud : -2);
+        int chosenAud = (overrideAudioTrack != -2) ? overrideAudioTrack : ((curAud >= -1) ? curAud : -2);
+        if (currentStreamIsBd && overrideAudioTrack == -2 && "auto".equals(audioOutputMode)
+                && chosenAud >= 0x1100 && chosenAud <= 0x111F) {
+            int ac3Cand = 0x1300 + (chosenAud & 0xFF);
+            if (probedAudioByPid.containsKey(Integer.valueOf(ac3Cand))) {
+                chosenAud = ac3Cand;
+            }
+        }
+        pendingRestoreAudioTrack = chosenAud;
         pendingRestoreSubTrack = (curSub >= -1) ? curSub : -2;
         pendingSeekMs = (resumeMs >= 1000L) ? resumeMs : -1L;
         forceReopenOnce = true;
@@ -6422,10 +6612,15 @@ public class TvVlcController {
             }
             List<ProbedTrack> pAudDiag = probedAudioTracks;
             ProbedTrack activePm = null;
-            if (selAudioId != -1 && pAudDiag != null && !pAudDiag.isEmpty()) {
-                int pmIdx = (selAudioPos >= 0 && selAudioPos < pAudDiag.size()) ? selAudioPos : 0;
-                activePm = pAudDiag.get(pmIdx);
-                if (audioCount < pAudDiag.size()) audioCount = pAudDiag.size();
+            if (selAudioId != -1) {
+                if (selAudioId >= 0 && !probedAudioByPid.isEmpty()) {
+                    activePm = probedAudioByPid.get(Integer.valueOf(selAudioId));
+                }
+                if (activePm == null && pAudDiag != null && !pAudDiag.isEmpty()) {
+                    int pmIdx = (selAudioPos >= 0 && selAudioPos < pAudDiag.size()) ? selAudioPos : 0;
+                    activePm = pAudDiag.get(pmIdx);
+                }
+                if (pAudDiag != null && audioCount < pAudDiag.size()) audioCount = pAudDiag.size();
             }
             List<ProbedTrack> pSubDiag = probedSubTracks;
             if (pSubDiag != null && subCount < pSubDiag.size()) {
@@ -6462,7 +6657,7 @@ public class TvVlcController {
             IMedia.VideoTrack[] fpsCands = new IMedia.VideoTrack[]{vt, curVt, layoutMatchVt, exactIdVt, highestVt, anyFpsVt};
             for (IMedia.VideoTrack fc : fpsCands) {
                 if (fc != null && fc.frameRateNum > 0 && fc.frameRateDen > 0) {
-                    double candFps = (double) fc.frameRateNum / (double) fc.frameRateDen;
+                    double candFps = snapStandardFps((double) fc.frameRateNum / (double) fc.frameRateDen);
                     if (candFps > 1.0 && candFps < 240.0) {
                         lastVideoFps = candFps;
                         break;
@@ -6974,14 +7169,105 @@ public class TvVlcController {
             lastStatus = "VLC: Łączenie...";
             String effectiveUrl = url;
             boolean isNfsBridge = url.startsWith("e2nfs://");
+            boolean isBdBridge = url.startsWith("e2bd://");
             boolean isE2iProxyPre = url.contains("/stream?ref=") || url.contains("/stream/");
             boolean isHlsPre = isHlsStreamUrl(url);
             boolean isDirectDvbPre = isDirectEnigmaDvbUrl(url);
-            boolean isVodFilePre = isNfsBridge || vodMode || url.contains("/file?file=");
+            boolean isVodFilePre = isNfsBridge || isBdBridge || vodMode || url.contains("/file?file=");
             boolean isBurstPre = !isVodFilePre && (isE2iProxyPre || isHlsPre || !isDirectDvbPre);
             uiHandler.removeCallbacks(vlcBitratePollRunnable);
             boolean isTsBridge = false;
-            if (isNfsBridge) {
+            bdStartPending = false;
+            currentStreamIsBd = isBdBridge;
+            if (isBdBridge) {
+                NfsHttpBridge.stopActiveStreams();
+                long reqStartMs = (pendingSeekMs > 0L) ? pendingSeekMs : 0L;
+                pendingSeekMs = -1L;
+                NfsHttpBridge.BdStreamReg bdReg = NfsHttpBridge.registerBlurayStreamAt(url, reqStartMs, reqGen);
+                effectiveUrl = bdReg.httpUrl;
+                bdBaseOffsetMs = bdReg.actualStartMs;
+                bdAccumElapsedMs = 0L;
+                bdLastVlcTimeMs = -1L;
+                bdWallClockLastMs = 0L;
+                lastPosMs = bdReg.actualStartMs;
+                BlurayDiscInspector.BdPlaylistPlan bdPlan = BlurayDiscInspector.resolvePlaylistForPlayback(url);
+                if (bdPlan != null) {
+                    bdTotalDurationMs = Math.max(0L, bdPlan.totalDurationMs);
+                    lastDurMs = bdTotalDurationMs;
+                    List<ProbedTrack> aStn = new ArrayList<ProbedTrack>();
+                    Map<Integer, ProbedTrack> aByPid = new HashMap<Integer, ProbedTrack>();
+                    int defPolPid = -1;
+                    int defMainPid = -1;
+                    boolean arcMode = "auto".equals(targetAudioMode);
+                    for (BlurayDiscInspector.BdStnMeta m : bdPlan.audioStnList) {
+                        String langUp = m.lang.toUpperCase(Locale.ROOT);
+                        String idxPref = m.showIndexPrefix ? ("#" + (m.stnIndex + 1) + " ") : "";
+                        ProbedTrack pt = new ProbedTrack(C.TRACK_TYPE_AUDIO);
+                        pt.language = m.lang;
+                        pt.codec = m.codec;
+                        pt.channels = "1.0".equals(m.channels) ? 1 : ("2.0".equals(m.channels) ? 2 : ("7.1".equals(m.channels) ? 8 : ("5.1".equals(m.channels) ? 6 : 0)));
+                        pt.label = idxPref + (langUp.isEmpty() ? "" : (langUp + " • ")) + m.codec
+                                + (m.channels.isEmpty() ? "" : (" " + m.channels));
+                        aStn.add(pt);
+                        if (m.pid > 0) aByPid.put(Integer.valueOf(m.pid), pt);
+
+                        int effPidForMode = m.pid;
+                        if (m.codingType == 0x83 && m.pid >= 0x1100 && m.pid <= 0x111F) {
+                            int ac3Pid = 0x1300 + (m.pid & 0xFF);
+                            ProbedTrack ptCore = new ProbedTrack(C.TRACK_TYPE_AUDIO);
+                            ptCore.language = m.lang;
+                            ptCore.codec = "AC3";
+                            ptCore.channels = 6;
+                            ptCore.label = idxPref + (langUp.isEmpty() ? "AC3 Core" : (langUp + " • AC3 Core"));
+                            aStn.add(ptCore);
+                            aByPid.put(Integer.valueOf(ac3Pid), ptCore);
+                            if (arcMode) {
+                                effPidForMode = ac3Pid;
+                            }
+                        }
+                        if (defPolPid < 0 && effPidForMode > 0
+                                && ("pol".equalsIgnoreCase(m.lang) || "pl".equalsIgnoreCase(m.lang))) {
+                            defPolPid = effPidForMode;
+                        }
+                        if (defMainPid < 0 && effPidForMode > 0) {
+                            defMainPid = effPidForMode;
+                        }
+                    }
+                    List<ProbedTrack> sStn = new ArrayList<ProbedTrack>();
+                    Map<Integer, ProbedTrack> sByPid = new HashMap<Integer, ProbedTrack>();
+                    for (BlurayDiscInspector.BdStnMeta m : bdPlan.subStnList) {
+                        String langUp = m.lang.toUpperCase(Locale.ROOT);
+                        String idxPref = m.showIndexPrefix ? ("#" + (m.stnIndex + 1) + " ") : "";
+                        ProbedTrack pt = new ProbedTrack(C.TRACK_TYPE_TEXT);
+                        pt.language = m.lang;
+                        pt.codec = m.codec;
+                        pt.label = idxPref + (langUp.isEmpty() ? m.codec : (langUp + " (" + m.codec + ")"));
+                        sStn.add(pt);
+                        if (m.pid > 0) sByPid.put(Integer.valueOf(m.pid), pt);
+                    }
+                    probedAudioTracks = aStn;
+                    probedSubTracks = sStn;
+                    probedAudioByPid = aByPid;
+                    probedSubByPid = sByPid;
+                    if (pendingRestoreAudioTrack == -2) {
+                        int pickPid = (defPolPid > 0) ? defPolPid : defMainPid;
+                        if (pickPid > 0) {
+                            pendingRestoreAudioTrack = pickPid;
+                            ProbedTrack pickedMeta = aByPid.get(Integer.valueOf(pickPid));
+                            Log.i(TAG, "BD VLC default STN audio -> pid=" + pickPid
+                                    + " lbl=[" + (pickedMeta != null ? pickedMeta.label : "?") + "]"
+                                    + " (mode=" + targetAudioMode + ")");
+                        }
+                    }
+                    if (bdPlan.fps > 1.0) probedVideoFps = bdPlan.fps;
+                    if (bdPlan.hdrSummary != null && !bdPlan.hdrSummary.isEmpty()) {
+                        probedVideoHdrTag = bdPlan.hasDv ? "HDR10" : bdPlan.hdrSummary;
+                    }
+                    vodProbeCompleted = true;
+                }
+                Log.i(TAG, "VLC Blu-ray bridge -> " + effectiveUrl + " (startMs=" + bdReg.actualStartMs
+                        + ", seg=" + bdReg.startSegIdx + ", durMs=" + bdTotalDurationMs + ")");
+            } else if (isNfsBridge) {
                 NfsHttpBridge.stopActiveStreams();
                 effectiveUrl = NfsHttpBridge.registerStream(url);
                 Log.i(TAG, "VLC NFS bridge -> " + effectiveUrl);
@@ -6996,7 +7282,7 @@ public class TvVlcController {
                     effectiveUrl = url;
                 }
             }
-            boolean isBridged = isNfsBridge || isTsBridge;
+            boolean isBridged = isNfsBridge || isBdBridge || isTsBridge;
             resetBitrateMeter(isBurstPre, isBridged);
             Media media = new Media(libVlc, Uri.parse(effectiveUrl));
             if (wantDeint) {
@@ -7021,11 +7307,11 @@ public class TvVlcController {
             boolean isE2iProxy = url.contains("/stream?ref=") || url.contains("/stream/");
             boolean isHls = isHlsStreamUrl(url);
             boolean isKnownUhd = uhdStreamKeys.contains(uKey);
-            int cacheMs = (isNfsBridge || vodMode) ? 12000 : (isHls ? 5000 : (isKnownUhd ? 4000 : (isE2iProxy ? 2500 : 1800)));
+            int cacheMs = (isNfsBridge || isBdBridge || vodMode) ? 12000 : (isHls ? 5000 : (isKnownUhd ? 4000 : (isE2iProxy ? 2500 : 1800)));
             lastCacheMs = cacheMs;
             media.addOption(":network-caching=" + cacheMs);
             media.addOption(":live-caching=" + cacheMs);
-            if (isNfsBridge || vodMode) {
+            if (isNfsBridge || isBdBridge || vodMode) {
                 media.addOption(":file-caching=" + cacheMs);
             }
             if (isHls) {
@@ -7118,10 +7404,16 @@ public class TvVlcController {
                         return;
                     }
 
+                    uiHandler.removeCallbacks(commitBdSeekRunnable);
+                    queuedSeekTargetMs = -1L;
+                    queuedSeekDeltaSumMs = 0L;
+                    final boolean targetIsBd = url.startsWith("e2bd://");
                     if (!sameUrl) {
                         abortActiveProbe();
                         probedAudioTracks = Collections.emptyList();
                         probedSubTracks = Collections.emptyList();
+                        probedAudioByPid = Collections.emptyMap();
+                        probedSubByPid = Collections.emptyMap();
                         probedVideoHdrTag = "";
                         probedVideoFps = 0.0;
                         vodProbeCompleted = false;
@@ -7133,9 +7425,22 @@ public class TvVlcController {
                         currentStreamHasHdr10Plus = false;
                         currentStreamDvProfile = -1;
                         streamPmtInfo = "";
+                        afrLockedUrl = "";
+                        afrSwitchCountForUrl = 0;
+                        lastSeekTargetMs = -1L;
+                        lastSeekIssuedElapsedMs = 0L;
                         pendingRestoreAudioTrack = -2;
                         pendingRestoreSubTrack = -2;
+                        if (!forceReopen) {
+                            pendingSeekMs = -1L;
+                        }
+                        bdBaseOffsetMs = 0L;
+                        bdTotalDurationMs = 0L;
+                        bdAccumElapsedMs = 0L;
+                        bdLastVlcTimeMs = -1L;
+                        bdWallClockLastMs = 0L;
                     }
+                    currentStreamIsBd = targetIsBd;
                     setTrackMenuOpenState(false);
                     customAudioMode = false;
                     pendingCustomAudioId = -1;
@@ -7166,11 +7471,12 @@ public class TvVlcController {
                     active = true;
 
                     boolean prevWasBridged = currentUrl != null
-                            && (currentUrl.startsWith("e2nfs://") || isDirectEnigmaDvbUrl(currentUrl));
+                            && (currentUrl.startsWith("e2nfs://") || currentUrl.startsWith("e2bd://") || isDirectEnigmaDvbUrl(currentUrl));
                     final CountDownLatch waitLatch = (mediaPlayer != null)
                             ? detachAndStopPlayerAsyncUi(prevWasBridged)
                             : activeCleanupLatch;
                     if (waitLatch != null && waitLatch.getCount() > 0L) {
+                        bdStartPending = targetIsBd;
                         Thread waiter = new Thread(new Runnable() {
                             @Override
                             public void run() {
@@ -7200,6 +7506,23 @@ public class TvVlcController {
                         }, "VlcStartWait");
                         waiter.setDaemon(true);
                         waiter.start();
+                    } else if (targetIsBd && !forceReopen) {
+                        // Krótkie okno 40 ms pozwala przechwycić natychmiastowe seekToMs() (start z rozdziału / wznowienie)
+                        // zanim NfsHttpBridge otworzy strumień od początku pliku
+                        bdStartPending = true;
+                        uiHandler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (reqGen != playbackGen) {
+                                    return;
+                                }
+                                Activity actNow = getActivity();
+                                if (actNow == null) return;
+                                startPlaybackNowUi(actNow, reqGen, url, uKey, reqMode,
+                                        fx, fy, fw, fh, fullscreen, allowDeinterlace,
+                                        wantDeint, targetDeintMode, targetAudioMode);
+                            }
+                        }, 40L);
                     } else {
                         startPlaybackNowUi(activity, reqGen, url, uKey, reqMode,
                                 fx, fy, fw, fh, fullscreen, allowDeinterlace,
@@ -7421,6 +7744,10 @@ public class TvVlcController {
                 afrWaitingForHdmi = false;
                 afrSawHdmiUnplug = false;
                 afrPendingUrl = "";
+                afrLockedUrl = "";
+                afrSwitchCountForUrl = 0;
+                lastSeekTargetMs = -1L;
+                lastSeekIssuedElapsedMs = 0L;
                 uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
@@ -7452,8 +7779,20 @@ public class TvVlcController {
                 streamDeintPipeline = false;
                 currentStreamDeintMode = "off";
                 abortActiveProbe();
+                uiHandler.removeCallbacks(commitBdSeekRunnable);
+                currentStreamIsBd = false;
+                bdStartPending = false;
+                bdBaseOffsetMs = 0L;
+                bdTotalDurationMs = 0L;
+                bdAccumElapsedMs = 0L;
+                bdLastVlcTimeMs = -1L;
+                bdWallClockLastMs = 0L;
+                queuedSeekTargetMs = -1L;
+                queuedSeekDeltaSumMs = 0L;
                 probedAudioTracks = Collections.emptyList();
                 probedSubTracks = Collections.emptyList();
+                probedAudioByPid = Collections.emptyMap();
+                probedSubByPid = Collections.emptyMap();
                 probedVideoHdrTag = "";
                 probedVideoFps = 0.0;
                 vodProbeCompleted = false;
@@ -7495,6 +7834,10 @@ public class TvVlcController {
                 afrWaitingForHdmi = false;
                 afrSawHdmiUnplug = false;
                 afrPendingUrl = "";
+                afrLockedUrl = "";
+                afrSwitchCountForUrl = 0;
+                lastSeekTargetMs = -1L;
+                lastSeekIssuedElapsedMs = 0L;
                 uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
@@ -7528,8 +7871,20 @@ public class TvVlcController {
                 streamDeintPipeline = false;
                 currentStreamDeintMode = "off";
                 abortActiveProbe();
+                uiHandler.removeCallbacks(commitBdSeekRunnable);
+                currentStreamIsBd = false;
+                bdStartPending = false;
+                bdBaseOffsetMs = 0L;
+                bdTotalDurationMs = 0L;
+                bdAccumElapsedMs = 0L;
+                bdLastVlcTimeMs = -1L;
+                bdWallClockLastMs = 0L;
+                queuedSeekTargetMs = -1L;
+                queuedSeekDeltaSumMs = 0L;
                 probedAudioTracks = Collections.emptyList();
                 probedSubTracks = Collections.emptyList();
+                probedAudioByPid = Collections.emptyMap();
+                probedSubByPid = Collections.emptyMap();
                 probedVideoHdrTag = "";
                 probedVideoFps = 0.0;
                 vodProbeCompleted = false;
@@ -7566,6 +7921,10 @@ public class TvVlcController {
                 afrWaitingForHdmi = false;
                 afrSawHdmiUnplug = false;
                 afrPendingUrl = "";
+                afrLockedUrl = "";
+                afrSwitchCountForUrl = 0;
+                lastSeekTargetMs = -1L;
+                lastSeekIssuedElapsedMs = 0L;
                 uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
@@ -7617,6 +7976,10 @@ public class TvVlcController {
 TV_EXO_CONTROLLER_JAVA = r"""package org.kivy.android;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -7625,6 +7988,10 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaFormat;
 import android.net.Uri;
 import android.os.Build;
@@ -7679,10 +8046,18 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.audio.AudioCapabilities;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.ClippingMediaSource;
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
+import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.common.util.TimestampAdjuster;
+import androidx.media3.extractor.ts.TsExtractor;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.extractor.DefaultExtractorsFactory;
@@ -7915,12 +8290,17 @@ public class TvExoController {
     private static int trackTab = 0;      // 0 = Audio, 1 = Napisy, 2 = Wideo (DV/HDR)
     private static int trackSelIdx = 0;
     private static volatile String hdrPlaybackMode = "auto";     // "auto" (DV/HDR10+) | "dv_only" (usuń HDR10+ SEI) | "hdr10" (HEVC bez DV)
-    private static volatile String audioDecodeMode = "auto";     // "auto" (Passthrough/Atmos) | "pcm_ffmpeg"
+    private static volatile String audioDecodeMode = "auto";     // "auto" (ARC: AC3/E-AC3/DTS) | "hd" (eARC: +TrueHD/DTS-HD) | "pcm_ffmpeg"
     private static volatile boolean currentStreamHasDv = false;
+    private static volatile boolean forceNoTunnelForCurrentAudio = false;
+    private static volatile int audioErrBurstCount = 0;
+    private static volatile long audioErrBurstStartMs = 0L;
     private static volatile boolean currentStreamHasHdr10Plus = false;
     private static volatile int currentStreamDvProfile = -1;
     private static volatile String pendingRestoreAudioId = null;
     private static volatile String pendingRestoreSubId = null;
+    private static volatile String activeBdAudioTrackId = null;
+    private static volatile String activeBdSubTrackId = null;
 
     // Lekki górny toast
     private static TextView topPill;
@@ -8059,6 +8439,8 @@ public class TvExoController {
     private static volatile boolean vodTunnelFallbackUsed = false;
     private static volatile boolean pausedState = false;
     private static volatile long pendingSeekMs = -1L;
+    private static volatile long queuedSeekTargetMs = -1L;
+    private static volatile long queuedSeekDeltaSumMs = 0L;
     private static volatile long lastPosMs = 0L;
     private static volatile long lastDurMs = 0L;
     private static volatile String afrMode = "auto"; // "off", "auto", "force_50hz"
@@ -8117,10 +8499,17 @@ public class TvExoController {
     private static volatile String deinterlaceMode = "off";
     private static final Set<String> uhdStreamKeys = Collections.synchronizedSet(new HashSet<String>());
 
-    // Synchronizacja odświeżania ekranu (Auto 50/60 Hz + Surface.setFrameRate na Android 11+)
+    // Synchronizacja odświeżania ekranu (Auto 50/60 Hz + Safe AFR HDMI + Surface.setFrameRate na Android 11+)
     private static volatile boolean autoRefreshRate = true;
     private static volatile int appliedDisplayModeId = 0;
     private static volatile float appliedSurfaceFrameRate = 0f;
+    private static volatile boolean hdmiPlugReceiverRegistered = false;
+    private static volatile boolean hdmiAudioPlugged = true;
+    private static volatile int[] lastPlugEncodings = null;
+    private static volatile boolean afrWaitingForHdmi = false;
+    private static volatile boolean afrSawHdmiUnplug = false;
+    private static volatile int afrPendingGen = 0;
+    private static volatile Runnable afrPendingResumeAction = null;
 
     private static volatile String currentUrl = "";
     private static volatile String lastStatus = "";
@@ -8171,6 +8560,27 @@ public class TvExoController {
         public void run() {
             if (quickZapBar != null) {
                 quickZapBar.setVisibility(View.GONE);
+            }
+        }
+    };
+    private static final Runnable commitSeekRunnable = new Runnable() {
+        @Override
+        public void run() {
+            long target = queuedSeekTargetMs;
+            queuedSeekTargetMs = -1L;
+            queuedSeekDeltaSumMs = 0L;
+            if (target < 0L || exoPlayer == null || !active) {
+                return;
+            }
+            try {
+                Log.i(TAG, "commitSeek -> seekTo(" + target + "ms)");
+                exoPlayer.seekTo(target);
+                lastPosMs = target;
+                vodStallSinceMs = 0L;
+                vodLastProgressPosMs = -1L;
+                refreshDynamicInfobarUi();
+            } catch (Throwable t) {
+                Log.w(TAG, "commitSeek failed", t);
             }
         }
     };
@@ -8251,6 +8661,11 @@ public class TvExoController {
             if (!active || !vodMode || exoPlayer == null || pausedState) {
                 vodStallSinceMs = 0L;
                 vodLastProgressPosMs = -1L;
+                return;
+            }
+            if (queuedSeekTargetMs >= 0L) {
+                vodStallSinceMs = 0L;
+                uiHandler.postDelayed(this, 1000L);
                 return;
             }
             long nowMs = SystemClock.elapsedRealtime();
@@ -8486,6 +8901,12 @@ public class TvExoController {
             return "HDR10";
         }
         if ("dv_only".equals(hdrPlaybackMode) && currentStreamHasDv) {
+            if (noDvCap && currentStreamDvProfile != 5) {
+                if (currentStreamHasHdr10Plus && !noHdr10PlusCap) {
+                    return "HDR10+";
+                }
+                return "HDR10";
+            }
             return "Dolby Vision";
         }
         if ("auto".equals(hdrPlaybackMode) && currentStreamHasDv) {
@@ -9182,8 +9603,8 @@ public class TvExoController {
     // Konwertuje NAL 62 (RPU Profile 7 -> Profile 8.1, zgodny z ETSI GS CCM 001 / dovi_tool -m 2 + CMv4.0).
     // Zwraca liczbę zapisanych bajtów lub -1 jeśli wejściowy NAL nie wymagał / nie przeszedł konwersji.
     // opcjonalny outDiag[0] otrzymuje opis konwersji lub przyczynę niepowodzenia (do jednorazowego logu).
-    private static int convertP7RpuNalToP81(byte[] in, int scStart, int nalStart, int nalEnd,
-                                            byte[] out, int outPos, boolean lengthPrefixed, String[] outDiag) {
+    static int convertP7RpuNalToP81(byte[] in, int scStart, int nalStart, int nalEnd,
+                                    byte[] out, int outPos, boolean lengthPrefixed, String[] outDiag) {
         int payLen = nalEnd - (nalStart + 2);
         if (payLen < 12) {
             if (outDiag != null) outDiag[0] = "short_pay=" + payLen;
@@ -10800,8 +11221,7 @@ public class TvExoController {
                         // Jeśli użytkownik wybrał wymuszenie HDR10 lub ekran nie obsługuje Dolby Vision (np. Shield TV 2017),
                         // przepisujemy początkowy Format (dla hybrydowych profili DV != 5) na bazowy HEVC/AV1/AVC + BT.2020/ST2084
                         // i wycinamy DV RPU/EL (NAL 62/63) przed pierwszą próbką
-                        boolean autoFallbackNoDv = "auto".equals(hdrPlaybackMode)
-                                && displayHdrCapsKnown && !displaySupportsDv
+                        boolean autoFallbackNoDv = displayHdrCapsKnown && !displaySupportsDv
                                 && currentStreamDvProfile != 5;
                         if (("hdr10".equals(hdrPlaybackMode) && currentStreamDvProfile != 5) || autoFallbackNoDv) {
                             String baseMime = "video/hevc";
@@ -10857,6 +11277,7 @@ public class TvExoController {
                                 && prefersHdr10PlusOverDvInAuto()
                                 && (!displayHdrCapsKnown || displaySupportsDv);
                         if (("dv_only".equals(hdrPlaybackMode) || autoConvertP7OnTv)
+                                && (!displayHdrCapsKnown || displaySupportsDv)
                                 && !codecs.startsWith("dav1") && !codecs.startsWith("dvav") && !codecs.startsWith("dva1")) {
                             boolean convertP7 = (currentStreamDvProfile == 7);
                             stripMode = convertP7 ? STRIP_P7_TO_P81 : STRIP_HDR10_PLUS;
@@ -11442,6 +11863,13 @@ public class TvExoController {
                         }
                         continue;
                     }
+                    if (ds instanceof BdM2tsDataSource) {
+                        try {
+                            ((BdM2tsDataSource) ds).abortNow();
+                        } catch (Throwable ignored) {
+                        }
+                        continue;
+                    }
                     if (ds instanceof BufferedReadAheadDataSource) {
                         try {
                             ((BufferedReadAheadDataSource) ds).abortNow();
@@ -11491,7 +11919,7 @@ public class TvExoController {
             return false;
         }
         String low = url.toLowerCase(Locale.ROOT);
-        if (low.startsWith("e2nfs://") || low.contains(".m3u8") || low.contains("/stream?ref=") || low.contains("/stream/")) {
+        if (low.startsWith("e2nfs://") || low.startsWith("e2bd://") || low.contains(".m3u8") || low.contains("/stream?ref=") || low.contains("/stream/")) {
             return false;
         }
         try {
@@ -11597,6 +12025,21 @@ public class TvExoController {
 
     public static String getDeinterlaceMode() {
         return deinterlaceMode;
+    }
+
+    public static void setAudioOutputMode(final String mode) {
+        if ("pcm".equalsIgnoreCase(mode) || "pcm_ffmpeg".equalsIgnoreCase(mode)) {
+            audioDecodeMode = "pcm_ffmpeg";
+        } else if ("hd".equalsIgnoreCase(mode)) {
+            audioDecodeMode = "hd";
+        } else {
+            audioDecodeMode = "auto";
+        }
+        Log.i(TAG, "setAudioOutputMode: " + audioDecodeMode);
+    }
+
+    public static String getAudioOutputMode() {
+        return "pcm_ffmpeg".equals(audioDecodeMode) ? "pcm" : audioDecodeMode;
     }
 
     public static void setAutoRefreshRate(final boolean enabled) {
@@ -12266,6 +12709,8 @@ public class TvExoController {
                 .append(streamTunneled ? "EXO TUN" : "EXO");
         if (!decShort.isEmpty()) sb.append("/").append(decShort);
         if ("pcm_ffmpeg".equals(audioDecodeMode)) sb.append("/PCM");
+        else if ("hd".equals(audioDecodeMode)) sb.append("/eARC");
+        else sb.append("/ARC");
         sb.append(") • ").append(ibSourceTag);
         appendAllDecoderPings(sb);
         return sb;
@@ -12759,15 +13204,22 @@ public class TvExoController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                uiHandler.removeCallbacks(commitSeekRunnable);
+                queuedSeekTargetMs = -1L;
+                queuedSeekDeltaSumMs = 0L;
                 if (exoPlayer != null && active && playbackState == 2) {
                     try {
+                        Log.i(TAG, "seekToMs immediate -> " + target + "ms");
                         exoPlayer.seekTo(target);
                         lastPosMs = target;
+                        vodStallSinceMs = 0L;
+                        vodLastProgressPosMs = -1L;
                         refreshDynamicInfobarUi();
                         return;
                     } catch (Throwable ignored) {
                     }
                 }
+                Log.i(TAG, "seekToMs queued pending -> " + target + "ms");
                 pendingSeekMs = target;
             }
         });
@@ -12781,19 +13233,35 @@ public class TvExoController {
             public void run() {
                 if (exoPlayer == null || !active) return;
                 try {
-                    long cur = Math.max(0L, exoPlayer.getCurrentPosition());
+                    long basePos = (queuedSeekTargetMs >= 0L)
+                            ? queuedSeekTargetMs
+                            : Math.max(0L, exoPlayer.getCurrentPosition());
                     long dur = exoPlayer.getDuration();
-                    long target = Math.max(0L, cur + deltaMs);
+                    if ((dur == C.TIME_UNSET || dur <= 0L) && ibNowDurSec > 0L) {
+                        dur = ibNowDurSec * 1000L;
+                    }
+                    long target = Math.max(0L, basePos + deltaMs);
                     if (dur != C.TIME_UNSET && dur > 0L && target > dur - 1500L) {
                         target = Math.max(0L, dur - 1500L);
                     }
-                    exoPlayer.seekTo(target);
+                    queuedSeekTargetMs = target;
+                    queuedSeekDeltaSumMs += deltaMs;
                     lastPosMs = target;
-                    long sec = Math.abs(deltaMs) / 1000L;
-                    String sign = deltaMs >= 0 ? "+" : "-";
-                    String step = (sec >= 60L && sec % 60L == 0L) ? ((sec / 60L) + " min") : (sec + " s");
-                    showTopPillUi(sign + step + "  (" + fmtHmsMs(target) + ")", 2200);
+                    long totalDelta = queuedSeekDeltaSumMs;
+                    long absSec = Math.abs(totalDelta) / 1000L;
+                    String sign = totalDelta >= 0L ? "+" : "-";
+                    String step;
+                    if (absSec >= 60L && absSec % 60L == 0L) {
+                        step = (absSec / 60L) + " min";
+                    } else if (absSec >= 60L) {
+                        step = (absSec / 60L) + "m " + (absSec % 60L) + "s";
+                    } else {
+                        step = absSec + " s";
+                    }
+                    showTopPillUi(sign + step + "  (" + fmtHmsMs(target) + ")", 2400);
                     refreshDynamicInfobarUi();
+                    uiHandler.removeCallbacks(commitSeekRunnable);
+                    uiHandler.postDelayed(commitSeekRunnable, 320L);
                 } catch (Throwable t) {
                     Log.w(TAG, "seekByMs failed", t);
                 }
@@ -12899,54 +13367,52 @@ public class TvExoController {
             }
         }
 
-        // [1] Przełączenie trybu wyświetlania HDMI (Display.Mode) na urządzeniach z obsługą 50 Hz (np. Mi Box 4K)
+        // [1] Bezpieczne przełączenie trybu wyświetlania HDMI (Display.Mode) z ochroną AudioTrack przed błędem -6
         if (inFullscreen && targetHz > 0f && Build.VERSION.SDK_INT >= 23) {
             try {
-                Display disp = null;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    try {
-                        Method gd = Activity.class.getMethod("getDisplay");
-                        disp = (Display) gd.invoke(activity);
-                    } catch (Throwable ignored) {
-                    }
-                }
-                if (disp == null && activity.getWindowManager() != null) {
-                    disp = activity.getWindowManager().getDefaultDisplay();
-                }
-                if (disp != null) {
-                    Display.Mode cur = disp.getMode();
-                    if (cur != null) {
-                        currentDisplayHz = cur.getRefreshRate();
-                    }
-                    Display.Mode[] modes = disp.getSupportedModes();
-                    if (cur != null && modes != null && modes.length > 1) {
-                        Display.Mode best = null;
-                        float bestDiff = 999f;
-                        for (Display.Mode dm : modes) {
-                            if (dm.getPhysicalWidth() == cur.getPhysicalWidth()
-                                    && dm.getPhysicalHeight() == cur.getPhysicalHeight()) {
-                                float diff = Math.abs(dm.getRefreshRate() - targetHz);
-                                if (diff < bestDiff) {
-                                    bestDiff = diff;
-                                    best = dm;
-                                }
+                Display.Mode best = findTargetDisplayMode(activity, targetHz);
+                if (best != null) {
+                    final int bestId = best.getModeId();
+                    final float bestHz = best.getRefreshRate();
+                    final int bestW = best.getPhysicalWidth();
+                    final int bestH = best.getPhysicalHeight();
+                    if (bestId != appliedDisplayModeId) {
+                        if (active && inFullscreen && exoPlayer != null
+                                && currentUrl != null && !currentUrl.isEmpty() && !afrWaitingForHdmi) {
+                            final String recUrl = currentUrl;
+                            final long resumeMs = vodMode ? Math.max(0L, getPositionMs()) : -1L;
+                            captureCurrentTrackIdsForRestore();
+                            final int afrGen = ++playbackGen;
+                            final String hzText = (Math.abs(bestHz - Math.rint(bestHz)) < 0.08f)
+                                    ? (Math.round(bestHz) + " Hz")
+                                    : String.format(Locale.US, "%.2f Hz", bestHz);
+                            releaseExoPlayerUi();
+                            playbackState = 1;
+                            lastStatus = "EXO: AFR " + hzText + "...";
+                            if (vodMode && resumeMs >= 1000L) {
+                                pendingSeekMs = resumeMs;
                             }
+                            showTopPillUi("AFR: przełączam HDMI na " + hzText + "...", 2400);
+                            triggerSafeAfrModeSwitchUi(activity, afrGen, bestId, bestHz, bestW, bestH, contentFps, new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (afrGen != playbackGen || !active || !recUrl.equals(currentUrl)) return;
+                                    Log.i(TAG, "Safe AFR HDMI settled -> resuming EXO (vodSeekMs=" + pendingSeekMs + ")");
+                                    reopenCurrentStreamInPlaceUi(null, null, 0L);
+                                }
+                            });
+                            return;
                         }
-                        if (best != null && bestDiff <= 0.6f) {
-                            int bestId = best.getModeId();
-                            if (bestId != appliedDisplayModeId && bestId != cur.getModeId()) {
-                                Window win = activity.getWindow();
-                                if (win != null) {
-                                    WindowManager.LayoutParams wlp = win.getAttributes();
-                                    wlp.preferredDisplayModeId = bestId;
-                                    win.setAttributes(wlp);
-                                    appliedDisplayModeId = bestId;
-                                    currentDisplayHz = best.getRefreshRate();
-                                    Log.i(TAG, "DisplayMode -> id=" + bestId + " "
-                                            + best.getPhysicalWidth() + "x" + best.getPhysicalHeight()
-                                            + " @" + best.getRefreshRate() + "Hz (src=" + contentFps + "fps)");
-                                }
-                            }
+                        Window win = activity.getWindow();
+                        if (win != null) {
+                            WindowManager.LayoutParams wlp = win.getAttributes();
+                            wlp.preferredDisplayModeId = bestId;
+                            win.setAttributes(wlp);
+                            appliedDisplayModeId = bestId;
+                            currentDisplayHz = bestHz;
+                            Log.i(TAG, "DisplayMode -> id=" + bestId + " "
+                                    + bestW + "x" + bestH
+                                    + " @" + bestHz + "Hz (src=" + contentFps + "fps)");
                         }
                     }
                 }
@@ -12959,8 +13425,18 @@ public class TvExoController {
         if (Build.VERSION.SDK_INT >= 30 && videoView != null && videoView.getHolder() != null) {
             try {
                 Surface surf = videoView.getHolder().getSurface();
-                float sfrVal = "force_50hz".equals(afrMode) ? 50.0f : contentFps;
-                if (surf != null && surf.isValid() && sfrVal > 1.0f && Math.abs(sfrVal - appliedSurfaceFrameRate) > 0.2f) {
+                double snappedSfr = "force_50hz".equals(afrMode) ? 50.0 : snapStandardFps(contentFps);
+                boolean isStdFps = "force_50hz".equals(afrMode)
+                        || Math.abs(snappedSfr - 23.976) < 0.01
+                        || Math.abs(snappedSfr - 24.0) < 0.01
+                        || Math.abs(snappedSfr - 25.0) < 0.01
+                        || Math.abs(snappedSfr - 29.97) < 0.01
+                        || Math.abs(snappedSfr - 30.0) < 0.01
+                        || Math.abs(snappedSfr - 50.0) < 0.01
+                        || Math.abs(snappedSfr - 59.94) < 0.01
+                        || Math.abs(snappedSfr - 60.0) < 0.01;
+                float sfrVal = (float) snappedSfr;
+                if (isStdFps && surf != null && surf.isValid() && sfrVal > 1.0f && Math.abs(sfrVal - appliedSurfaceFrameRate) > 0.2f) {
                     boolean invoked3 = false;
                     if (Build.VERSION.SDK_INT >= 31) {
                         try {
@@ -12981,6 +13457,151 @@ public class TvExoController {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static final Runnable afrResumeRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!afrWaitingForHdmi) {
+                return;
+            }
+            afrWaitingForHdmi = false;
+            afrSawHdmiUnplug = false;
+            Runnable action = afrPendingResumeAction;
+            afrPendingResumeAction = null;
+            if (afrPendingGen != playbackGen || !active || action == null) {
+                return;
+            }
+            action.run();
+        }
+    };
+
+    private static final BroadcastReceiver hdmiPlugReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !AudioManager.ACTION_HDMI_AUDIO_PLUG.equals(intent.getAction())) {
+                return;
+            }
+            int st = intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1);
+            int[] encs = intent.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS);
+            if (st == 0) {
+                hdmiAudioPlugged = false;
+                if (afrWaitingForHdmi) {
+                    afrSawHdmiUnplug = true;
+                    uiHandler.removeCallbacks(afrResumeRunnable);
+                    uiHandler.postDelayed(afrResumeRunnable, 2200L);
+                }
+                Log.i(TAG, "EXO HDMI audio plug -> UNPLUGGED (afrWait=" + afrWaitingForHdmi + ")");
+            } else if (st == 1) {
+                hdmiAudioPlugged = true;
+                if (encs != null && encs.length > 0) {
+                    lastPlugEncodings = encs;
+                }
+                Log.i(TAG, "EXO HDMI audio plug -> PLUGGED encs=" + Arrays.toString(encs)
+                        + " (afrWait=" + afrWaitingForHdmi + ", sawUnplug=" + afrSawHdmiUnplug + ")");
+                if (afrWaitingForHdmi && afrSawHdmiUnplug) {
+                    uiHandler.removeCallbacks(afrResumeRunnable);
+                    uiHandler.postDelayed(afrResumeRunnable, 450L);
+                }
+            }
+        }
+    };
+
+    private static void ensureHdmiPlugReceiverUi(Activity activity) {
+        if (hdmiPlugReceiverRegistered || activity == null) {
+            return;
+        }
+        try {
+            Context appCtx = activity.getApplicationContext();
+            IntentFilter f = new IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG);
+            Intent sticky;
+            if (Build.VERSION.SDK_INT >= 33) {
+                sticky = appCtx.registerReceiver(hdmiPlugReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                sticky = appCtx.registerReceiver(hdmiPlugReceiver, f);
+            }
+            hdmiPlugReceiverRegistered = true;
+            if (sticky != null) {
+                int st = sticky.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 1);
+                hdmiAudioPlugged = (st != 0);
+                int[] encs = sticky.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS);
+                if (encs != null && encs.length > 0) {
+                    lastPlugEncodings = encs;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureHdmiPlugReceiverUi failed", t);
+        }
+    }
+
+    private static Display.Mode findTargetDisplayMode(Activity activity, float targetHz) {
+        if (activity == null || targetHz <= 0f || Build.VERSION.SDK_INT < 23) {
+            return null;
+        }
+        try {
+            Display disp = null;
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    Method gd = Activity.class.getMethod("getDisplay");
+                    disp = (Display) gd.invoke(activity);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (disp == null && activity.getWindowManager() != null) {
+                disp = activity.getWindowManager().getDefaultDisplay();
+            }
+            if (disp == null) return null;
+            Display.Mode cur = disp.getMode();
+            if (cur != null) {
+                currentDisplayHz = cur.getRefreshRate();
+            }
+            Display.Mode[] modes = disp.getSupportedModes();
+            if (cur == null || modes == null || modes.length <= 1) {
+                return null;
+            }
+            Display.Mode best = null;
+            float bestDiff = 999f;
+            for (Display.Mode dm : modes) {
+                if (dm.getPhysicalWidth() == cur.getPhysicalWidth()
+                        && dm.getPhysicalHeight() == cur.getPhysicalHeight()) {
+                    float diff = Math.abs(dm.getRefreshRate() - targetHz);
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        best = dm;
+                    }
+                }
+            }
+            if (best != null && bestDiff <= 0.6f && best.getModeId() != cur.getModeId()) {
+                return best;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void triggerSafeAfrModeSwitchUi(Activity activity, int gen, int bestId, float bestHz,
+                                                   int bestW, int bestH, float contentFps, Runnable afterSettled) {
+        afrPendingGen = gen;
+        afrPendingResumeAction = afterSettled;
+        afrWaitingForHdmi = true;
+        afrSawHdmiUnplug = false;
+        appliedDisplayModeId = bestId;
+        currentDisplayHz = bestHz;
+        appliedSurfaceFrameRate = 0f;
+        try {
+            Window win = activity.getWindow();
+            if (win != null) {
+                WindowManager.LayoutParams wlp = win.getAttributes();
+                wlp.preferredDisplayModeId = bestId;
+                win.setAttributes(wlp);
+                Log.i(TAG, "Safe AFR DisplayMode -> id=" + bestId + " "
+                        + bestW + "x" + bestH + " @" + bestHz + "Hz (src=" + contentFps + "fps)");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Safe AFR setAttributes failed", t);
+        }
+        uiHandler.removeCallbacks(afrResumeRunnable);
+        uiHandler.postDelayed(afrResumeRunnable, 2200L);
     }
 
     private static void restoreDisplayRefreshRateUi(Activity activity) {
@@ -13348,6 +13969,7 @@ public class TvExoController {
     }
 
     private static void ensureViewsUi(final Activity activity) {
+        ensureHdmiPlugReceiverUi(activity);
         refreshDisplayHdrCapabilitiesUi(activity);
         if (videoContainer != null && aspectLayout != null && videoView != null) {
             return;
@@ -13425,6 +14047,9 @@ public class TvExoController {
         uiHandler.removeCallbacks(fpsVerifyRunnable);
         uiHandler.removeCallbacks(hlsStallWatchdogRunnable);
         uiHandler.removeCallbacks(vodStallWatchdogRunnable);
+        uiHandler.removeCallbacks(commitSeekRunnable);
+        queuedSeekTargetMs = -1L;
+        queuedSeekDeltaSumMs = 0L;
         vodStallSinceMs = 0L;
         vodLastProgressPosMs = -1L;
         bufferingSinceMs = 0L;
@@ -13814,6 +14439,131 @@ public class TvExoController {
         }
     }
 
+    private static boolean isAllowedArcPassthroughEncoding(int enc) {
+        // Formaty ARC bez HBR 192 kHz (wyklucza TrueHD=14, DTS-HD=8, DTS-HD MA=29, DTS-UHD=27/30)
+        return enc == 2 || enc == 5 || enc == 6 || enc == 7 || enc == 18
+                || enc == 10 || enc == 11 || enc == 12 || enc == 15 || enc == 16
+                || enc == 17 || enc == 32 || enc == 20 || (enc >= 23 && enc <= 26) || enc == 28;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static AudioCapabilities buildArcAudioCapabilities(Context context) {
+        if (context == null) return null;
+        try {
+            Set<Integer> allowed = new HashSet<Integer>();
+            List<Integer> rawAll = new ArrayList<Integer>();
+            allowed.add(2); // ENCODING_PCM_16BIT
+
+            AudioDeviceInfo[] outs = null;
+            if (Build.VERSION.SDK_INT >= 23) {
+                AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                    if (outs != null) {
+                        for (AudioDeviceInfo dev : outs) {
+                            if (dev == null) continue;
+                            int t = dev.getType();
+                            if (t == AudioDeviceInfo.TYPE_HDMI
+                                    || t == AudioDeviceInfo.TYPE_HDMI_ARC
+                                    || t == 29
+                                    || t == AudioDeviceInfo.TYPE_LINE_DIGITAL
+                                    || t == AudioDeviceInfo.TYPE_AUX_LINE
+                                    || t == 21) {
+                                int[] encs = dev.getEncodings();
+                                if (encs != null) {
+                                    for (int e : encs) {
+                                        rawAll.add(e);
+                                        if (isAllowedArcPassthroughEncoding(e)) {
+                                            allowed.add(e);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            boolean foundExternal = allowed.size() > 1;
+            if (!foundExternal && outs != null) {
+                for (AudioDeviceInfo dev : outs) {
+                    if (dev == null) continue;
+                    int[] encs = dev.getEncodings();
+                    if (encs != null) {
+                        for (int e : encs) {
+                            if (e != 2 && isAllowedArcPassthroughEncoding(e)) {
+                                rawAll.add(e);
+                                allowed.add(e);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!foundExternal && Build.VERSION.SDK_INT >= 29) {
+                try {
+                    android.media.AudioAttributes aAttrs = new android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_UNKNOWN)
+                            .build();
+                    int[] cands = new int[]{5, 6, 7, 18, 17, 10, 11, 12, 15, 16, 20, 23, 24, 25, 26, 28, 32};
+                    for (int enc : cands) {
+                        for (int mask : new int[]{AudioFormat.CHANNEL_OUT_5POINT1, AudioFormat.CHANNEL_OUT_STEREO}) {
+                            try {
+                                AudioFormat af = new AudioFormat.Builder()
+                                        .setEncoding(enc)
+                                        .setSampleRate(48000)
+                                        .setChannelMask(mask)
+                                        .build();
+                                if (AudioTrack.isDirectPlaybackSupported(af, aAttrs)) {
+                                    allowed.add(enc);
+                                    break;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            if (allowed.size() <= 1 && lastPlugEncodings != null) {
+                for (int e : lastPlugEncodings) {
+                    rawAll.add(e);
+                    if (isAllowedArcPassthroughEncoding(e)) {
+                        allowed.add(e);
+                    }
+                }
+            }
+
+            if (allowed.contains(18)) {
+                allowed.add(6);
+            }
+            int[] encArr = new int[allowed.size()];
+            int idx = 0;
+            for (int e : allowed) {
+                encArr[idx++] = e;
+            }
+            Arrays.sort(encArr);
+            Log.i(TAG, "ExoPlayer ARC AudioSink: raw=" + rawAll + " -> caps=" + Arrays.toString(encArr) + " (maxCh=6)");
+            return new AudioCapabilities(encArr, 6);
+        } catch (Throwable t) {
+            Log.w(TAG, "buildArcAudioCapabilities failed, using system AudioCapabilities", t);
+            return null;
+        }
+    }
+
+    private static int parseNumericTrackId(String formatId) {
+        if (formatId == null || formatId.isEmpty()) return -1;
+        int slash = formatId.lastIndexOf('/');
+        String numPart = (slash >= 0) ? formatId.substring(slash + 1) : formatId;
+        try {
+            return Integer.parseInt(numPart.trim());
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     private static ExoPlayer createExoPlayerUi(final Activity activity, final int gen,
                                                final boolean wantTunneled, final String authHeader,
                                                final boolean isE2iProxy, final boolean isDirectEnigmaDvb,
@@ -13829,19 +14579,38 @@ public class TvExoController {
         int extAudioMode = "pcm_ffmpeg".equals(audioDecodeMode)
                 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
-        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(activity)
-                .setExtensionRendererMode(extAudioMode)
-                .setEnableDecoderFallback(true);
+        final String sinkAudioModeSnap = audioDecodeMode;
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(activity) {
+            @Override
+            @SuppressWarnings("deprecation")
+            protected AudioSink buildAudioSink(Context context, boolean enableFloatOutput, boolean enableAudioTrackPlaybackParams) {
+                if ("auto".equals(sinkAudioModeSnap)) {
+                    AudioCapabilities arcCaps = buildArcAudioCapabilities(context);
+                    if (arcCaps != null) {
+                        return new DefaultAudioSink.Builder()
+                                .setAudioCapabilities(arcCaps)
+                                .setEnableFloatOutput(enableFloatOutput)
+                                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                                .build();
+                    }
+                } else if ("hd".equals(sinkAudioModeSnap)) {
+                    Log.i(TAG, "ExoPlayer HD Bitstream AudioSink (eARC: full TrueHD 5.1/7.1 + DTS-HD passthrough)");
+                }
+                return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams);
+            }
+        };
+        renderersFactory.setExtensionRendererMode(extAudioMode);
+        renderersFactory.setEnableDecoderFallback(true);
 
-        int minBuf = vodMode ? 45000 : (isHls ? 6000 : (isE2iProxy ? 3500 : 1500));
-        int maxBuf = vodMode ? 90000 : (isHls ? 30000 : (isE2iProxy ? 7500 : 10000));
-        int playBuf = vodMode ? 4000 : (isHls ? 2000 : (isE2iProxy ? 1500 : 1000));
-        int rebuf = vodMode ? 8000 : (isHls ? 2500 : (isE2iProxy ? 2000 : 1500));
+        final boolean isBdEarly = (cleanUrl != null && cleanUrl.startsWith("e2bd://"));
+        int minBuf = isBdEarly ? 15000 : (vodMode ? 45000 : (isHls ? 6000 : (isE2iProxy ? 3500 : 1500)));
+        int maxBuf = isBdEarly ? 25000 : (vodMode ? 90000 : (isHls ? 30000 : (isE2iProxy ? 7500 : 10000)));
+        int playBuf = isBdEarly ? 1500 : (vodMode ? 4000 : (isHls ? 2000 : (isE2iProxy ? 1500 : 1000)));
+        int rebuf = isBdEarly ? 2500 : (vodMode ? 8000 : (isHls ? 2500 : (isE2iProxy ? 2000 : 1500)));
         long maxHeap = Runtime.getRuntime().maxMemory();
-        int vodTargetBytes = (int) Math.max(
-                128L * 1024L * 1024L,
-                Math.min(280L * 1024L * 1024L, (maxHeap * 54L) / 100L)
-        );
+        int vodTargetBytes = isBdEarly
+                ? (int) Math.max(128L * 1024L * 1024L, Math.min(220L * 1024L * 1024L, (maxHeap * 45L) / 100L))
+                : (int) Math.max(128L * 1024L * 1024L, Math.min(280L * 1024L * 1024L, (maxHeap * 54L) / 100L));
         DefaultAllocator allocator = new DefaultAllocator(true, vodMode ? 131072 : C.DEFAULT_BUFFER_SEGMENT_SIZE);
         DefaultLoadControl.Builder lcBuilder = new DefaultLoadControl.Builder()
                 .setAllocator(allocator)
@@ -13850,7 +14619,7 @@ public class TvExoController {
                 .setPrioritizeTimeOverSizeThresholds(!vodMode);
         if (vodMode) {
             lcBuilder.setBackBuffer(0, false);
-            Log.i(TAG, "VOD LoadControl: min=" + minBuf + "ms max=" + maxBuf + "ms play=" + playBuf
+            Log.i(TAG, (isBdEarly ? "BD" : "VOD") + " LoadControl: min=" + minBuf + "ms max=" + maxBuf + "ms play=" + playBuf
                     + "ms rebuf=" + rebuf + "ms targetBytes=" + (vodTargetBytes / (1024 * 1024))
                     + "MB alloc=128KB (maxHeap=" + (maxHeap / (1024 * 1024)) + "MB)");
         }
@@ -13875,9 +14644,51 @@ public class TvExoController {
         httpFactory.setDefaultRequestProperties(headers);
 
         final boolean isNfsStream = (cleanUrl != null && cleanUrl.startsWith("e2nfs://"));
+        final boolean isBdStream = (cleanUrl != null && cleanUrl.startsWith("e2bd://"));
+        final BlurayDiscInspector.BdPlaylistPlan bdPlan = isBdStream
+                ? BlurayDiscInspector.resolvePlaylistForPlayback(cleanUrl) : null;
+        final boolean wantBdDv = isBdStream && bdPlan != null && bdPlan.hasDv
+                && !"hdr10".equals(hdrPlaybackMode)
+                && (!displayHdrCapsKnown || displaySupportsDv);
+        if (isBdStream && bdPlan != null && bdPlan.hasDv) {
+            currentStreamHasDv = true;
+            currentStreamDvProfile = 7;
+        }
+        // Wyznacz domyślny PID/TrackId audio z tabeli STN wybranej wersji montażowej (.mpls):
+        // 1) preferuj pierwszą ścieżkę POL z STN, w przeciwnym razie ścieżkę główną STN #0 (zwykle 0x1100),
+        // 2) dla TrueHD+AC3 (0x83): w trybie Auto ARC wybieraj od razu AC3 Core (pid+8192), a w trybie HD eARC -> TrueHD (pid).
+        int bdDefaultAudioPidTmp = -1;
+        final boolean bdArcPreferAc3Core = "auto".equals(audioDecodeMode);
+        if (isBdStream && bdPlan != null && bdPlan.audioStnList != null && !bdPlan.audioStnList.isEmpty()) {
+            BlurayDiscInspector.BdStnMeta picked = null;
+            for (BlurayDiscInspector.BdStnMeta am : bdPlan.audioStnList) {
+                if (am != null && am.pid > 0 && ("pol".equalsIgnoreCase(am.lang) || "pl".equalsIgnoreCase(am.lang))) {
+                    picked = am;
+                    break;
+                }
+            }
+            if (picked == null) {
+                picked = bdPlan.audioStnList.get(0);
+            }
+            if (picked != null && picked.pid > 0) {
+                bdDefaultAudioPidTmp = (bdArcPreferAc3Core && picked.codingType == 0x83)
+                        ? (picked.pid + 8192)
+                        : picked.pid;
+            }
+        }
+        int restoredAudNum = (pendingRestoreAudioId != null && !"__OFF__".equals(pendingRestoreAudioId))
+                ? parseNumericTrackId(pendingRestoreAudioId) : -1;
+        final int bdDefaultAudioPid = bdDefaultAudioPidTmp;
+        final int bdInitialPreferredTrackId = (restoredAudNum > 0) ? restoredAudNum : bdDefaultAudioPidTmp;
         DataSource.Factory trackedHttpFactory = new DataSource.Factory() {
             @Override
             public DataSource createDataSource() {
+                if (isBdStream) {
+                    BdM2tsDataSource bds = new BdM2tsDataSource();
+                    bds.addTransferListener(createNetworkTransferListener(gen));
+                    trackActiveHttpSource(bds);
+                    return bds;
+                }
                 if (isNfsStream) {
                     NfsDataSource nds = new NfsDataSource();
                     nds.addTransferListener(createNetworkTransferListener(gen));
@@ -13897,7 +14708,7 @@ public class TvExoController {
                 return ds;
             }
         };
-        DataSource.Factory dataSourceFactory = isNfsStream
+        DataSource.Factory dataSourceFactory = (isNfsStream || isBdStream)
                 ? trackedHttpFactory
                 : new DefaultDataSource.Factory(activity, trackedHttpFactory);
 
@@ -13910,13 +14721,40 @@ public class TvExoController {
                 .setTsExtractorTimestampSearchBytes(1500 * 188);
 
         ExtractorsFactory extractorsFactory = new ExtractorsFactory() {
+            private Extractor[] createBdExtractors(Uri segUri) {
+                BlurayDiscInspector.BdSegmentPlan segPlan = null;
+                if (segUri != null) {
+                    segPlan = BlurayDiscInspector.resolveSegmentForPlayback(segUri.toString());
+                }
+                if (segPlan == null && bdPlan != null && !bdPlan.segments.isEmpty()) {
+                    segPlan = bdPlan.segments.get(0);
+                }
+                BdTsPayloadReaderFactory.BdDvMerger dvMerger = wantBdDv
+                        ? new BdTsPayloadReaderFactory.BdDvMerger(bdPlan, segPlan)
+                        : null;
+                TsExtractor tsExt = new TsExtractor(
+                        TsExtractor.MODE_SINGLE_PMT,
+                        new TimestampAdjuster(0L),
+                        new BdTsPayloadReaderFactory(bdPlan, dvMerger),
+                        1500 * 188
+                );
+                Extractor stnWrapped = new BdTsPayloadReaderFactory.BdStnExtractor(tsExt, bdPlan, segPlan, dvMerger, bdInitialPreferredTrackId);
+                return new Extractor[]{ new HdrFixingExtractor(stnWrapped, gen, true) };
+            }
+
             @Override
             public Extractor[] createExtractors() {
+                if (isBdStream) {
+                    return createBdExtractors(null);
+                }
                 return wrapExtractorsWithHdrFix(baseExtractorsFactory.createExtractors(), gen);
             }
 
             @Override
             public Extractor[] createExtractors(Uri uri, Map<String, List<String>> responseHeaders) {
+                if (isBdStream) {
+                    return createBdExtractors(uri);
+                }
                 if (isDirectEnigmaDvb) {
                     Map<String, List<String>> forced = new HashMap<String, List<String>>();
                     if (responseHeaders != null) {
@@ -13950,7 +14788,37 @@ public class TvExoController {
                 .setAudioAttributes(audioAttrs, false)
                 .build();
 
-        if (vodMode && !isHls) {
+        if (isBdStream && bdPlan != null && !bdPlan.segments.isEmpty()) {
+            ProgressiveMediaSource.Factory bdProgFactory = new ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
+                    .setContinueLoadingCheckIntervalBytes(1024 * 1024);
+            if (bdPlan.segments.size() == 1) {
+                BlurayDiscInspector.BdSegmentPlan s0 = bdPlan.segments.get(0);
+                String segUri = "e2bdseg://" + bdPlan.discId + "/" + bdPlan.mplsName + "/0";
+                MediaSource baseSrc = bdProgFactory.createMediaSource(MediaItem.fromUri(Uri.parse(segUri)));
+                if (!s0.useFullFile && s0.clipEndUs > s0.clipStartUs) {
+                    baseSrc = new ClippingMediaSource(baseSrc, s0.clipStartUs, s0.clipEndUs);
+                }
+                player.setMediaSource(baseSrc);
+                Log.i(TAG, "Blu-ray ExoPlayer single-segment: " + bdPlan.mplsName + " clip=" + s0.clipName
+                        + " full=" + s0.useFullFile + " durMs=" + bdPlan.totalDurationMs
+                        + " dv=" + wantBdDv + " (hdrMode=" + hdrPlaybackMode + ")");
+            } else {
+                ConcatenatingMediaSource2.Builder cb = new ConcatenatingMediaSource2.Builder();
+                for (int si = 0; si < bdPlan.segments.size(); si++) {
+                    BlurayDiscInspector.BdSegmentPlan seg = bdPlan.segments.get(si);
+                    String segUri = "e2bdseg://" + bdPlan.discId + "/" + bdPlan.mplsName + "/" + si;
+                    MediaSource segSrc = bdProgFactory.createMediaSource(MediaItem.fromUri(Uri.parse(segUri)));
+                    if (!seg.useFullFile && seg.clipEndUs > seg.clipStartUs) {
+                        segSrc = new ClippingMediaSource(segSrc, seg.clipStartUs, seg.clipEndUs);
+                    }
+                    cb.add(segSrc, Math.max(1L, seg.durationMs));
+                }
+                player.setMediaSource(cb.build());
+                Log.i(TAG, "Blu-ray ExoPlayer seamless-branching: " + bdPlan.mplsName
+                        + " segs=" + bdPlan.segments.size() + " totalDurMs=" + bdPlan.totalDurationMs
+                        + " dv=" + wantBdDv + " (hdrMode=" + hdrPlaybackMode + ")");
+            }
+        } else if (vodMode && !isHls) {
             ProgressiveMediaSource progSource = new ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
                     .setContinueLoadingCheckIntervalBytes(2 * 1024 * 1024)
                     .createMediaSource(MediaItem.fromUri(Uri.parse(cleanUrl)));
@@ -14117,19 +14985,44 @@ public class TvExoController {
             @Override
             public void onTracksChanged(Tracks tracks) {
                 if (gen != playbackGen) return;
+                if (isBdStream && tracks != null) {
+                    int aCount = 0;
+                    int sCount = 0;
+                    StringBuilder bdTrkLog = new StringBuilder();
+                    for (Tracks.Group grp : tracks.getGroups()) {
+                        if (grp.getType() == C.TRACK_TYPE_AUDIO) {
+                            for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                                Format f = grp.getTrackFormat(tIdx);
+                                if (bdTrkLog.length() > 0) bdTrkLog.append(" | ");
+                                bdTrkLog.append("#").append(aCount)
+                                        .append("[id=").append(f.id)
+                                        .append(" ").append(f.sampleMimeType)
+                                        .append(" ch=").append(f.channelCount)
+                                        .append(" lbl=[").append(f.label).append("]")
+                                        .append(" sel=").append(grp.isTrackSelected(tIdx))
+                                        .append(" sup=").append(grp.isTrackSupported(tIdx)).append("]");
+                                aCount++;
+                            }
+                        } else if (grp.getType() == C.TRACK_TYPE_TEXT) {
+                            sCount += grp.length;
+                        }
+                    }
+                    Log.i(TAG, "BD onTracksChanged: aud=" + aCount + " sub=" + sCount + " -> " + bdTrkLog);
+                }
                 if ((pendingRestoreAudioId != null || pendingRestoreSubId != null) && exoPlayer != null && tracks != null) {
                     String wantAudio = pendingRestoreAudioId;
                     String wantSub = pendingRestoreSubId;
-                    pendingRestoreAudioId = null;
-                    pendingRestoreSubId = null;
                     try {
                         TrackSelectionParameters.Builder b = exoPlayer.getTrackSelectionParameters().buildUpon();
                         boolean changed = false;
+                        boolean matchedAudio = false;
+                        boolean matchedSub = false;
                         if (wantAudio != null) {
                             if ("__OFF__".equals(wantAudio)) {
                                 b.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
                                 b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true);
                                 changed = true;
+                                matchedAudio = true;
                             } else if (!wantAudio.isEmpty()) {
                                 for (Tracks.Group grp : tracks.getGroups()) {
                                     if (grp.getType() != C.TRACK_TYPE_AUDIO) continue;
@@ -14139,11 +15032,15 @@ public class TvExoController {
                                             b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false);
                                             b.setOverrideForType(new TrackSelectionOverride(grp.getMediaTrackGroup(), tIdx));
                                             changed = true;
+                                            matchedAudio = true;
+                                            Log.i(TAG, "Restored AUDIO override id=" + wantAudio + " mime=" + f.sampleMimeType + " lbl=" + f.label);
                                             break;
                                         }
                                     }
-                                    if (changed) break;
+                                    if (matchedAudio) break;
                                 }
+                            } else {
+                                matchedAudio = true;
                             }
                         }
                         if (wantSub != null) {
@@ -14151,6 +15048,7 @@ public class TvExoController {
                                 b.clearOverridesOfType(C.TRACK_TYPE_TEXT);
                                 b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true);
                                 changed = true;
+                                matchedSub = true;
                             } else if (!wantSub.isEmpty()) {
                                 for (Tracks.Group grp : tracks.getGroups()) {
                                     if (grp.getType() != C.TRACK_TYPE_TEXT) continue;
@@ -14160,9 +15058,120 @@ public class TvExoController {
                                             b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false);
                                             b.setOverrideForType(new TrackSelectionOverride(grp.getMediaTrackGroup(), tIdx));
                                             changed = true;
+                                            matchedSub = true;
                                             break;
                                         }
                                     }
+                                    if (matchedSub) break;
+                                }
+                            } else {
+                                matchedSub = true;
+                            }
+                        }
+                        if (matchedAudio) {
+                            if (isBdStream) activeBdAudioTrackId = wantAudio;
+                            pendingRestoreAudioId = null;
+                        }
+                        if (matchedSub) {
+                            if (isBdStream) activeBdSubTrackId = wantSub;
+                            pendingRestoreSubId = null;
+                        }
+                        if (changed) {
+                            exoPlayer.setTrackSelectionParameters(b.build());
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "restore track overrides failed", t);
+                    }
+                } else if (isBdStream && exoPlayer != null && tracks != null && !tracks.getGroups().isEmpty()) {
+                    // Na Blu-ray (zwłaszcza seamless-branching):
+                    // 1) Na starcie wymuś główną ścieżkę STN (POL lub STN #0), aby ExoPlayer nie wybrał np. Isolated Score AC3.
+                    // 2) Na zmianie segmentu (ConcatenatingMediaSource2) utrzymaj aktywną ścieżkę audio i napisy PGS po PID.
+                    try {
+                        TrackSelectionParameters curParams = exoPlayer.getTrackSelectionParameters();
+                        TrackSelectionParameters.Builder b = curParams.buildUpon();
+                        boolean changed = false;
+
+                        boolean hasAnyAudGrp = false;
+                        String curSelAudId = null;
+                        for (Tracks.Group grp : tracks.getGroups()) {
+                            if (grp.getType() != C.TRACK_TYPE_AUDIO) continue;
+                            hasAnyAudGrp = true;
+                            for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                                if (grp.isTrackSelected(tIdx)) {
+                                    Format f = grp.getTrackFormat(tIdx);
+                                    if (f != null) curSelAudId = f.id;
+                                    break;
+                                }
+                            }
+                            if (curSelAudId != null) break;
+                        }
+                        if (hasAnyAudGrp) {
+                            String wantAudId = activeBdAudioTrackId;
+                            boolean isDefaultPick = false;
+                            if (wantAudId == null && bdDefaultAudioPid > 0) {
+                                wantAudId = "1/" + bdDefaultAudioPid;
+                                isDefaultPick = true;
+                            }
+                            if ("__OFF__".equals(wantAudId)) {
+                                if (!curParams.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)) {
+                                    b.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
+                                    b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true);
+                                    changed = true;
+                                }
+                            } else if (wantAudId != null && !wantAudId.equals(curSelAudId)) {
+                                String wantSuffix = "/" + (isDefaultPick ? bdDefaultAudioPid : -1);
+                                for (Tracks.Group grp : tracks.getGroups()) {
+                                    if (grp.getType() != C.TRACK_TYPE_AUDIO) continue;
+                                    boolean hit = false;
+                                    for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                                        Format f = grp.getTrackFormat(tIdx);
+                                        if (f != null && f.id != null && grp.isTrackSupported(tIdx)
+                                                && (wantAudId.equals(f.id) || (isDefaultPick && f.id.endsWith(wantSuffix)))) {
+                                            b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false);
+                                            b.setOverrideForType(new TrackSelectionOverride(grp.getMediaTrackGroup(), tIdx));
+                                            activeBdAudioTrackId = f.id;
+                                            changed = true;
+                                            hit = true;
+                                            Log.i(TAG, (isDefaultPick ? "BD default STN audio -> " : "BD kept segment audio -> ")
+                                                    + "id=" + f.id + " mime=" + f.sampleMimeType + " lbl=[" + f.label + "]");
+                                            break;
+                                        }
+                                    }
+                                    if (hit) break;
+                                }
+                            } else if (wantAudId != null && wantAudId.equals(curSelAudId) && activeBdAudioTrackId == null) {
+                                activeBdAudioTrackId = curSelAudId;
+                            }
+                        }
+
+                        if (activeBdSubTrackId != null && !"__OFF__".equals(activeBdSubTrackId)) {
+                            String curSelSubId = null;
+                            for (Tracks.Group grp : tracks.getGroups()) {
+                                if (grp.getType() != C.TRACK_TYPE_TEXT) continue;
+                                for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                                    if (grp.isTrackSelected(tIdx)) {
+                                        Format f = grp.getTrackFormat(tIdx);
+                                        if (f != null) curSelSubId = f.id;
+                                        break;
+                                    }
+                                }
+                                if (curSelSubId != null) break;
+                            }
+                            if (!activeBdSubTrackId.equals(curSelSubId)) {
+                                for (Tracks.Group grp : tracks.getGroups()) {
+                                    if (grp.getType() != C.TRACK_TYPE_TEXT) continue;
+                                    boolean hit = false;
+                                    for (int tIdx = 0; tIdx < grp.length; tIdx++) {
+                                        Format f = grp.getTrackFormat(tIdx);
+                                        if (f != null && activeBdSubTrackId.equals(f.id) && grp.isTrackSupported(tIdx)) {
+                                            b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false);
+                                            b.setOverrideForType(new TrackSelectionOverride(grp.getMediaTrackGroup(), tIdx));
+                                            changed = true;
+                                            hit = true;
+                                            break;
+                                        }
+                                    }
+                                    if (hit) break;
                                 }
                             }
                         }
@@ -14170,7 +15179,18 @@ public class TvExoController {
                             exoPlayer.setTrackSelectionParameters(b.build());
                         }
                     } catch (Throwable t) {
-                        Log.w(TAG, "restore track overrides failed", t);
+                        Log.w(TAG, "BD STN default/segment track enforcement failed", t);
+                    }
+                }
+                if (pendingSeekMs > 0L && exoPlayer != null && isBdStream) {
+                    long targetMs = pendingSeekMs;
+                    pendingSeekMs = -1L;
+                    try {
+                        Log.i(TAG, "BD immediate pending seek on tracks ready -> " + targetMs + "ms");
+                        exoPlayer.seekTo(targetMs);
+                        lastPosMs = targetMs;
+                    } catch (Throwable t) {
+                        Log.w(TAG, "BD immediate seek failed", t);
                     }
                 }
                 if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
@@ -14232,6 +15252,9 @@ public class TvExoController {
             public void onAudioInputFormatChanged(EventTime eventTime, Format format, DecoderReuseEvaluation decoderReuseEvaluation) {
                 if (gen == playbackGen && format != null) {
                     lastAudioFormat = format;
+                    Log.i(TAG, "Audio active format: id=" + format.id + " mime=" + format.sampleMimeType
+                            + " ch=" + format.channelCount + " sr=" + format.sampleRate
+                            + " lang=" + format.language + " lbl=[" + format.label + "]");
                     if (infobar != null && infobar.getVisibility() == View.VISIBLE) {
                         refreshDynamicInfobarUi();
                     }
@@ -14248,6 +15271,56 @@ public class TvExoController {
                     activeAudioDecoder = decoderName;
                     Log.i(TAG, "Audio decoder: " + decoderName);
                 }
+            }
+
+            private void handleAudioErrorBurst(final String kind, final Exception err) {
+                if (gen != playbackGen || !active || afrWaitingForHdmi) return;
+                long nowMs = SystemClock.elapsedRealtime();
+                if (audioErrBurstStartMs <= 0L || (nowMs - audioErrBurstStartMs) > 2500L) {
+                    audioErrBurstStartMs = nowMs;
+                    audioErrBurstCount = 1;
+                    Log.w(TAG, kind + ": " + (err != null ? err.getMessage() : "unknown"));
+                    return;
+                }
+                audioErrBurstCount++;
+                if (audioErrBurstCount == 4) {
+                    audioErrBurstStartMs = nowMs;
+                    Log.w(TAG, kind + " burst (>=4 in 2.5s) -> automatic recovery (tunneled="
+                            + wantTunneled + ", mode=" + audioDecodeMode + ")");
+                    uiHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (gen != playbackGen || !active || afrWaitingForHdmi) return;
+                            String curMime = (lastAudioFormat != null && lastAudioFormat.sampleMimeType != null)
+                                    ? lastAudioFormat.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                            String curId = (lastAudioFormat != null) ? lastAudioFormat.id : null;
+                            if (isBdStream && curMime.contains("true-hd") && curId != null && !"hd".equals(audioDecodeMode)) {
+                                int numId = parseNumericTrackId(curId);
+                                if (numId >= 0x1100 && numId <= 0x111F) {
+                                    String ac3CoreId = "1/" + (numId + 8192);
+                                    Log.w(TAG, "Audio error on BD TrueHD -> switching to AC3 Core (" + ac3CoreId + ")");
+                                    reopenCurrentStreamInPlaceUi("AUDIO: przełączono na AC3 Core (ARC)", ac3CoreId);
+                                    return;
+                                }
+                            }
+                            if (wantTunneled && !vodTunnelFallbackUsed) {
+                                vodTunnelFallbackUsed = true;
+                                Log.w(TAG, "Audio error in TUNNELED -> fallback to EXO HW (non-tunneled)");
+                                reopenCurrentStreamInPlaceUi("AUDIO: tryb bezpieczny EXO HW", null);
+                            }
+                        }
+                    });
+                }
+            }
+
+            @Override
+            public void onAudioSinkError(EventTime eventTime, Exception audioSinkError) {
+                handleAudioErrorBurst("onAudioSinkError", audioSinkError);
+            }
+
+            @Override
+            public void onAudioCodecError(EventTime eventTime, Exception audioCodecError) {
+                handleAudioErrorBurst("onAudioCodecError", audioCodecError);
             }
         });
 
@@ -14565,8 +15638,10 @@ public class TvExoController {
         }
         if (!customAudioMode) {
             boolean isPcm = "pcm_ffmpeg".equals(audioDecodeMode);
-            audioItems.add(new TrackItem(-100, 0, "[TRYB] Audio: Auto (Passthrough / Atmos)", !isPcm, true));
-            audioItems.add(new TrackItem(-100, 1, "[TRYB] Audio: PCM (FFmpeg — bez Atmos)", isPcm, true));
+            boolean isHd = "hd".equals(audioDecodeMode);
+            audioItems.add(new TrackItem(-100, 0, "[TRYB] Audio: Auto ARC (AC3 / E-AC3 / DTS 5.1)", !isPcm && !isHd, true));
+            audioItems.add(new TrackItem(-100, 2, "[TRYB] Audio: HD Bitstream (eARC: +TrueHD / DTS-HD)", isHd, true));
+            audioItems.add(new TrackItem(-100, 1, "[TRYB] Audio: PCM (FFmpeg — dekodowanie SW)", isPcm, true));
         }
 
         if (foundSubs.isEmpty()) {
@@ -14600,18 +15675,21 @@ public class TvExoController {
                 } else {
                     autoHint = "";
                 }
-                String dvForceLbl = (currentStreamDvProfile == 7)
-                        ? "Wymuś Dolby Vision (konwersja P7 → P8.1)"
-                        : "Wymuś Dolby Vision (usuń HDR10+ SEI)";
-                if (noDvDisp) {
-                    dvForceLbl = dvForceLbl + " [ekran bez DV]";
-                }
                 String hdr10Lbl = noHdr10pDisp
                         ? "Wymuś HDR10 (HEVC 10-bit — bez DV)"
                         : "Wymuś HDR10 / HDR10+ (HEVC 10-bit — bez DV)";
-                videoModeItems.add(new TrackItem(-200, 0, "Auto — domyślny TV (DV / HDR10+)" + profTag + autoHint, isAuto, true));
-                videoModeItems.add(new TrackItem(-200, 2, dvForceLbl, isDvOnly, true));
-                videoModeItems.add(new TrackItem(-200, 1, hdr10Lbl, isHdr10, true));
+                if (noDvDisp) {
+                    videoModeItems.add(new TrackItem(-200, 0, "Auto — ekran bez Dolby Vision" + profTag + autoHint, !isHdr10, true));
+                    videoModeItems.add(new TrackItem(-200, 1, hdr10Lbl, isHdr10, true));
+                    videoModeItems.add(new TrackItem(-200, -1, "Dolby Vision niedostępny (brak obsługi DV przez ekran/box)", false, false));
+                } else {
+                    String dvForceLbl = (currentStreamDvProfile == 7)
+                            ? "Wymuś Dolby Vision (konwersja P7 → P8.1)"
+                            : "Wymuś Dolby Vision (usuń HDR10+ SEI)";
+                    videoModeItems.add(new TrackItem(-200, 0, "Auto — domyślny TV (DV / HDR10+)" + profTag + autoHint, isAuto, true));
+                    videoModeItems.add(new TrackItem(-200, 2, dvForceLbl, isDvOnly, true));
+                    videoModeItems.add(new TrackItem(-200, 1, hdr10Lbl, isHdr10, true));
+                }
             }
         }
     }
@@ -14663,6 +15741,14 @@ public class TvExoController {
     }
 
     private static void reopenCurrentStreamInPlaceUi(final String toastMsg) {
+        reopenCurrentStreamInPlaceUi(toastMsg, null, 350L);
+    }
+
+    private static void reopenCurrentStreamInPlaceUi(final String toastMsg, final String overrideAudioId) {
+        reopenCurrentStreamInPlaceUi(toastMsg, overrideAudioId, 350L);
+    }
+
+    private static void reopenCurrentStreamInPlaceUi(final String toastMsg, final String overrideAudioId, final long delayMs) {
         if (!active || currentUrl == null || currentUrl.isEmpty()) return;
         final String recUrl = currentUrl;
         final long resumeMs = vodMode ? Math.max(0L, getPositionMs()) : -1L;
@@ -14670,6 +15756,9 @@ public class TvExoController {
         final boolean savedHasHdr10Plus = currentStreamHasHdr10Plus;
         final int savedDvProf = currentStreamDvProfile;
         captureCurrentTrackIdsForRestore();
+        if (overrideAudioId != null) {
+            pendingRestoreAudioId = overrideAudioId;
+        }
 
         final int newGen = ++playbackGen;
         releaseExoPlayerUi();
@@ -14694,10 +15783,16 @@ public class TvExoController {
         final boolean isDirectEnigmaDvb = isDirectEnigmaDvbUrl(cleanUrl);
         final boolean isHls = isHlsStreamUrl(cleanUrl);
         final boolean wantTunneled = inFullscreen && tunnelingPreferred && !isHls
-                && !"pcm_ffmpeg".equals(audioDecodeMode) && !vodTunnelFallbackUsed;
+                && !"pcm_ffmpeg".equals(audioDecodeMode)
+                && !vodTunnelFallbackUsed
+                && !forceNoTunnelForCurrentAudio;
 
         streamTunneled = wantTunneled;
-        pendingSeekMs = (resumeMs >= 1000L) ? resumeMs : -1L;
+        audioErrBurstCount = 0;
+        audioErrBurstStartMs = 0L;
+        if (resumeMs >= 1000L) {
+            pendingSeekMs = resumeMs;
+        }
         hasBeenReady = false;
         playbackState = 1;
         lastStatus = "EXO: Przełączanie trybu...";
@@ -14705,7 +15800,7 @@ public class TvExoController {
             showTopPillUi(toastMsg, 2800);
         }
 
-        uiHandler.postDelayed(new Runnable() {
+        Runnable reopenTask = new Runnable() {
             @Override
             public void run() {
                 if (newGen != playbackGen || !active || !recUrl.equals(currentUrl)) return;
@@ -14717,6 +15812,13 @@ public class TvExoController {
                     ExoPlayer p = createExoPlayerUi(act, newGen, wantTunneled, authHeader, isE2iProxy, isDirectEnigmaDvb, isHls, cleanUrl);
                     p.setVideoSurfaceView(videoView);
                     p.setVolume(Math.max(0, Math.min(100, volume)) / 100.0f);
+                    if (pendingSeekMs > 0L) {
+                        long initSeekMs = pendingSeekMs;
+                        pendingSeekMs = -1L;
+                        p.seekTo(initSeekMs);
+                        lastPosMs = initSeekMs;
+                        Log.i(TAG, "Reopen initial seekTo before prepare -> " + initSeekMs + "ms");
+                    }
                     p.prepare();
                     p.play();
                 } catch (Throwable t) {
@@ -14725,7 +15827,12 @@ public class TvExoController {
                     Log.e(TAG, "reopenCurrentStreamInPlaceUi failed", t);
                 }
             }
-        }, 350L);
+        };
+        if (delayMs > 0L) {
+            uiHandler.postDelayed(reopenTask, delayMs);
+        } else {
+            reopenTask.run();
+        }
     }
 
     private static void renderTrackMenuUi(Activity a) {
@@ -15080,20 +16187,36 @@ public class TvExoController {
                         TrackItem item = list.get(trackSelIdx);
                         if (item.selectable) {
                             if (item.groupIndex == -100) {
-                                String newAudioMode = (item.trackIndex == 1) ? "pcm_ffmpeg" : "auto";
+                                String newAudioMode = (item.trackIndex == 1) ? "pcm_ffmpeg" : ((item.trackIndex == 2) ? "hd" : "auto");
                                 if (!newAudioMode.equals(audioDecodeMode)) {
                                     audioDecodeMode = newAudioMode;
+                                    forceNoTunnelForCurrentAudio = false;
+                                    vodTunnelFallbackUsed = false;
+                                    String overrideIdForMode = null;
+                                    if (currentUrl != null && currentUrl.startsWith("e2bd://") && lastAudioFormat != null && lastAudioFormat.id != null) {
+                                        int curNum = parseNumericTrackId(lastAudioFormat.id);
+                                        if ("auto".equals(newAudioMode) && curNum >= 0x1100 && curNum <= 0x111F
+                                                && lastAudioFormat.sampleMimeType != null && lastAudioFormat.sampleMimeType.contains("true-hd")) {
+                                            overrideIdForMode = "1/" + (curNum + 8192);
+                                        } else if ("hd".equals(newAudioMode) && curNum >= (0x1100 + 8192) && curNum <= (0x111F + 8192)) {
+                                            overrideIdForMode = "1/" + (curNum - 8192);
+                                        }
+                                    }
                                     reopened = true;
-                                    reopenCurrentStreamInPlaceUi(
-                                            "pcm_ffmpeg".equals(newAudioMode)
-                                                    ? "AUDIO: PCM (FFmpeg — bez Atmos)"
-                                                    : "AUDIO: Auto (Passthrough / Atmos)");
+                                    String modeToast = "pcm_ffmpeg".equals(newAudioMode)
+                                            ? "AUDIO: PCM (FFmpeg — dekodowanie SW)"
+                                            : ("hd".equals(newAudioMode)
+                                                ? "AUDIO: HD Bitstream (eARC: +TrueHD / DTS-HD)"
+                                                : "AUDIO: Auto ARC (AC3 / E-AC3 / DTS 5.1)");
+                                    reopenCurrentStreamInPlaceUi(modeToast, overrideIdForMode);
                                 } else {
                                     showTopPillUi("TRYB AUDIO: już aktywny", 1800);
                                 }
                             } else if (item.groupIndex == -200) {
                                 String newHdrMode = (item.trackIndex == 1) ? "hdr10" : ((item.trackIndex == 2) ? "dv_only" : "auto");
-                                if (!newHdrMode.equals(hdrPlaybackMode)) {
+                                if ("dv_only".equals(newHdrMode) && displayHdrCapsKnown && !displaySupportsDv) {
+                                    showTopPillUi("Dolby Vision niedostępny na tym ekranie", 2400);
+                                } else if (!newHdrMode.equals(hdrPlaybackMode)) {
                                     hdrPlaybackMode = newHdrMode;
                                     reopened = true;
                                     String msg = "hdr10".equals(newHdrMode)
@@ -15116,24 +16239,67 @@ public class TvExoController {
                                 if (item.groupIndex < 0) {
                                     b.clearOverridesOfType(trackType);
                                     b.setTrackTypeDisabled(trackType, true);
-                                    if (trackType == C.TRACK_TYPE_TEXT && subtitleView != null) {
-                                        subtitleView.setCues(null);
+                                    if (trackType == C.TRACK_TYPE_AUDIO) {
+                                        activeBdAudioTrackId = "__OFF__";
+                                    } else if (trackType == C.TRACK_TYPE_TEXT) {
+                                        activeBdSubTrackId = "__OFF__";
+                                        if (subtitleView != null) {
+                                            subtitleView.setCues(null);
+                                        }
                                     }
                                 } else {
                                     Tracks tracks = exoPlayer.getCurrentTracks();
                                     List<Tracks.Group> groups = tracks.getGroups();
                                     if (item.groupIndex < groups.size()) {
                                         TrackGroup tg = groups.get(item.groupIndex).getMediaTrackGroup();
-                                        b.setTrackTypeDisabled(trackType, false);
-                                        b.setOverrideForType(new TrackSelectionOverride(tg, item.trackIndex));
+                                        Format chosenFmt = tg.getFormat(item.trackIndex);
+                                        if (trackType == C.TRACK_TYPE_AUDIO) {
+                                            Log.i(TAG, "confirmTrackMenu AUDIO -> id="
+                                                    + (chosenFmt != null ? chosenFmt.id : "?")
+                                                    + " mime=" + (chosenFmt != null ? chosenFmt.sampleMimeType : "?")
+                                                    + " ch=" + (chosenFmt != null ? chosenFmt.channelCount : -1)
+                                                    + " lbl=[" + item.label + "] tunneled=" + streamTunneled);
+                                            // Na Blu-ray (e2bd://) w trybie EXO TUNNELED przełączenie między FFmpeg (TrueHD/DTS/LPCM)
+                                            // a MediaCodec Passthrough (AC-3/E-AC3) wymaga czystego restartu w miejscu ze świeżym SurfaceView,
+                                            // bo MediaTek MTK gubi zegar/dźwięk przy zmianie tunelowania w locie.
+                                            boolean isBdNow = currentUrl != null && currentUrl.startsWith("e2bd://");
+                                            if (isBdNow && streamTunneled && chosenFmt != null && chosenFmt.id != null) {
+                                                String curMime = (lastAudioFormat != null && lastAudioFormat.sampleMimeType != null)
+                                                        ? lastAudioFormat.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                                                String newMime = (chosenFmt.sampleMimeType != null)
+                                                        ? chosenFmt.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                                                boolean needSwTrueHd = newMime.contains("true-hd") && "auto".equals(audioDecodeMode);
+                                                boolean prevSwTrueHd = forceNoTunnelForCurrentAudio;
+                                                forceNoTunnelForCurrentAudio = needSwTrueHd;
+                                                boolean curFfmpeg = curMime.contains("true-hd") || curMime.contains("dts") || curMime.contains("raw");
+                                                boolean newFfmpeg = newMime.contains("true-hd") || newMime.contains("dts") || newMime.contains("raw");
+                                                if (needSwTrueHd || prevSwTrueHd || curFfmpeg != newFfmpeg || !curMime.equals(newMime)) {
+                                                    reopened = true;
+                                                    reopenCurrentStreamInPlaceUi("AUDIO: " + item.label, chosenFmt.id);
+                                                }
+                                            }
+                                        }
+                                        if (!reopened) {
+                                            if (chosenFmt != null && chosenFmt.id != null) {
+                                                if (trackType == C.TRACK_TYPE_AUDIO) {
+                                                    activeBdAudioTrackId = chosenFmt.id;
+                                                } else if (trackType == C.TRACK_TYPE_TEXT) {
+                                                    activeBdSubTrackId = chosenFmt.id;
+                                                }
+                                            }
+                                            b.setTrackTypeDisabled(trackType, false);
+                                            b.setOverrideForType(new TrackSelectionOverride(tg, item.trackIndex));
+                                        }
                                     }
                                 }
-                                if (trackType == C.TRACK_TYPE_AUDIO) {
-                                    lastAudioFormat = null;
-                                    lastAtmosTag = "";
+                                if (!reopened) {
+                                    if (trackType == C.TRACK_TYPE_AUDIO) {
+                                        lastAudioFormat = null;
+                                        lastAtmosTag = "";
+                                    }
+                                    exoPlayer.setTrackSelectionParameters(b.build());
+                                    showTopPillUi((trackTab == 0 ? "AUDIO: " : "NAPISY: ") + item.label, 2800);
                                 }
-                                exoPlayer.setTrackSelectionParameters(b.build());
-                                showTopPillUi((trackTab == 0 ? "AUDIO: " : "NAPISY: ") + item.label, 2800);
                             }
                         }
                     }
@@ -15497,7 +16663,7 @@ public class TvExoController {
         }
 
         if (vodMode) {
-            long posMs = getPositionMs();
+            long posMs = (queuedSeekTargetMs >= 0L) ? queuedSeekTargetMs : getPositionMs();
             long durMs = getDurationMs();
             if (durMs <= 0L && ibNowDurSec > 0L) {
                 durMs = ibNowDurSec * 1000L;
@@ -15794,10 +16960,18 @@ public class TvExoController {
                         currentStreamHasDv = false;
                         currentStreamHasHdr10Plus = false;
                         currentStreamDvProfile = -1;
+                        afrWaitingForHdmi = false;
+                        afrSawHdmiUnplug = false;
+                        afrPendingResumeAction = null;
+                        uiHandler.removeCallbacks(afrResumeRunnable);
                         hdrPlaybackMode = "auto";
-                        audioDecodeMode = "auto";
+                        forceNoTunnelForCurrentAudio = false;
+                        audioErrBurstCount = 0;
+                        audioErrBurstStartMs = 0L;
                         pendingRestoreAudioId = null;
                         pendingRestoreSubId = null;
+                        activeBdAudioTrackId = null;
+                        activeBdSubTrackId = null;
                         vodTunnelFallbackUsed = false;
                         vodStallSinceMs = 0L;
                         vodLastProgressPosMs = -1L;
@@ -15853,7 +17027,8 @@ public class TvExoController {
                         lastStatus = "EXO: Łączenie...";
                         active = true;
 
-                        Runnable startPlayerTask = new Runnable() {
+                        final boolean isBdStart = (cleanUrl != null && cleanUrl.startsWith("e2bd://"));
+                        final Runnable launchExoNow = new Runnable() {
                             @Override
                             public void run() {
                                 if (reqGen != playbackGen || !active || !url.equals(currentUrl)) {
@@ -15864,6 +17039,13 @@ public class TvExoController {
                                             activity, reqGen, wantTunneled, authHeader, isE2iProxy, isDirectEnigmaDvb, isHls, cleanUrl);
                                     player.setVideoSurfaceView(videoView);
                                     player.setVolume(Math.max(0, Math.min(100, volume)) / 100.0f);
+                                    if (pendingSeekMs > 0L) {
+                                        long initSeekMs = pendingSeekMs;
+                                        pendingSeekMs = -1L;
+                                        player.seekTo(initSeekMs);
+                                        lastPosMs = initSeekMs;
+                                        Log.i(TAG, "Initial seekTo before prepare -> " + initSeekMs + "ms");
+                                    }
                                     player.prepare();
                                     player.play();
                                     Log.i(TAG, "playWithOptions: " + (wantTunneled ? "EXO TUNNELED" : "EXO HW")
@@ -15876,10 +17058,48 @@ public class TvExoController {
                                 }
                             }
                         };
+                        Runnable startPlayerTask = new Runnable() {
+                            @Override
+                            public void run() {
+                                if (reqGen != playbackGen || !active || !url.equals(currentUrl)) {
+                                    return;
+                                }
+                                // Pre-AFR dla Blu-ray: przełącz Display.Mode na FPS z .mpls ZANIM ExoPlayer otworzy AudioTrack
+                                // (eliminuje błąd AudioTrack write failed: -6 oraz zrzucanie passthrough na FFmpeg PCM).
+                                if (isBdStart && fullscreen && !"off".equals(afrMode) && autoRefreshRate) {
+                                    BlurayDiscInspector.BdPlaylistPlan prePlan = BlurayDiscInspector.resolvePlaylistForPlayback(cleanUrl);
+                                    if (prePlan != null && prePlan.fps > 1.0) {
+                                        float preFps = (float) prePlan.fps;
+                                        float preHz = "force_50hz".equals(afrMode) ? 50.0f
+                                                : ((preFps >= 48.0f && preFps <= 52.0f) || (preFps >= 24.5f && preFps <= 25.5f) ? 50.0f
+                                                : ((preFps >= 58.0f && preFps <= 61.0f) || (preFps >= 29.5f && preFps <= 30.5f) ? 60.0f
+                                                : ((preFps >= 23.5f && preFps <= 24.2f) ? preFps : 0f)));
+                                        Display.Mode preBest = findTargetDisplayMode(activity, preHz);
+                                        if (preBest != null && preBest.getModeId() != appliedDisplayModeId) {
+                                            String hzTxt = (Math.abs(preBest.getRefreshRate() - Math.rint(preBest.getRefreshRate())) < 0.08f)
+                                                    ? (Math.round(preBest.getRefreshRate()) + " Hz")
+                                                    : String.format(Locale.US, "%.2f Hz", preBest.getRefreshRate());
+                                            lastStatus = "EXO: AFR " + hzTxt + "...";
+                                            showTopPillUi("AFR: przełączam HDMI na " + hzTxt + "...", 2400);
+                                            triggerSafeAfrModeSwitchUi(activity, reqGen,
+                                                    preBest.getModeId(), preBest.getRefreshRate(),
+                                                    preBest.getPhysicalWidth(), preBest.getPhysicalHeight(),
+                                                    preFps, launchExoNow);
+                                            return;
+                                        }
+                                    }
+                                }
+                                launchExoNow.run();
+                            }
+                        };
                         if (needProxySettle) {
                             uiHandler.postDelayed(startPlayerTask, 280L);
                         } else if (needTunerSettle) {
                             uiHandler.postDelayed(startPlayerTask, 180L);
+                        } else if (isBdStart) {
+                            // 45 ms okno pozwala przechwycić natychmiastowe seekToMs() (rozdział / wznowienie)
+                            // przed wywołaniem prepare(), dzięki czemu ConcatenatingMediaSource2 nie otwiera segmentu 0.
+                            uiHandler.postDelayed(startPlayerTask, 45L);
                         } else {
                             startPlayerTask.run();
                         }
@@ -16088,6 +17308,10 @@ public class TvExoController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                afrWaitingForHdmi = false;
+                afrSawHdmiUnplug = false;
+                afrPendingResumeAction = null;
+                uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
@@ -16135,9 +17359,13 @@ public class TvExoController {
                 currentStreamHasHdr10Plus = false;
                 currentStreamDvProfile = -1;
                 hdrPlaybackMode = "auto";
-                audioDecodeMode = "auto";
+                forceNoTunnelForCurrentAudio = false;
+                audioErrBurstCount = 0;
+                audioErrBurstStartMs = 0L;
                 pendingRestoreAudioId = null;
                 pendingRestoreSubId = null;
+                activeBdAudioTrackId = null;
+                activeBdSubTrackId = null;
                 vodTunnelFallbackUsed = false;
                 sniffedBt2020 = false;
                 mediaFormatHdrTag = "";
@@ -16160,6 +17388,10 @@ public class TvExoController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                afrWaitingForHdmi = false;
+                afrSawHdmiUnplug = false;
+                afrPendingResumeAction = null;
+                uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
@@ -16211,9 +17443,13 @@ public class TvExoController {
                 currentStreamHasHdr10Plus = false;
                 currentStreamDvProfile = -1;
                 hdrPlaybackMode = "auto";
-                audioDecodeMode = "auto";
+                forceNoTunnelForCurrentAudio = false;
+                audioErrBurstCount = 0;
+                audioErrBurstStartMs = 0L;
                 pendingRestoreAudioId = null;
                 pendingRestoreSubId = null;
+                activeBdAudioTrackId = null;
+                activeBdSubTrackId = null;
                 vodTunnelFallbackUsed = false;
                 sniffedBt2020 = false;
                 mediaFormatHdrTag = "";
@@ -16230,6 +17466,10 @@ public class TvExoController {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                afrWaitingForHdmi = false;
+                afrSawHdmiUnplug = false;
+                afrPendingResumeAction = null;
+                uiHandler.removeCallbacks(afrResumeRunnable);
                 uiHandler.removeCallbacks(hideInfobarRunnable);
                 uiHandler.removeCallbacks(infobarTickRunnable);
                 uiHandler.removeCallbacks(hideTopPillRunnable);
@@ -16342,6 +17582,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -16490,9 +17731,9 @@ public class NfsV3Client {
         }
     }
 
-    private static class LookupResult {
-        final byte[] fh;
-        final Fattr3 attr;
+    public static class LookupResult {
+        public final byte[] fh;
+        public final Fattr3 attr;
 
         LookupResult(byte[] fh, Fattr3 attr) {
             this.fh = fh;
@@ -17981,6 +19222,163 @@ public class NfsV3Client {
         }
     }
 
+    // Persistent single-TCP random-access session for UDF 2.50 (.iso) & BDMV (.mpls/.clpi) inspection
+    public static class NfsRandomSession {
+        public final String host;
+        public final int requestedNfsPort;
+        public final String exportPath;
+        public final int uid;
+        public final int gid;
+        private MountInfo mountInfo;
+        private final RpcTcpConn conn = new RpcTcpConn();
+        private final HashMap<String, LookupResult> pathCache = new HashMap<String, LookupResult>();
+        private boolean closed = false;
+
+        private NfsRandomSession(String host, int requestedNfsPort, String exportPath, int uid, int gid) {
+            this.host = host.trim();
+            this.requestedNfsPort = requestedNfsPort;
+            this.exportPath = normalizeExportPath(exportPath);
+            this.uid = uid;
+            this.gid = gid;
+        }
+
+        public static NfsRandomSession open(String host, int nfsPort, String exportPath, int uid, int gid) throws NfsException {
+            NfsRandomSession s = new NfsRandomSession(host, nfsPort, exportPath, uid, gid);
+            s.connectInternal(false);
+            return s;
+        }
+
+        private void connectInternal(boolean forceRemount) throws NfsException {
+            conn.close();
+            pathCache.clear();
+            this.mountInfo = ensureMounted(host, requestedNfsPort, exportPath, uid, gid, forceRemount);
+            conn.connect(host, mountInfo.nfsPort, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+            Fattr3 rootAttr = nfsGetAttr(conn, mountInfo.rootFh, uid, gid);
+            pathCache.put("", new LookupResult(mountInfo.rootFh, rootAttr));
+        }
+
+        public int getReadChunkSize() {
+            return (mountInfo != null && mountInfo.readChunk > 0) ? mountInfo.readChunk : 65536;
+        }
+
+        public synchronized LookupResult lookup(String relPath) throws NfsException {
+            if (closed) throw new NfsException("CLOSED", "Sesja NFS została zamknięta.");
+            String norm = normalizeRelPath(relPath);
+            LookupResult cached = pathCache.get(norm);
+            if (cached != null) return cached;
+            try {
+                return lookupCachedInternal(norm);
+            } catch (NfsException e) {
+                if ("STALE".equals(e.code) || "CONN".equals(e.code) || "TIMEOUT".equals(e.code)) {
+                    connectInternal("STALE".equals(e.code));
+                    return lookupCachedInternal(norm);
+                }
+                throw e;
+            }
+        }
+
+        private LookupResult lookupCachedInternal(String norm) throws NfsException {
+            if (norm.isEmpty()) {
+                LookupResult root = pathCache.get("");
+                if (root != null) return root;
+                Fattr3 attr = nfsGetAttr(conn, mountInfo.rootFh, uid, gid);
+                root = new LookupResult(mountInfo.rootFh, attr);
+                pathCache.put("", root);
+                return root;
+            }
+            String[] parts = norm.split("/");
+            StringBuilder curKey = new StringBuilder();
+            byte[] curFh = mountInfo.rootFh;
+            LookupResult curRes = pathCache.get("");
+            for (int i = 0; i < parts.length; i++) {
+                String seg = parts[i];
+                if (seg == null || seg.isEmpty() || ".".equals(seg)) continue;
+                if (curKey.length() > 0) curKey.append('/');
+                curKey.append(seg);
+                String k = curKey.toString();
+                LookupResult hit = pathCache.get(k);
+                if (hit != null) {
+                    curRes = hit;
+                    curFh = hit.fh;
+                } else {
+                    curRes = nfsLookupSegment(conn, curFh, seg, uid, gid);
+                    pathCache.put(k, curRes);
+                    curFh = curRes.fh;
+                }
+            }
+            return curRes;
+        }
+
+        public synchronized List<DirEntry> listDir(String relPath) throws NfsException {
+            if (closed) throw new NfsException("CLOSED", "Sesja NFS została zamknięta.");
+            LookupResult lr = lookup(relPath);
+            if (lr.attr != null && lr.attr.type != NF3DIR) {
+                throw new NfsException("NOTDIR", "Ścieżka nie jest katalogiem: " + relPath);
+            }
+            try {
+                return readDirEntries(conn, lr.fh, uid, gid);
+            } catch (NfsException e) {
+                if ("STALE".equals(e.code) || "CONN".equals(e.code) || "TIMEOUT".equals(e.code)) {
+                    connectInternal("STALE".equals(e.code));
+                    lr = lookup(relPath);
+                    return readDirEntries(conn, lr.fh, uid, gid);
+                }
+                throw e;
+            }
+        }
+
+        public synchronized byte[] readRange(byte[] fh, long offset, int length) throws NfsException {
+            if (closed) throw new NfsException("CLOSED", "Sesja NFS została zamknięta.");
+            if (length <= 0) return new byte[0];
+            byte[] out = new byte[length];
+            int filled = 0;
+            int stepCap = Math.max(32768, Math.min(262144, getReadChunkSize()));
+            while (filled < length) {
+                int want = Math.min(length - filled, stepCap);
+                XdrWriter w = new XdrWriter(84);
+                w.writeOpaque(fh);
+                w.writeLong(offset + (long) filled);
+                w.writeInt(want);
+                XdrReader r = conn.call(PROG_NFS, VERS_NFS3, NFSPROC3_READ, uid, gid, w.toByteArray());
+                int st = r.readInt();
+                readPostOpAttr(r);
+                if (st != NFS3_OK) {
+                    String code = (st == NFS3ERR_STALE) ? "STALE" : (st == NFS3ERR_ACCES ? "ACCES" : "NFS_ERR");
+                    throw new NfsException(code, mapNfsStatusMessage(st, "READ"));
+                }
+                r.readInt(); // count
+                boolean eof = r.readBool();
+                int[] slice = r.readOpaqueSlice();
+                int got = Math.min(slice[1], length - filled);
+                if (got > 0) {
+                    System.arraycopy(r.getBackingArray(), slice[0], out, filled, got);
+                    filled += got;
+                }
+                if (eof || got == 0) {
+                    break;
+                }
+            }
+            return (filled == length) ? out : Arrays.copyOf(out, filled);
+        }
+
+        public synchronized byte[] readSmallFile(String relPath, int maxBytes) throws NfsException {
+            LookupResult lr = lookup(relPath);
+            if (lr.attr != null && lr.attr.type != NF3REG) {
+                throw new NfsException("ISDIR", "Ścieżka nie jest plikiem: " + relPath);
+            }
+            long sz = (lr.attr != null && lr.attr.size >= 0L) ? lr.attr.size : (long) maxBytes;
+            int toRead = (int) Math.min(sz, (long) Math.max(0, maxBytes));
+            if (toRead <= 0) return new byte[0];
+            return readRange(lr.fh, 0L, toRead);
+        }
+
+        public synchronized void close() {
+            closed = true;
+            pathCache.clear();
+            conn.close();
+        }
+    }
+
     public static NfsFileStream openFile(String e2nfsUrl, long startOffset) throws NfsException {
         ParsedNfsUri parsed = parseNfsUri(e2nfsUrl);
         NfsFileStream stream = new NfsFileStream(parsed);
@@ -17989,6 +19387,4203 @@ public class NfsV3Client {
     }
 }
 '''
+
+BLURAY_DISC_INSPECTOR_JAVA = r"""package org.kivy.android;
+
+import android.net.Uri;
+import android.os.SystemClock;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Enigma2 TV v3.5 (Faza 1 + Faza 2):
+ * Natywny parser obrazów Blu-ray ISO (ECMA-167 / UDF 2.50 & 2.60 z Metadata Partition Type 2)
+ * oraz katalogów BDMV (.mpls / .clpi / index.bdmv / EP_map / bdmt_*.xml) nad NfsV3Client,
+ * wraz z rejestrem sesji odtwarzania (e2bd://<discId>/<mplsName>) dla Media3 i LibVLC.
+ */
+public class BlurayDiscInspector {
+    private static final String TAG = "BlurayInspector";
+    private static final int UDF_SECTOR = 2048;
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+    private static final Charset LATIN1 = Charset.forName("ISO-8859-1");
+
+    // === WSPÓLNE STRUKTURY EKSTENTÓW I SESJI ODTWARZANIA (FAZA 2) ===
+    public static class BdExtent {
+        public final long offset;
+        public final long length;
+        public final String relPath; // niepuste dla NfsBdmvStorage, null dla IsoUdf250Storage
+
+        public BdExtent(long offset, long length, String relPath) {
+            this.offset = offset;
+            this.length = length;
+            this.relPath = relPath;
+        }
+    }
+
+    public static class BdStnMeta {
+        public final int pid;
+        public final int kind; // 0=video, 1=audio, 2=pg, 5=sec_video, 7=dv
+        public final int codingType;
+        public final String codec;
+        public final String lang;
+        public final String channels;
+        public final String sampleRate;
+        public final int stnIndex;
+        public final boolean showIndexPrefix;
+
+        public BdStnMeta(int pid, int kind, int codingType, String codec, String lang, String channels, String sampleRate,
+                         int stnIndex, boolean showIndexPrefix) {
+            this.pid = pid;
+            this.kind = kind;
+            this.codingType = codingType;
+            this.codec = codec != null ? codec : "";
+            this.lang = lang != null ? lang : "";
+            this.channels = channels != null ? channels : "";
+            this.sampleRate = sampleRate != null ? sampleRate : "";
+            this.stnIndex = stnIndex;
+            this.showIndexPrefix = showIndexPrefix;
+        }
+    }
+
+    public static class BdSegmentPlan {
+        public final String clipName;
+        public final String nfsRelPath; // ISO: ścieżka pliku .iso; BDMV: dokładna ścieżka BDMV/STREAM/xxxxx.m2ts
+        public final List<BdExtent> extents;
+        public final long clipFileSize;
+        public final long inTime45k;
+        public final long outTime45k;
+        public final long durationMs;
+        public final long winStartRaw;
+        public final long winEndRaw;
+        public final boolean useFullFile;
+        public final long clipStartUs;
+        public final long clipEndUs;
+        public final long basePts45k;
+        public final long[] epPtsUs;
+        public final long[] epTsPos;
+
+        public BdSegmentPlan(String clipName, String nfsRelPath, List<BdExtent> extents, long clipFileSize,
+                             long inTime45k, long outTime45k, long durationMs,
+                             long winStartRaw, long winEndRaw, boolean useFullFile,
+                             long clipStartUs, long clipEndUs,
+                             long basePts45k, long[] epPtsUs, long[] epTsPos) {
+            this.clipName = clipName;
+            this.nfsRelPath = nfsRelPath;
+            this.extents = extents;
+            this.clipFileSize = clipFileSize;
+            this.inTime45k = inTime45k;
+            this.outTime45k = outTime45k;
+            this.durationMs = durationMs;
+            this.winStartRaw = winStartRaw;
+            this.winEndRaw = winEndRaw;
+            this.useFullFile = useFullFile;
+            this.clipStartUs = clipStartUs;
+            this.clipEndUs = clipEndUs;
+            this.basePts45k = basePts45k;
+            this.epPtsUs = epPtsUs;
+            this.epTsPos = epTsPos;
+        }
+    }
+
+    public static class BdChapterInfo {
+        public final int index;
+        public final long startMs;
+        public final long durationMs;
+
+        public BdChapterInfo(int index, long startMs, long durationMs) {
+            this.index = index;
+            this.startMs = startMs;
+            this.durationMs = durationMs;
+        }
+    }
+
+    public static class BdPlaylistPlan {
+        public final String discId;
+        public final String host;
+        public final int nfsPort;
+        public final String exportPath;
+        public final String discRelPath;
+        public final boolean isIso;
+        public final int uid;
+        public final int gid;
+        public final String discTitle;
+        public final String mplsName;
+        public final long totalDurationMs;
+        public final boolean hasDv;
+        public final String hdrSummary;
+        public final String videoFormat;
+        public final String videoCodec;
+        public final double fps;
+        public final List<BdSegmentPlan> segments;
+        public final Map<Integer, BdStnMeta> stnByPid;
+        public final List<BdStnMeta> audioStnList;
+        public final List<BdStnMeta> subStnList;
+        public final List<BdChapterInfo> chapters;
+
+        public BdPlaylistPlan(String discId, String host, int nfsPort, String exportPath, String discRelPath,
+                              boolean isIso, int uid, int gid, String discTitle, String mplsName,
+                              long totalDurationMs, boolean hasDv, String hdrSummary,
+                              String videoFormat, String videoCodec, double fps,
+                              List<BdSegmentPlan> segments, Map<Integer, BdStnMeta> stnByPid,
+                              List<BdStnMeta> audioStnList, List<BdStnMeta> subStnList,
+                              List<BdChapterInfo> chapters) {
+            this.discId = discId;
+            this.host = host;
+            this.nfsPort = nfsPort;
+            this.exportPath = exportPath;
+            this.discRelPath = discRelPath;
+            this.isIso = isIso;
+            this.uid = uid;
+            this.gid = gid;
+            this.discTitle = discTitle;
+            this.mplsName = mplsName;
+            this.totalDurationMs = totalDurationMs;
+            this.hasDv = hasDv;
+            this.hdrSummary = hdrSummary;
+            this.videoFormat = videoFormat;
+            this.videoCodec = videoCodec;
+            this.fps = fps;
+            this.segments = segments;
+            this.stnByPid = stnByPid;
+            this.audioStnList = audioStnList;
+            this.subStnList = subStnList;
+            this.chapters = chapters;
+        }
+    }
+
+    private static class BdDiscSession {
+        final String discId;
+        final Map<String, BdPlaylistPlan> playlists = new HashMap<String, BdPlaylistPlan>();
+
+        BdDiscSession(String discId) {
+            this.discId = discId;
+        }
+    }
+
+    private static final Object sessionLock = new Object();
+    private static final AtomicInteger sessionSeq = new AtomicInteger(1);
+    private static final LinkedHashMap<String, BdDiscSession> sessionCache =
+            new LinkedHashMap<String, BdDiscSession>(12, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, BdDiscSession> eldest) {
+                    return size() > 8;
+                }
+            };
+
+    public static BdPlaylistPlan resolvePlaylistForPlayback(String e2bdUrl) {
+        if (e2bdUrl == null || (!e2bdUrl.startsWith("e2bd://") && !e2bdUrl.startsWith("e2bdseg://"))) {
+            return null;
+        }
+        try {
+            Uri uri = Uri.parse(e2bdUrl);
+            String discId = uri.getHost();
+            List<String> segs = uri.getPathSegments();
+            if (discId == null || discId.isEmpty() || segs == null || segs.isEmpty()) {
+                return null;
+            }
+            String mplsName = segs.get(0);
+            synchronized (sessionLock) {
+                BdDiscSession sess = sessionCache.get(discId);
+                if (sess == null) return null;
+                BdPlaylistPlan plan = sess.playlists.get(mplsName);
+                if (plan == null) {
+                    plan = sess.playlists.get(mplsName.toLowerCase(Locale.ROOT));
+                }
+                return plan;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "resolvePlaylistForPlayback failed: " + e2bdUrl, t);
+            return null;
+        }
+    }
+
+    public static BdSegmentPlan resolveSegmentForPlayback(String e2bdSegUrl) {
+        if (e2bdSegUrl == null || !e2bdSegUrl.startsWith("e2bdseg://")) {
+            return null;
+        }
+        try {
+            Uri uri = Uri.parse(e2bdSegUrl);
+            List<String> segs = uri.getPathSegments();
+            if (segs == null || segs.size() < 2) return null;
+            int idx = Integer.parseInt(segs.get(1));
+            BdPlaylistPlan plan = resolvePlaylistForPlayback(e2bdSegUrl);
+            if (plan == null || idx < 0 || idx >= plan.segments.size()) return null;
+            return plan.segments.get(idx);
+        } catch (Throwable t) {
+            Log.w(TAG, "resolveSegmentForPlayback failed: " + e2bdSegUrl, t);
+            return null;
+        }
+    }
+
+    public interface BdStorage {
+        boolean isIso();
+        long getDiscTotalBytes();
+        String getVolumeLabel();
+        String getStorageDiag();
+        List<String> listDir(String relPath) throws IOException;
+        byte[] readSmallFile(String relPath, int maxBytes) throws IOException;
+        long getFileSize(String relPath) throws IOException;
+        List<BdExtent> resolveFileExtents(String relPath) throws IOException;
+        void close();
+    }
+
+    // === POMOCNICZE ODCZYTY LITTLE-ENDIAN (UDF) I BIG-ENDIAN (BDMV) ===
+    private static int u8(byte[] b, int o) {
+        return b[o] & 0xFF;
+    }
+
+    private static int u16le(byte[] b, int o) {
+        return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8);
+    }
+
+    private static long u32le(byte[] b, int o) {
+        return ((long) (b[o] & 0xFF))
+                | (((long) (b[o + 1] & 0xFF)) << 8)
+                | (((long) (b[o + 2] & 0xFF)) << 16)
+                | (((long) (b[o + 3] & 0xFF)) << 24);
+    }
+
+    private static long u64le(byte[] b, int o) {
+        return u32le(b, o) | (u32le(b, o + 4) << 32);
+    }
+
+    private static int u16be(byte[] b, int o) {
+        return ((b[o] & 0xFF) << 8) | (b[o + 1] & 0xFF);
+    }
+
+    private static long u32be(byte[] b, int o) {
+        return (((long) (b[o] & 0xFF)) << 24)
+                | (((long) (b[o + 1] & 0xFF)) << 16)
+                | (((long) (b[o + 2] & 0xFF)) << 8)
+                | ((long) (b[o + 3] & 0xFF));
+    }
+
+    private static String ascii(byte[] b, int o, int len) {
+        if (b == null || o < 0 || o + len > b.length || len <= 0) return "";
+        return new String(b, o, len, LATIN1);
+    }
+
+    private static boolean checkUdfTagChecksum(byte[] b, int o) {
+        if (b == null || o + 16 > b.length) return false;
+        int sum = 0;
+        for (int i = 0; i < 16; i++) {
+            if (i == 4) continue;
+            sum += (b[o + i] & 0xFF);
+        }
+        return (sum & 0xFF) == (b[o + 4] & 0xFF);
+    }
+
+    private static String decodeOstaCs0(byte[] b, int off, int len) {
+        if (b == null || len <= 0 || off < 0 || off + len > b.length) return "";
+        int compId = b[off] & 0xFF;
+        if (compId == 8) {
+            int end = off + len;
+            while (end > off + 1 && b[end - 1] == 0) end--;
+            return new String(b, off + 1, end - (off + 1), LATIN1).trim();
+        } else if (compId == 16) {
+            StringBuilder sb = new StringBuilder((len - 1) / 2);
+            for (int i = off + 1; i + 1 < off + len; i += 2) {
+                char c = (char) (((b[i] & 0xFF) << 8) | (b[i + 1] & 0xFF));
+                if (c == 0) break;
+                sb.append(c);
+            }
+            return sb.toString().trim();
+        }
+        return new String(b, off, len, UTF8).replace("\u0000", "").trim();
+    }
+
+    private static String decodeOstaDstring(byte[] b, int off, int fieldLen) {
+        if (b == null || fieldLen <= 1 || off + fieldLen > b.length) return "";
+        int actualLen = b[off + fieldLen - 1] & 0xFF;
+        if (actualLen <= 0 || actualLen > fieldLen - 1) return "";
+        return decodeOstaCs0(b, off, actualLen);
+    }
+
+    private static List<BdExtent> coalesceExtents(List<BdExtent> raw) {
+        List<BdExtent> out = new ArrayList<BdExtent>();
+        if (raw == null) return out;
+        for (BdExtent e : raw) {
+            if (e == null || e.length <= 0L) continue;
+            if (!out.isEmpty()) {
+                BdExtent prev = out.get(out.size() - 1);
+                boolean samePath = (prev.relPath == null && e.relPath == null)
+                        || (prev.relPath != null && prev.relPath.equals(e.relPath));
+                if (samePath && prev.offset + prev.length == e.offset) {
+                    out.set(out.size() - 1, new BdExtent(prev.offset, prev.length + e.length, prev.relPath));
+                    continue;
+                }
+            }
+            out.add(e);
+        }
+        return out;
+    }
+
+    // =========================================================================
+    // 1. NfsBdmvStorage — bezpośredni odczyt katalogu BDMV po NFSv3
+    // =========================================================================
+    public static class NfsBdmvStorage implements BdStorage {
+        private final NfsV3Client.NfsRandomSession session;
+        private final String baseRelPath;
+        private final String volumeLabel;
+        private final HashMap<String, Map<String, String>> dirNameMapCache = new HashMap<String, Map<String, String>>();
+        private final HashMap<String, List<String>> dirListCache = new HashMap<String, List<String>>();
+
+        public NfsBdmvStorage(NfsV3Client.NfsRandomSession session, String folderRelPath) throws IOException {
+            this.session = session;
+            String norm = folderRelPath == null ? "" : folderRelPath.trim().replace('\\', '/');
+            while (norm.startsWith("/")) norm = norm.substring(1);
+            while (norm.endsWith("/")) norm = norm.substring(0, norm.length() - 1);
+            if (norm.equalsIgnoreCase("BDMV") || norm.toUpperCase(Locale.ROOT).endsWith("/BDMV")) {
+                int slash = norm.lastIndexOf('/');
+                this.baseRelPath = (slash >= 0) ? norm.substring(0, slash) : "";
+            } else {
+                this.baseRelPath = norm;
+            }
+            int slash = this.baseRelPath.lastIndexOf('/');
+            this.volumeLabel = (slash >= 0) ? this.baseRelPath.substring(slash + 1) : this.baseRelPath;
+        }
+
+        private String resolveCaseInsensitivePath(String relPath) throws IOException {
+            String clean = relPath == null ? "" : relPath.trim().replace('\\', '/');
+            while (clean.startsWith("/")) clean = clean.substring(1);
+            while (clean.endsWith("/")) clean = clean.substring(0, clean.length() - 1);
+            if (clean.isEmpty()) return baseRelPath;
+            String[] segs = clean.split("/");
+            String cur = baseRelPath;
+            for (int i = 0; i < segs.length; i++) {
+                String seg = segs[i];
+                if (seg.isEmpty() || ".".equals(seg)) continue;
+                Map<String, String> cmap = getDirCaseMap(cur);
+                String exact = cmap.get(seg.toUpperCase(Locale.ROOT));
+                if (exact == null) {
+                    throw new IOException("Nie znaleziono w BDMV: " + relPath);
+                }
+                cur = cur.isEmpty() ? exact : (cur + "/" + exact);
+            }
+            return cur;
+        }
+
+        private Map<String, String> getDirCaseMap(String nfsDirPath) throws IOException {
+            Map<String, String> hit = dirNameMapCache.get(nfsDirPath);
+            if (hit != null) return hit;
+            List<NfsV3Client.DirEntry> entries = session.listDir(nfsDirPath);
+            Map<String, String> cmap = new HashMap<String, String>();
+            List<String> names = new ArrayList<String>(entries.size());
+            for (NfsV3Client.DirEntry e : entries) {
+                if (e == null || e.name == null) continue;
+                cmap.put(e.name.toUpperCase(Locale.ROOT), e.name);
+                names.add(e.name);
+            }
+            dirNameMapCache.put(nfsDirPath, cmap);
+            dirListCache.put(nfsDirPath, names);
+            return cmap;
+        }
+
+        @Override
+        public boolean isIso() {
+            return false;
+        }
+
+        @Override
+        public long getDiscTotalBytes() {
+            return 0L;
+        }
+
+        @Override
+        public String getVolumeLabel() {
+            return volumeLabel;
+        }
+
+        @Override
+        public String getStorageDiag() {
+            return "BDMV/NFSv3 base=" + (baseRelPath.isEmpty() ? "/" : baseRelPath);
+        }
+
+        @Override
+        public List<String> listDir(String relPath) throws IOException {
+            String full = resolveCaseInsensitivePath(relPath);
+            getDirCaseMap(full);
+            List<String> list = dirListCache.get(full);
+            return (list != null) ? new ArrayList<String>(list) : Collections.<String>emptyList();
+        }
+
+        @Override
+        public byte[] readSmallFile(String relPath, int maxBytes) throws IOException {
+            String full = resolveCaseInsensitivePath(relPath);
+            return session.readSmallFile(full, maxBytes);
+        }
+
+        @Override
+        public long getFileSize(String relPath) throws IOException {
+            String full = resolveCaseInsensitivePath(relPath);
+            NfsV3Client.LookupResult lr = session.lookup(full);
+            return (lr != null && lr.attr != null) ? lr.attr.size : 0L;
+        }
+
+        @Override
+        public List<BdExtent> resolveFileExtents(String relPath) throws IOException {
+            String full = resolveCaseInsensitivePath(relPath);
+            NfsV3Client.LookupResult lr = session.lookup(full);
+            long sz = (lr != null && lr.attr != null) ? lr.attr.size : 0L;
+            List<BdExtent> out = new ArrayList<BdExtent>(1);
+            if (sz > 0L) {
+                out.add(new BdExtent(0L, sz, full));
+            }
+            return out;
+        }
+
+        @Override
+        public void close() {
+            session.close();
+        }
+    }
+
+    // =========================================================================
+    // 2. IsoUdf250Storage — czysty parser ECMA-167 / UDF 2.50 & 2.60 nad NFSv3
+    // =========================================================================
+    public static class IsoUdf250Storage implements BdStorage {
+        private static class PhysPartition {
+            final int partNum;
+            final long startSector;
+            final long lengthSectors;
+
+            PhysPartition(int partNum, long startSector, long lengthSectors) {
+                this.partNum = partNum;
+                this.startSector = startSector;
+                this.lengthSectors = lengthSectors;
+            }
+        }
+
+        private static class PartMap {
+            final int type;
+            final int partNum;
+            final long metaFileLoc;
+            final long metaMirrorLoc;
+            List<BdExtent> metaExtents;
+
+            PartMap(int type, int partNum, long metaFileLoc, long metaMirrorLoc) {
+                this.type = type;
+                this.partNum = partNum;
+                this.metaFileLoc = metaFileLoc;
+                this.metaMirrorLoc = metaMirrorLoc;
+            }
+        }
+
+        private static class UdfIcbRef {
+            final int partRef;
+            final long lbn;
+
+            UdfIcbRef(int partRef, long lbn) {
+                this.partRef = partRef;
+                this.lbn = lbn;
+            }
+        }
+
+        private static class UdfEntry {
+            final String name;
+            final boolean isDir;
+            final UdfIcbRef icb;
+
+            UdfEntry(String name, boolean isDir, UdfIcbRef icb) {
+                this.name = name;
+                this.isDir = isDir;
+                this.icb = icb;
+            }
+        }
+
+        private static class UdfParsedNode {
+            final int fileType;
+            final long infoLen;
+            final byte[] inlineData;
+            final List<BdExtent> extents;
+
+            UdfParsedNode(int fileType, long infoLen, byte[] inlineData, List<BdExtent> extents) {
+                this.fileType = fileType;
+                this.infoLen = infoLen;
+                this.inlineData = inlineData;
+                this.extents = extents;
+            }
+        }
+
+        private final NfsV3Client.NfsRandomSession session;
+        private final byte[] isoFh;
+        private final long isoSize;
+        private final long totalSectors;
+
+        private static final int CACHE_CHUNK_BYTES = 32768;
+        private final LinkedHashMap<Long, byte[]> chunkCache = new LinkedHashMap<Long, byte[]>(24, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, byte[]> eldest) {
+                return size() > 24;
+            }
+        };
+
+        private int blockSize = UDF_SECTOR;
+        private String volumeLabel = "";
+        private String udfVersionInfo = "UDF";
+        private final HashMap<Integer, PhysPartition> physPartitions = new HashMap<Integer, PhysPartition>();
+        private final List<PartMap> partMaps = new ArrayList<PartMap>();
+        private UdfIcbRef rootDirIcb;
+        private final HashMap<String, List<UdfEntry>> dirCache = new HashMap<String, List<UdfEntry>>();
+        private final HashMap<String, UdfEntry> entryCache = new HashMap<String, UdfEntry>();
+        private final HashMap<String, UdfParsedNode> nodeCache = new HashMap<String, UdfParsedNode>();
+        private int nfsReadCalls = 0;
+
+        public IsoUdf250Storage(NfsV3Client.NfsRandomSession session, String isoRelPath) throws IOException {
+            this.session = session;
+            NfsV3Client.LookupResult lr = session.lookup(isoRelPath);
+            if (lr == null || lr.fh == null || lr.attr == null || lr.attr.type != NfsV3Client.NF3REG) {
+                throw new IOException("Plik ISO nie istnieje lub nie jest zwykłym plikiem: " + isoRelPath);
+            }
+            this.isoFh = lr.fh;
+            this.isoSize = lr.attr.size;
+            this.totalSectors = this.isoSize / UDF_SECTOR;
+            if (this.isoSize < 600L * 1024L) {
+                throw new IOException("Plik ISO jest zbyt mały (" + this.isoSize + " B).");
+            }
+            mountUdf();
+        }
+
+        private byte[] readIsoBytes(long byteOffset, int length) throws IOException {
+            if (length <= 0 || byteOffset < 0L || byteOffset >= isoSize) return new byte[0];
+            int toRead = (int) Math.min((long) length, isoSize - byteOffset);
+            byte[] out = new byte[toRead];
+            int copied = 0;
+            while (copied < toRead) {
+                long curOff = byteOffset + copied;
+                long chunkIdx = curOff / CACHE_CHUNK_BYTES;
+                int inChunk = (int) (curOff % CACHE_CHUNK_BYTES);
+                byte[] chunk = chunkCache.get(chunkIdx);
+                if (chunk == null) {
+                    long fetchOff = chunkIdx * CACHE_CHUNK_BYTES;
+                    int fetchLen = (int) Math.min((long) CACHE_CHUNK_BYTES, isoSize - fetchOff);
+                    chunk = session.readRange(isoFh, fetchOff, fetchLen);
+                    nfsReadCalls++;
+                    chunkCache.put(chunkIdx, chunk);
+                }
+                if (inChunk >= chunk.length) break;
+                int take = Math.min(toRead - copied, chunk.length - inChunk);
+                System.arraycopy(chunk, inChunk, out, copied, take);
+                copied += take;
+            }
+            return (copied == toRead) ? out : Arrays.copyOf(out, copied);
+        }
+
+        private byte[] readSector(long sectorIdx) throws IOException {
+            return readIsoBytes(sectorIdx * UDF_SECTOR, UDF_SECTOR);
+        }
+
+        private long physPartStartBytes(int partNum) throws IOException {
+            PhysPartition pp = physPartitions.get(partNum);
+            if (pp == null) {
+                if (physPartitions.size() == 1) {
+                    pp = physPartitions.values().iterator().next();
+                } else {
+                    throw new IOException("UDF: nieznany numer partycji fizycznej: " + partNum);
+                }
+            }
+            return pp.startSector * (long) blockSize;
+        }
+
+        private List<BdExtent> mapPartitionSpanToIsoExtents(int partRef, long lbn, long byteLen) throws IOException {
+            if (partRef < 0 || partRef >= partMaps.size()) {
+                throw new IOException("UDF: błędny indeks mapy partycji partRef=" + partRef);
+            }
+            PartMap pm = partMaps.get(partRef);
+            if (pm.type == 1) {
+                long base = physPartStartBytes(pm.partNum);
+                List<BdExtent> out = new ArrayList<BdExtent>(1);
+                out.add(new BdExtent(base + lbn * (long) blockSize, byteLen, null));
+                return out;
+            }
+            if (pm.type == 2) {
+                if (pm.metaExtents == null || pm.metaExtents.isEmpty()) {
+                    throw new IOException("UDF: nie rozwiązano ekstentów partycji metadanych (Type 2).");
+                }
+                long logicalStart = lbn * (long) blockSize;
+                long remaining = byteLen;
+                long cursor = 0L;
+                List<BdExtent> out = new ArrayList<BdExtent>();
+                for (BdExtent me : pm.metaExtents) {
+                    long meEnd = cursor + me.length;
+                    if (meEnd > logicalStart && remaining > 0L) {
+                        long skip = Math.max(0L, logicalStart - cursor);
+                        long take = Math.min(remaining, me.length - skip);
+                        out.add(new BdExtent(me.offset + skip, take, null));
+                        remaining -= take;
+                        logicalStart += take;
+                    }
+                    cursor = meEnd;
+                    if (remaining <= 0L) break;
+                }
+                if (remaining > 0L) {
+                    throw new IOException("UDF: wyjście poza obszar partycji metadanych (brakuje " + remaining + " B).");
+                }
+                return coalesceExtents(out);
+            }
+            throw new IOException("UDF: nieobsługiwany typ mapy partycji: " + pm.type);
+        }
+
+        private byte[] readFromPartition(int partRef, long lbn, int byteLen) throws IOException {
+            List<BdExtent> exts = mapPartitionSpanToIsoExtents(partRef, lbn, (long) byteLen);
+            return readFromExtents(exts, byteLen);
+        }
+
+        private byte[] readFromExtents(List<BdExtent> exts, int maxBytes) throws IOException {
+            long total = 0L;
+            for (BdExtent e : exts) total += e.length;
+            int target = (int) Math.min(total, (long) maxBytes);
+            if (target <= 0) return new byte[0];
+            byte[] out = new byte[target];
+            int pos = 0;
+            for (BdExtent e : exts) {
+                if (pos >= target) break;
+                int want = (int) Math.min(e.length, (long) (target - pos));
+                byte[] part = readIsoBytes(e.offset, want);
+                if (part.length > 0) {
+                    System.arraycopy(part, 0, out, pos, part.length);
+                    pos += part.length;
+                }
+            }
+            return (pos == target) ? out : Arrays.copyOf(out, pos);
+        }
+
+        private void mountUdf() throws IOException {
+            boolean sawNsr03 = false;
+            boolean sawNsr02 = false;
+            for (int sec = 16; sec < 32; sec++) {
+                byte[] b = readSector(sec);
+                if (b.length < 16) break;
+                String id = ascii(b, 1, 5);
+                if ("NSR03".equals(id)) sawNsr03 = true;
+                else if ("NSR02".equals(id)) sawNsr02 = true;
+                else if ("TEA01".equals(id)) break;
+            }
+            udfVersionInfo = sawNsr03 ? "UDF 2.50/2.60 (NSR03)" : (sawNsr02 ? "UDF 1.x/2.0x (NSR02)" : "UDF");
+
+            long[] avdpCands = new long[]{256L, Math.max(0L, totalSectors - 256L), Math.max(0L, totalSectors - 1L)};
+            byte[] avdp = null;
+            for (long sec : avdpCands) {
+                byte[] cand = readSector(sec);
+                if (cand.length >= 32 && checkUdfTagChecksum(cand, 0) && u16le(cand, 0) == 2) {
+                    avdp = cand;
+                    break;
+                }
+            }
+            if (avdp == null) {
+                throw new IOException("Nie znaleziono nagłówka UDF AVDP (Tag 2) w obrazie ISO.");
+            }
+            long mainVdsLen = u32le(avdp, 16);
+            long mainVdsLoc = u32le(avdp, 20);
+            long resVdsLen = u32le(avdp, 24);
+            long resVdsLoc = u32le(avdp, 28);
+
+            UdfIcbRef fsdLoc = parseVds(mainVdsLoc, mainVdsLen);
+            if ((fsdLoc == null || physPartitions.isEmpty()) && resVdsLen > 0L) {
+                physPartitions.clear();
+                partMaps.clear();
+                fsdLoc = parseVds(resVdsLoc, resVdsLen);
+            }
+            if (fsdLoc == null || physPartitions.isEmpty() || partMaps.isEmpty()) {
+                throw new IOException("Uszkodzona lub niepełna sekwencja UDF VDS (brak Partition/LVD).");
+            }
+
+            boolean hasMetaPart = false;
+            for (int i = 0; i < partMaps.size(); i++) {
+                PartMap pm = partMaps.get(i);
+                if (pm.type == 2) {
+                    hasMetaPart = true;
+                    resolveMetadataPartition(pm);
+                }
+            }
+            if (hasMetaPart) {
+                udfVersionInfo = "UDF 2.50 (MetaPart)";
+            }
+
+            byte[] fsd = readFromPartition(fsdLoc.partRef, fsdLoc.lbn, blockSize);
+            if (fsd.length < 416 || !checkUdfTagChecksum(fsd, 0) || u16le(fsd, 0) != 256) {
+                throw new IOException("Nie znaleziono UDF File Set Descriptor (Tag 256).");
+            }
+            long rootLbn = u32le(fsd, 404);
+            int rootPartRef = u16le(fsd, 408);
+            this.rootDirIcb = new UdfIcbRef(rootPartRef, rootLbn);
+        }
+
+        private UdfIcbRef parseVds(long startSector, long byteLen) throws IOException {
+            int sectors = (int) Math.min(64L, Math.max(1L, byteLen / UDF_SECTOR));
+            UdfIcbRef fsdRef = null;
+            for (int i = 0; i < sectors; i++) {
+                byte[] b = readSector(startSector + i);
+                if (b.length < 256 || !checkUdfTagChecksum(b, 0)) continue;
+                int tag = u16le(b, 0);
+                if (tag == 8) break;
+                if (tag == 5) {
+                    int partNum = u16le(b, 22);
+                    long pStart = u32le(b, 188);
+                    long pLen = u32le(b, 192);
+                    physPartitions.put(partNum, new PhysPartition(partNum, pStart, pLen));
+                } else if (tag == 6) {
+                    String vol = decodeOstaDstring(b, 84, 128);
+                    if (!vol.isEmpty()) volumeLabel = vol;
+                    int bs = (int) u32le(b, 212);
+                    if (bs == 2048 || bs == 4096 || bs == 512) {
+                        blockSize = bs;
+                    }
+                    long fsdLbn = u32le(b, 252);
+                    int fsdPartRef = u16le(b, 256);
+                    fsdRef = new UdfIcbRef(fsdPartRef, fsdLbn);
+
+                    int mapTableLen = (int) u32le(b, 264);
+                    int numMaps = (int) u32le(b, 268);
+                    partMaps.clear();
+                    int p = 440;
+                    int end = Math.min(b.length, 440 + mapTableLen);
+                    for (int m = 0; m < numMaps && p + 2 <= end; m++) {
+                        int mType = u8(b, p);
+                        int mLen = u8(b, p + 1);
+                        if (mLen <= 0 || p + mLen > end) break;
+                        if (mType == 1 && mLen >= 6) {
+                            int partNum = u16le(b, p + 4);
+                            partMaps.add(new PartMap(1, partNum, 0L, 0L));
+                        } else if (mType == 2 && mLen >= 64) {
+                            String idStr = ascii(b, p + 5, 23);
+                            int partNum = u16le(b, p + 38);
+                            if (idStr.startsWith("*UDF Metadata Partition")) {
+                                long metaLoc = u32le(b, p + 40);
+                                long mirrorLoc = u32le(b, p + 44);
+                                partMaps.add(new PartMap(2, partNum, metaLoc, mirrorLoc));
+                            } else {
+                                partMaps.add(new PartMap(1, partNum, 0L, 0L));
+                            }
+                        }
+                        p += mLen;
+                    }
+                }
+            }
+            return fsdRef;
+        }
+
+        private void resolveMetadataPartition(PartMap pm) throws IOException {
+            long base = physPartStartBytes(pm.partNum);
+            int physPartRef = -1;
+            for (int i = 0; i < partMaps.size(); i++) {
+                if (partMaps.get(i).type == 1 && partMaps.get(i).partNum == pm.partNum) {
+                    physPartRef = i;
+                    break;
+                }
+            }
+            if (physPartRef < 0) {
+                throw new IOException("UDF: brak mapy fizycznej dla Metadata Partition partNum=" + pm.partNum);
+            }
+            long[] locs = new long[]{pm.metaFileLoc, pm.metaMirrorLoc};
+            IOException lastEx = null;
+            for (long loc : locs) {
+                if (loc == 0xFFFFFFFFL) continue;
+                try {
+                    byte[] fe = readIsoBytes(base + loc * (long) blockSize, blockSize);
+                    UdfParsedNode node = parseFeOrEfe(fe, physPartRef);
+                    if (node != null && !node.extents.isEmpty()) {
+                        pm.metaExtents = coalesceExtents(node.extents);
+                        return;
+                    }
+                } catch (IOException ex) {
+                    lastEx = ex;
+                }
+            }
+            throw (lastEx != null) ? lastEx : new IOException("UDF: nie udało się odczytać pliku metadanych.");
+        }
+
+        private UdfParsedNode parseFeOrEfe(byte[] fe, int curPartRef) throws IOException {
+            if (fe == null || fe.length < 176 || !checkUdfTagChecksum(fe, 0)) {
+                throw new IOException("UDF: uszkodzony deskryptor FE/EFE.");
+            }
+            int tag = u16le(fe, 0);
+            int fileType = u8(fe, 16 + 11);
+            int icbFlags = u16le(fe, 16 + 18);
+            int adType = icbFlags & 0x07;
+            long infoLen = u64le(fe, 56);
+            int eaLen;
+            int adLen;
+            int adStart;
+            if (tag == 261) {
+                eaLen = (int) u32le(fe, 168);
+                adLen = (int) u32le(fe, 172);
+                adStart = 176 + eaLen;
+            } else if (tag == 266) {
+                if (fe.length < 216) throw new IOException("UDF: zbyt krótki EFE.");
+                eaLen = (int) u32le(fe, 208);
+                adLen = (int) u32le(fe, 212);
+                adStart = 216 + eaLen;
+            } else {
+                throw new IOException("UDF: oczekiwano FE(261)/EFE(266), otrzymano tag=" + tag);
+            }
+            if (adStart < 0 || adStart > fe.length) {
+                throw new IOException("UDF: nieprawidłowy offset AD=" + adStart);
+            }
+            int availAdLen = Math.min(adLen, fe.length - adStart);
+            if (adType == 3) {
+                int inlineLen = (int) Math.min(infoLen, (long) availAdLen);
+                byte[] inline = Arrays.copyOfRange(fe, adStart, adStart + Math.max(0, inlineLen));
+                return new UdfParsedNode(fileType, infoLen, inline, Collections.<BdExtent>emptyList());
+            }
+
+            List<BdExtent> rawExtents = new ArrayList<BdExtent>();
+            byte[] curBuf = fe;
+            int p = adStart;
+            int end = adStart + availAdLen;
+            int adPartRef = curPartRef;
+            int hops = 0;
+
+            while (hops < 4096) {
+                boolean hopped = false;
+                while (p < end) {
+                    long rawLen;
+                    long pos;
+                    int extPart;
+                    int step;
+                    if (adType == 0) {
+                        if (p + 8 > end) break;
+                        rawLen = u32le(curBuf, p);
+                        pos = u32le(curBuf, p + 4);
+                        extPart = adPartRef;
+                        step = 8;
+                    } else if (adType == 1) {
+                        if (p + 16 > end) break;
+                        rawLen = u32le(curBuf, p);
+                        pos = u32le(curBuf, p + 4);
+                        extPart = u16le(curBuf, p + 8);
+                        step = 16;
+                    } else if (adType == 2) {
+                        if (p + 20 > end) break;
+                        rawLen = u32le(curBuf, p);
+                        pos = u32le(curBuf, p + 12);
+                        extPart = u16le(curBuf, p + 16);
+                        step = 20;
+                    } else {
+                        throw new IOException("UDF: nieznany adType=" + adType);
+                    }
+                    p += step;
+                    int extType = (int) ((rawLen >>> 30) & 3L);
+                    long extLen = rawLen & 0x3FFFFFFFL;
+                    if (extLen == 0L) break;
+
+                    if (extType == 3) {
+                        byte[] aed = readFromPartition(extPart, pos, (int) Math.min(extLen, (long) (blockSize * 4)));
+                        if (aed.length < 24 || !checkUdfTagChecksum(aed, 0) || u16le(aed, 0) != 258) {
+                            throw new IOException("UDF: błędny Allocation Extent Descriptor (Tag 258).");
+                        }
+                        int nextAdLen = (int) u32le(aed, 20);
+                        curBuf = aed;
+                        p = 24;
+                        end = Math.min(aed.length, 24 + nextAdLen);
+                        adPartRef = extPart;
+                        hops++;
+                        hopped = true;
+                        break;
+                    } else if (extType == 0) {
+                        rawExtents.addAll(mapPartitionSpanToIsoExtents(extPart, pos, extLen));
+                    }
+                }
+                if (!hopped) break;
+            }
+
+            List<BdExtent> trimmed = new ArrayList<BdExtent>();
+            long rem = infoLen;
+            for (BdExtent e : rawExtents) {
+                if (rem <= 0L) break;
+                long take = Math.min(e.length, rem);
+                if (take > 0L) {
+                    trimmed.add(new BdExtent(e.offset, take, null));
+                    rem -= take;
+                }
+            }
+            return new UdfParsedNode(fileType, infoLen, null, coalesceExtents(trimmed));
+        }
+
+        private UdfParsedNode readNode(UdfIcbRef icb) throws IOException {
+            byte[] b = readFromPartition(icb.partRef, icb.lbn, blockSize);
+            return parseFeOrEfe(b, icb.partRef);
+        }
+
+        private List<UdfEntry> readDirectory(String normDirKey, UdfIcbRef dirIcb) throws IOException {
+            List<UdfEntry> cached = dirCache.get(normDirKey);
+            if (cached != null) return cached;
+            UdfParsedNode node = readNode(dirIcb);
+            byte[] data = (node.inlineData != null)
+                    ? node.inlineData
+                    : readFromExtents(node.extents, (int) Math.min(node.infoLen, 4L * 1024L * 1024L));
+
+            List<UdfEntry> entries = new ArrayList<UdfEntry>();
+            int p = 0;
+            int limit = data.length;
+            while (p + 38 <= limit) {
+                if (!checkUdfTagChecksum(data, p) || u16le(data, p) != 257) {
+                    break;
+                }
+                int fileChar = u8(data, p + 18);
+                int lFi = u8(data, p + 19);
+                long icbLbn = u32le(data, p + 24);
+                int icbPart = u16le(data, p + 28);
+                int lIu = u16le(data, p + 36);
+                int fidLen = ((38 + lIu + lFi + 3) / 4) * 4;
+                if (p + 38 + lIu + lFi > limit || fidLen <= 0) break;
+
+                boolean isDeleted = (fileChar & 0x04) != 0;
+                boolean isParent = (fileChar & 0x08) != 0;
+                boolean isDir = (fileChar & 0x02) != 0;
+                if (!isDeleted && !isParent && lFi > 0) {
+                    String name = decodeOstaCs0(data, p + 38 + lIu, lFi);
+                    if (!name.isEmpty()) {
+                        UdfEntry ue = new UdfEntry(name, isDir, new UdfIcbRef(icbPart, icbLbn));
+                        entries.add(ue);
+                        String childKey = normDirKey.isEmpty()
+                                ? name.toUpperCase(Locale.ROOT)
+                                : (normDirKey + "/" + name.toUpperCase(Locale.ROOT));
+                        entryCache.put(childKey, ue);
+                    }
+                }
+                p += fidLen;
+            }
+            dirCache.put(normDirKey, entries);
+            return entries;
+        }
+
+        private String normalizeKey(String relPath) {
+            String s = (relPath == null) ? "" : relPath.trim().replace('\\', '/');
+            while (s.startsWith("/")) s = s.substring(1);
+            while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+            return s.toUpperCase(Locale.ROOT);
+        }
+
+        private UdfEntry resolveEntry(String relPath) throws IOException {
+            String key = normalizeKey(relPath);
+            if (key.isEmpty()) return new UdfEntry("", true, rootDirIcb);
+            UdfEntry hit = entryCache.get(key);
+            if (hit != null) return hit;
+
+            String[] segs = key.split("/");
+            String curKey = "";
+            UdfIcbRef curIcb = rootDirIcb;
+            UdfEntry curEntry = null;
+            for (int i = 0; i < segs.length; i++) {
+                String seg = segs[i];
+                if (seg.isEmpty() || ".".equals(seg)) continue;
+                readDirectory(curKey, curIcb);
+                curKey = curKey.isEmpty() ? seg : (curKey + "/" + seg);
+                curEntry = entryCache.get(curKey);
+                if (curEntry == null) {
+                    throw new IOException("UDF: nie znaleziono w ISO: " + relPath);
+                }
+                curIcb = curEntry.icb;
+            }
+            return curEntry;
+        }
+
+        private UdfParsedNode resolveNode(String relPath) throws IOException {
+            String key = normalizeKey(relPath);
+            UdfParsedNode hit = nodeCache.get(key);
+            if (hit != null) return hit;
+            UdfEntry ent = resolveEntry(relPath);
+            UdfParsedNode node = readNode(ent.icb);
+            nodeCache.put(key, node);
+            return node;
+        }
+
+        @Override
+        public boolean isIso() {
+            return true;
+        }
+
+        @Override
+        public long getDiscTotalBytes() {
+            return isoSize;
+        }
+
+        @Override
+        public String getVolumeLabel() {
+            return volumeLabel;
+        }
+
+        @Override
+        public String getStorageDiag() {
+            return udfVersionInfo + ", blk=" + blockSize + ", parts=" + partMaps.size() + ", nfsReads=" + nfsReadCalls;
+        }
+
+        @Override
+        public List<String> listDir(String relPath) throws IOException {
+            String key = normalizeKey(relPath);
+            UdfEntry ent = resolveEntry(relPath);
+            if (!ent.isDir) throw new IOException("UDF: ścieżka nie jest katalogiem: " + relPath);
+            List<UdfEntry> entries = readDirectory(key, ent.icb);
+            List<String> out = new ArrayList<String>(entries.size());
+            for (UdfEntry e : entries) out.add(e.name);
+            return out;
+        }
+
+        @Override
+        public byte[] readSmallFile(String relPath, int maxBytes) throws IOException {
+            UdfParsedNode node = resolveNode(relPath);
+            if (node.inlineData != null) {
+                int n = Math.min(node.inlineData.length, maxBytes);
+                return (n == node.inlineData.length) ? node.inlineData : Arrays.copyOf(node.inlineData, n);
+            }
+            return readFromExtents(node.extents, (int) Math.min(node.infoLen, (long) maxBytes));
+        }
+
+        @Override
+        public long getFileSize(String relPath) throws IOException {
+            return resolveNode(relPath).infoLen;
+        }
+
+        @Override
+        public List<BdExtent> resolveFileExtents(String relPath) throws IOException {
+            return new ArrayList<BdExtent>(resolveNode(relPath).extents);
+        }
+
+        @Override
+        public void close() {
+            chunkCache.clear();
+            session.close();
+        }
+    }
+
+    // =========================================================================
+    // 3. BdmvParser — index.bdmv, bdmt_*.xml, PLAYLIST/*.mpls, CLIPINF/*.clpi + EP_map
+    // =========================================================================
+    private static class BdStreamInfo {
+        int pid;
+        int kind;
+        int codingType;
+        String codec = "";
+        String lang = "";
+        String videoFormat = "";
+        double fps = 0.0;
+        String hdrHint = "";
+        String channels = "";
+        String sampleRate = "";
+    }
+
+    private static class BdPlayItem {
+        String clipName = "";
+        long inTime45k;
+        long outTime45k;
+        long durationMs;
+        int connCond;
+        boolean hasStnDv = false;
+        final List<BdStreamInfo> videoStreams = new ArrayList<BdStreamInfo>();
+        final List<BdStreamInfo> audioStreams = new ArrayList<BdStreamInfo>();
+        final List<BdStreamInfo> pgStreams = new ArrayList<BdStreamInfo>();
+        final List<BdStreamInfo> secVideoStreams = new ArrayList<BdStreamInfo>();
+    }
+
+    private static class BdChapter {
+        final int index;
+        final long startMs;
+        long durationMs;
+
+        BdChapter(int index, long startMs) {
+            this.index = index;
+            this.startMs = startMs;
+        }
+    }
+
+    private static class BdEpEntry {
+        final long pts45k;
+        final long spn;
+
+        BdEpEntry(long pts45k, long spn) {
+            this.pts45k = pts45k;
+            this.spn = spn;
+        }
+    }
+
+    private static class BdClipInfo {
+        String clipName = "";
+        boolean isUhdClpi = false;
+        boolean hasDvPid1015 = false;
+        String videoCodec = "";
+        String videoFormat = "";
+        double fps = 0.0;
+        String hdrHint = "";
+        int primaryVideoPid = 0x1011;
+        final List<BdEpEntry> epMap = new ArrayList<BdEpEntry>();
+
+        BdEpEntry findEntryForPts45k(long targetPts45k, boolean ceil) {
+            if (epMap.isEmpty()) return null;
+            int lo = 0;
+            int hi = epMap.size() - 1;
+            int best = 0;
+            while (lo <= hi) {
+                int mid = (lo + hi) >>> 1;
+                long v = epMap.get(mid).pts45k;
+                if (v <= targetPts45k) {
+                    best = mid;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            if (ceil && best + 1 < epMap.size() && epMap.get(best).pts45k < targetPts45k) {
+                return epMap.get(best + 1);
+            }
+            return epMap.get(best);
+        }
+
+        long findSpnForPts45k(long targetPts45k, boolean ceil) {
+            BdEpEntry e = findEntryForPts45k(targetPts45k, ceil);
+            return (e != null) ? e.spn : -1L;
+        }
+    }
+
+    private static class BdPlaylist {
+        String mplsName = "";
+        int mplsNum = 0;
+        boolean isUhdMpls = false;
+        long totalDurationMs = 0L;
+        long uniqueDurationMs = 0L;
+        int uniqueClipCount = 0;
+        boolean isLoop = false;
+        final List<BdPlayItem> items = new ArrayList<BdPlayItem>();
+        final List<BdChapter> chapters = new ArrayList<BdChapter>();
+        boolean hasDv = false;
+        boolean hasPolishAudio = false;
+        boolean hasPolishSub = false;
+        boolean isMain = false;
+        String signature = "";
+        String videoCodec = "";
+        String videoFormat = "";
+        double fps = 0.0;
+        String hdrSummary = "";
+        int totalEpEntries = 0;
+        int resolvedExtentCount = 0;
+        long totalClipBytes = 0L;
+        long firstIsoOffset = -1L;
+
+        int stnRichnessScore() {
+            if (items.isEmpty()) return 0;
+            BdPlayItem f0 = items.get(0);
+            int score = f0.audioStreams.size() * 10 + f0.pgStreams.size() * 4;
+            if (hasPolishAudio) score += 50;
+            if (hasPolishSub) score += 20;
+            if (hasDv) score += 15;
+            return score;
+        }
+    }
+
+    private static String mapBdCodec(int codingType) {
+        switch (codingType) {
+            case 0x01:
+            case 0x02:
+                return "MPEG-2";
+            case 0x1B:
+                return "H.264";
+            case 0x24:
+                return "HEVC";
+            case 0xEA:
+                return "VC-1";
+            case 0x80:
+                return "LPCM";
+            case 0x81:
+                return "AC3";
+            case 0x82:
+                return "DTS";
+            case 0x83:
+                return "TrueHD";
+            case 0x84:
+            case 0xA1:
+                return "E-AC3";
+            case 0x85:
+                return "DTS-HD HR";
+            case 0x86:
+            case 0xA2:
+                return "DTS-HD MA";
+            case 0x90:
+                return "PGS";
+            case 0x91:
+                return "IG";
+            case 0x92:
+                return "TextST";
+            default:
+                return String.format(Locale.ROOT, "0x%02X", codingType);
+        }
+    }
+
+    private static String mapBdVideoFormat(int vf) {
+        switch (vf) {
+            case 1: return "480i";
+            case 2: return "576i";
+            case 3: return "480p";
+            case 4: return "1080i";
+            case 5: return "720p";
+            case 6: return "1080p";
+            case 7: return "576p";
+            case 8: return "2160p";
+            default: return "";
+        }
+    }
+
+    private static double mapBdFrameRate(int fr) {
+        switch (fr) {
+            case 1: return 23.976;
+            case 2: return 24.0;
+            case 3: return 25.0;
+            case 4: return 29.97;
+            case 6: return 50.0;
+            case 7: return 59.94;
+            default: return 0.0;
+        }
+    }
+
+    private static String mapBdAudioChannels(int af) {
+        switch (af) {
+            case 1: return "1.0";
+            case 3: return "2.0";
+            case 6: return "5.1";
+            case 12: return "7.1";
+            default: return "";
+        }
+    }
+
+    private static String mapBdSampleRate(int sr) {
+        switch (sr) {
+            case 1: return "48 kHz";
+            case 4: return "96 kHz";
+            case 5: return "192 kHz";
+            case 12: return "48/192 kHz";
+            case 14: return "48/96 kHz";
+            default: return "";
+        }
+    }
+
+    private static String mapBdDynamicRange(int dr) {
+        switch (dr) {
+            case 1: return "HDR10";
+            case 2: return "Dolby Vision";
+            case 3: return "HDR10+ / SL-HDR";
+            default: return "";
+        }
+    }
+
+    private static void parseIndexBdmv(byte[] data, JSONObject outIndex) {
+        try {
+            if (data == null || data.length < 40) return;
+            String magic = ascii(data, 0, 8);
+            boolean isUhd = "INDX0300".equals(magic);
+            int idxStart = (int) u32be(data, 8);
+            boolean hasHdmv = false;
+            boolean hasBdj = false;
+            int numTitles = 0;
+            String topMenuType = "none";
+            if (idxStart > 0 && idxStart + 30 <= data.length) {
+                int fpObj = (u8(data, idxStart + 4) >>> 6) & 3;
+                int tmObj = (u8(data, idxStart + 16) >>> 6) & 3;
+                if (fpObj == 1 || tmObj == 1) hasHdmv = true;
+                if (fpObj == 2 || tmObj == 2) hasBdj = true;
+                topMenuType = (tmObj == 2) ? "BD-J" : (tmObj == 1 ? "HDMV" : "none");
+                numTitles = u16be(data, idxStart + 28);
+                int p = idxStart + 30;
+                for (int i = 0; i < numTitles && p + 12 <= data.length; i++) {
+                    int ot = (u8(data, p) >>> 6) & 3;
+                    if (ot == 1) hasHdmv = true;
+                    else if (ot == 2) hasBdj = true;
+                    p += 12;
+                }
+            }
+            outIndex.put("magic", magic);
+            outIndex.put("is_uhd", isUhd);
+            outIndex.put("title_count", numTitles);
+            outIndex.put("top_menu", topMenuType);
+            outIndex.put("has_hdmv", hasHdmv);
+            outIndex.put("has_bdj", hasBdj);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String parseDiscMetaTitle(BdStorage storage) {
+        try {
+            List<String> files = storage.listDir("BDMV/META/DL");
+            if (files == null || files.isEmpty()) return "";
+            String chosen = null;
+            for (String fn : files) {
+                if (fn.toLowerCase(Locale.ROOT).equals("bdmt_pol.xml")) {
+                    chosen = fn;
+                    break;
+                }
+            }
+            if (chosen == null) {
+                for (String fn : files) {
+                    if (fn.toLowerCase(Locale.ROOT).equals("bdmt_eng.xml")) {
+                        chosen = fn;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) {
+                for (String fn : files) {
+                    String low = fn.toLowerCase(Locale.ROOT);
+                    if (low.startsWith("bdmt_") && low.endsWith(".xml")) {
+                        chosen = fn;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) return "";
+            byte[] xmlBytes = storage.readSmallFile("BDMV/META/DL/" + chosen, 65536);
+            if (xmlBytes == null || xmlBytes.length == 0) return "";
+            String xml = new String(xmlBytes, UTF8);
+            Matcher m = Pattern.compile("<(?:[a-zA-Z0-9_]+:)?name[^>]*>([^<]+)</(?:[a-zA-Z0-9_]+:)?name>", Pattern.CASE_INSENSITIVE).matcher(xml);
+            if (m.find()) {
+                return m.group(1)
+                        .replace("&amp;", "&")
+                        .replace("&quot;", "\"")
+                        .replace("&apos;", "'")
+                        .replace("&#39;", "'")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static int parseStnStream(byte[] b, int q, int limit, int kind, List<BdStreamInfo> dest) {
+        if (q >= limit) return limit;
+        int seLen = u8(b, q);
+        int seStart = q + 1;
+        if (seStart + seLen > limit) return limit;
+        int pid = 0;
+        if (seLen >= 3) {
+            int seType = u8(b, seStart);
+            if (seType == 1) {
+                pid = u16be(b, seStart + 1);
+            } else if ((seType == 2 || seType == 3 || seType == 4) && seLen >= 5) {
+                pid = u16be(b, seStart + 3);
+            }
+        }
+        q = seStart + seLen;
+        if (q >= limit) return limit;
+
+        int saLen = u8(b, q);
+        int saStart = q + 1;
+        if (saStart + saLen > limit) return limit;
+
+        if (saLen >= 1 && dest != null) {
+            BdStreamInfo si = new BdStreamInfo();
+            si.pid = pid;
+            si.kind = kind;
+            si.codingType = u8(b, saStart);
+            si.codec = mapBdCodec(si.codingType);
+            if (kind == 0 || kind == 5 || kind == 7) {
+                if (saLen >= 2) {
+                    int b1 = u8(b, saStart + 1);
+                    si.videoFormat = mapBdVideoFormat((b1 >>> 4) & 0x0F);
+                    si.fps = mapBdFrameRate(b1 & 0x0F);
+                }
+                if (si.codingType == 0x24 && saLen >= 3) {
+                    int b2 = u8(b, saStart + 2);
+                    si.hdrHint = mapBdDynamicRange((b2 >>> 4) & 0x0F);
+                }
+            } else if (kind == 1 || kind == 4) {
+                if (saLen >= 2) {
+                    int b1 = u8(b, saStart + 1);
+                    si.channels = mapBdAudioChannels((b1 >>> 4) & 0x0F);
+                    si.sampleRate = mapBdSampleRate(b1 & 0x0F);
+                }
+                if (saLen >= 5) {
+                    si.lang = ascii(b, saStart + 2, 3).trim().toLowerCase(Locale.ROOT);
+                }
+            } else if (kind == 2 || kind == 6) {
+                if (si.codingType == 0x92 && saLen >= 5) {
+                    si.lang = ascii(b, saStart + 2, 3).trim().toLowerCase(Locale.ROOT);
+                } else if (saLen >= 4) {
+                    si.lang = ascii(b, saStart + 1, 3).trim().toLowerCase(Locale.ROOT);
+                }
+            }
+            dest.add(si);
+        }
+        q = saStart + saLen;
+
+        if (kind == 4 && q + 2 <= limit) {
+            int nRef = u8(b, q);
+            q += 2 + nRef + (nRef & 1);
+        } else if (kind == 5 && q + 2 <= limit) {
+            int nAud = u8(b, q);
+            q += 2 + nAud + (nAud & 1);
+            if (q + 2 <= limit) {
+                int nPip = u8(b, q);
+                q += 2 + nPip + (nPip & 1);
+            }
+        }
+        return Math.min(q, limit);
+    }
+
+    private static BdPlaylist parseMpls(String mplsName, byte[] data) {
+        if (data == null || data.length < 40) return null;
+        String magic = ascii(data, 0, 8);
+        if (!magic.startsWith("MPLS")) return null;
+        int plStart = (int) u32be(data, 8);
+        int markStart = (int) u32be(data, 12);
+        if (plStart <= 0 || plStart + 10 > data.length) return null;
+
+        BdPlaylist pl = new BdPlaylist();
+        pl.mplsName = mplsName;
+        pl.isUhdMpls = "MPLS0300".equals(magic);
+        try {
+            String digits = mplsName.replaceAll("[^0-9]", "");
+            if (!digits.isEmpty()) pl.mplsNum = Integer.parseInt(digits);
+        } catch (Throwable ignored) {
+        }
+
+        int numItems = u16be(data, plStart + 6);
+        int pi = plStart + 10;
+        long[] itemStartMs = new long[Math.max(1, numItems)];
+        StringBuilder sig = new StringBuilder();
+        Set<String> seenItemKeys = new HashSet<String>();
+        Set<String> seenClips = new HashSet<String>();
+
+        for (int i = 0; i < numItems && pi + 34 <= data.length; i++) {
+            int itemLen = u16be(data, pi);
+            int itemEnd = pi + 2 + itemLen;
+            if (itemLen < 32 || itemEnd > data.length) break;
+
+            BdPlayItem item = new BdPlayItem();
+            item.clipName = ascii(data, pi + 2, 5).trim();
+            int flags = u16be(data, pi + 11);
+            boolean multiAngle = (flags & 0x0010) != 0;
+            item.connCond = flags & 0x000F;
+            item.inTime45k = u32be(data, pi + 14);
+            item.outTime45k = u32be(data, pi + 18);
+            long diffTicks = Math.max(0L, item.outTime45k - item.inTime45k);
+            item.durationMs = (diffTicks * 1000L) / 45000L;
+
+            itemStartMs[i] = pl.totalDurationMs;
+            pl.totalDurationMs += item.durationMs;
+            String itemKey = item.clipName + ":" + item.inTime45k + "-" + item.outTime45k;
+            seenClips.add(item.clipName);
+            if (seenItemKeys.add(itemKey)) {
+                pl.uniqueDurationMs += item.durationMs;
+            }
+            if (sig.length() > 0) sig.append('|');
+            sig.append(itemKey);
+
+            int q = pi + 34;
+            if (multiAngle && q + 2 <= itemEnd) {
+                int numAngles = u8(data, q);
+                q += 2 + Math.max(0, numAngles - 1) * 10;
+            }
+
+            if (q + 16 <= itemEnd) {
+                int stnLen = u16be(data, q);
+                int stnEnd = Math.min(itemEnd, q + 2 + stnLen);
+                if (stnLen >= 14 && stnEnd <= itemEnd) {
+                    int nVid = u8(data, q + 4);
+                    int nAud = u8(data, q + 5);
+                    int nPg = u8(data, q + 6);
+                    int nIg = u8(data, q + 7);
+                    int nSecAud = u8(data, q + 8);
+                    int nSecVid = u8(data, q + 9);
+                    int nPipPg = u8(data, q + 10);
+                    int nDv = u8(data, q + 11);
+                    int sq = q + 16;
+
+                    for (int k = 0; k < nVid && sq < stnEnd; k++) sq = parseStnStream(data, sq, stnEnd, 0, item.videoStreams);
+                    for (int k = 0; k < nAud && sq < stnEnd; k++) sq = parseStnStream(data, sq, stnEnd, 1, item.audioStreams);
+                    for (int k = 0; k < nPg && sq < stnEnd; k++) sq = parseStnStream(data, sq, stnEnd, 2, item.pgStreams);
+                    for (int k = 0; k < nIg && sq < stnEnd; k++) sq = parseStnStream(data, sq, stnEnd, 3, null);
+                    for (int k = 0; k < nSecAud && sq < stnEnd; k++) sq = parseStnStream(data, sq, stnEnd, 4, null);
+                    for (int k = 0; k < nSecVid && sq < stnEnd; k++) sq = parseStnStream(data, sq, stnEnd, 5, item.secVideoStreams);
+                    for (int k = 0; k < nPipPg && sq < stnEnd; k++) sq = parseStnStream(data, sq, stnEnd, 6, null);
+                    for (int k = 0; k < nDv && sq < stnEnd; k++) sq = parseStnStream(data, sq, stnEnd, 7, item.secVideoStreams);
+
+                    if (nDv > 0) item.hasStnDv = true;
+                    for (BdStreamInfo sv : item.secVideoStreams) {
+                        if (sv.pid == 0x1015 || (sv.codingType == 0x24 && pl.isUhdMpls)) {
+                            item.hasStnDv = true;
+                        }
+                    }
+                    for (BdStreamInfo pv : item.videoStreams) {
+                        if ("Dolby Vision".equals(pv.hdrHint)) {
+                            item.hasStnDv = true;
+                        }
+                    }
+                }
+            }
+
+            pl.items.add(item);
+            if (item.hasStnDv) pl.hasDv = true;
+            pi = itemEnd;
+        }
+        pl.signature = sig.toString();
+        pl.uniqueClipCount = seenClips.size();
+        // Wykrycie playlist-pętli (np. 1 klip ~40–60 s powtórzony 252/253 razy jak w Gladiator II / Alien: Romulus)
+        pl.isLoop = (pl.items.size() >= 8 && pl.uniqueDurationMs > 0L && pl.totalDurationMs >= pl.uniqueDurationMs * 3L)
+                || (pl.items.size() >= 10 && pl.uniqueClipCount <= 2 && pl.uniqueDurationMs < 600000L);
+
+        if (markStart > 0 && markStart + 6 <= data.length && !pl.items.isEmpty()) {
+            int numMarks = u16be(data, markStart + 4);
+            int mp = markStart + 6;
+            List<Long> chStarts = new ArrayList<Long>();
+            for (int m = 0; m < numMarks && mp + 14 <= data.length; m++) {
+                int markType = u8(data, mp + 1);
+                int refPi = u16be(data, mp + 2);
+                long markTime = u32be(data, mp + 4);
+                mp += 14;
+                if (markType != 1 || refPi < 0 || refPi >= pl.items.size()) continue;
+                BdPlayItem refItem = pl.items.get(refPi);
+                long relTicks = Math.max(0L, markTime - refItem.inTime45k);
+                long absMs = itemStartMs[refPi] + (relTicks * 1000L) / 45000L;
+                if (absMs > pl.totalDurationMs) absMs = pl.totalDurationMs;
+                if (chStarts.isEmpty() || Math.abs(absMs - chStarts.get(chStarts.size() - 1)) >= 500L) {
+                    chStarts.add(absMs);
+                }
+            }
+            for (int c = 0; c < chStarts.size(); c++) {
+                BdChapter ch = new BdChapter(c + 1, chStarts.get(c));
+                long nextMs = (c + 1 < chStarts.size()) ? chStarts.get(c + 1) : pl.totalDurationMs;
+                ch.durationMs = Math.max(0L, nextMs - ch.startMs);
+                pl.chapters.add(ch);
+            }
+        }
+
+        if (!pl.items.isEmpty()) {
+            BdPlayItem first = pl.items.get(0);
+            if (!first.videoStreams.isEmpty()) {
+                BdStreamInfo v0 = first.videoStreams.get(0);
+                pl.videoCodec = v0.codec;
+                pl.videoFormat = v0.videoFormat;
+                pl.fps = v0.fps;
+                pl.hdrSummary = v0.hdrHint;
+            }
+            for (BdStreamInfo a : first.audioStreams) {
+                if ("pol".equals(a.lang)) pl.hasPolishAudio = true;
+            }
+            for (BdStreamInfo s : first.pgStreams) {
+                if ("pol".equals(s.lang)) pl.hasPolishSub = true;
+            }
+        }
+        return pl;
+    }
+
+    private static BdClipInfo parseClpi(String clipName, byte[] data) {
+        BdClipInfo ci = new BdClipInfo();
+        ci.clipName = clipName;
+        if (data == null || data.length < 40) return ci;
+        String magic = ascii(data, 0, 8);
+        if (!magic.startsWith("HDMV")) return ci;
+        ci.isUhdClpi = "HDMV0300".equals(magic);
+
+        int progInfoStart = (int) u32be(data, 12);
+        int cpiStart = (int) u32be(data, 16);
+
+        if (progInfoStart > 0 && progInfoStart + 6 <= data.length) {
+            int numSeq = u8(data, progInfoStart + 5);
+            int p = progInfoStart + 6;
+            for (int s = 0; s < numSeq && p + 8 <= data.length; s++) {
+                int numStreams = u8(data, p + 6);
+                p += 8;
+                for (int k = 0; k < numStreams && p + 3 <= data.length; k++) {
+                    int pid = u16be(data, p);
+                    int cLen = u8(data, p + 2);
+                    int cStart = p + 3;
+                    if (cStart + cLen > data.length) break;
+                    if (cLen >= 1) {
+                        int codingType = u8(data, cStart);
+                        if (pid == 0x1015 && codingType == 0x24) {
+                            ci.hasDvPid1015 = true;
+                        } else if (pid == 0x1011 || (ci.videoCodec.isEmpty() && (codingType == 0x24 || codingType == 0x1B || codingType == 0x02 || codingType == 0xEA))) {
+                            ci.primaryVideoPid = pid;
+                            ci.videoCodec = mapBdCodec(codingType);
+                            if (cLen >= 2) {
+                                int b1 = u8(data, cStart + 1);
+                                ci.videoFormat = mapBdVideoFormat((b1 >>> 4) & 0x0F);
+                                ci.fps = mapBdFrameRate(b1 & 0x0F);
+                            }
+                            if (codingType == 0x24 && cLen >= 3) {
+                                int b2 = u8(data, cStart + 2);
+                                ci.hdrHint = mapBdDynamicRange((b2 >>> 4) & 0x0F);
+                            }
+                        }
+                    }
+                    p = cStart + cLen;
+                }
+            }
+        }
+
+        if (cpiStart > 0 && cpiStart + 8 <= data.length) {
+            long cpiLen = u32be(data, cpiStart);
+            if (cpiLen > 0L && (u8(data, cpiStart + 5) & 0x0F) == 1) {
+                int epMapStart = cpiStart + 6;
+                if (epMapStart + 2 <= data.length) {
+                    int numPids = u8(data, epMapStart + 1);
+                    int e = epMapStart + 2;
+                    for (int k = 0; k < numPids && e + 12 <= data.length; k++) {
+                        int pid = u16be(data, e);
+                        int b3 = u8(data, e + 3);
+                        int b4 = u8(data, e + 4);
+                        int b5 = u8(data, e + 5);
+                        int b6 = u8(data, e + 6);
+                        int b7 = u8(data, e + 7);
+                        int numCoarse = ((b3 & 0x03) << 14) | (b4 << 6) | ((b5 >>> 2) & 0x3F);
+                        int numFine = ((b5 & 0x03) << 16) | (b6 << 8) | b7;
+                        int pidMapRel = (int) u32be(data, e + 8);
+                        e += 12;
+
+                        if (pid != ci.primaryVideoPid && !(k == 0 && ci.epMap.isEmpty())) {
+                            continue;
+                        }
+                        int pidMapStart = epMapStart + pidMapRel;
+                        if (pidMapStart <= epMapStart || pidMapStart + 4 > data.length) continue;
+                        int fineTableRel = (int) u32be(data, pidMapStart);
+                        int coarseBase = pidMapStart + 4;
+                        int fineBase = pidMapStart + fineTableRel;
+                        if (numCoarse <= 0 || numFine <= 0
+                                || coarseBase + numCoarse * 8 > data.length
+                                || fineBase + numFine * 4 > data.length) {
+                            continue;
+                        }
+                        ci.epMap.clear();
+                        int[] cFineId = new int[numCoarse];
+                        int[] cPts = new int[numCoarse];
+                        long[] cSpn = new long[numCoarse];
+                        for (int c = 0; c < numCoarse; c++) {
+                            int co = coarseBase + c * 8;
+                            int cb0 = u8(data, co);
+                            int cb1 = u8(data, co + 1);
+                            int cb2 = u8(data, co + 2);
+                            int cb3 = u8(data, co + 3);
+                            cFineId[c] = (cb0 << 10) | (cb1 << 2) | ((cb2 >>> 6) & 0x03);
+                            cPts[c] = ((cb2 & 0x3F) << 8) | cb3;
+                            cSpn[c] = u32be(data, co + 4);
+                        }
+                        for (int c = 0; c < numCoarse; c++) {
+                            int fStart = Math.max(0, cFineId[c]);
+                            int fEnd = (c + 1 < numCoarse) ? Math.min(numFine, cFineId[c + 1]) : numFine;
+                            long coarsePtsPart = ((long) (cPts[c] & ~0x01)) << 18;
+                            long coarseSpnPart = cSpn[c] & ~0x1FFFFL;
+                            for (int f = fStart; f < fEnd; f++) {
+                                long fw = u32be(data, fineBase + f * 4);
+                                long finePtsPart = ((fw >>> 17) & 0x7FFL) << 8;
+                                long fineSpnPart = fw & 0x1FFFFL;
+                                ci.epMap.add(new BdEpEntry(coarsePtsPart + finePtsPart, coarseSpnPart | fineSpnPart));
+                            }
+                        }
+                        if (pid == ci.primaryVideoPid) break;
+                    }
+                }
+            }
+        }
+        return ci;
+    }
+
+    private static String fmtDurationHms(long ms) {
+        long s = Math.max(0L, ms / 1000L);
+        long h = s / 3600L;
+        long m = (s % 3600L) / 60L;
+        long r = s % 60L;
+        return String.format(Locale.ROOT, "%d:%02d:%02d", h, m, r);
+    }
+
+    // =========================================================================
+    // 4. PUBLICZNY PUNKT WEJŚCIA (JNI/Pyjnius): inspekcja płyty + rejestracja sesji odtwarzania
+    // =========================================================================
+    public static String inspectDiscJson(String host, int nfsPort, String exportPath,
+                                         String relPath, boolean isIso, int uid, int gid) {
+        long t0 = SystemClock.elapsedRealtime();
+        JSONObject out = new JSONObject();
+        BdStorage storage = null;
+        try {
+            NfsV3Client.NfsRandomSession session = NfsV3Client.NfsRandomSession.open(host, nfsPort, exportPath, uid, gid);
+            storage = isIso
+                    ? new IsoUdf250Storage(session, relPath)
+                    : new NfsBdmvStorage(session, relPath);
+
+            JSONObject indexObj = new JSONObject();
+            try {
+                byte[] idxBytes = storage.readSmallFile("BDMV/index.bdmv", 65536);
+                parseIndexBdmv(idxBytes, indexObj);
+            } catch (Throwable ex) {
+                Log.w(TAG, "Brak lub błąd odczytu BDMV/index.bdmv: " + ex.getMessage());
+            }
+
+            String metaTitle = parseDiscMetaTitle(storage);
+            String volLabel = storage.getVolumeLabel();
+            String discTitle = !metaTitle.isEmpty() ? metaTitle : (!volLabel.isEmpty() ? volLabel : "Blu-ray");
+
+            List<String> mplsFiles = storage.listDir("BDMV/PLAYLIST");
+            List<String> sortedMpls = new ArrayList<String>();
+            for (String fn : mplsFiles) {
+                if (fn != null && fn.toLowerCase(Locale.ROOT).endsWith(".mpls")) {
+                    sortedMpls.add(fn);
+                }
+            }
+            Collections.sort(sortedMpls);
+
+            List<BdPlaylist> allParsed = new ArrayList<BdPlaylist>();
+            for (String fn : sortedMpls) {
+                try {
+                    byte[] mplsBytes = storage.readSmallFile("BDMV/PLAYLIST/" + fn, 512 * 1024);
+                    BdPlaylist pl = parseMpls(fn, mplsBytes);
+                    if (pl != null && !pl.items.isEmpty() && pl.totalDurationMs > 0L) {
+                        allParsed.add(pl);
+                    }
+                } catch (Throwable ex) {
+                    Log.w(TAG, "Pominięto uszkodzone " + fn + ": " + ex.getMessage());
+                }
+            }
+
+            // Deduplikacja identycznych sekwencji (clipId, inTime, outTime):
+            // priorytet dla bogatszej tabeli STN (Audio + PGS + PL + DV), potem rozdziały, potem numer .mpls
+            Map<String, BdPlaylist> dedupMap = new LinkedHashMap<String, BdPlaylist>();
+            for (BdPlaylist pl : allParsed) {
+                BdPlaylist prev = dedupMap.get(pl.signature);
+                if (prev == null) {
+                    dedupMap.put(pl.signature, pl);
+                } else {
+                    int newRich = pl.stnRichnessScore();
+                    int prevRich = prev.stnRichnessScore();
+                    boolean better = (newRich > prevRich)
+                            || (newRich == prevRich && pl.chapters.size() > prev.chapters.size())
+                            || (newRich == prevRich && pl.chapters.size() == prev.chapters.size() && pl.mplsNum < prev.mplsNum);
+                    if (better) {
+                        dedupMap.put(pl.signature, pl);
+                    }
+                }
+            }
+            List<BdPlaylist> unique = new ArrayList<BdPlaylist>(dedupMap.values());
+
+            // Odfiltrowanie pętli (isLoop) oraz krótkich plansz (< 90 s unikalnego czasu)
+            int skippedLoops = 0;
+            boolean hasLongNonLoop = false;
+            for (BdPlaylist pl : unique) {
+                if (!pl.isLoop && pl.uniqueDurationMs >= 90000L) {
+                    hasLongNonLoop = true;
+                    break;
+                }
+            }
+            List<BdPlaylist> candidates = new ArrayList<BdPlaylist>();
+            for (BdPlaylist pl : unique) {
+                if (pl.isLoop && hasLongNonLoop) {
+                    skippedLoops++;
+                    continue;
+                }
+                if (!hasLongNonLoop || pl.uniqueDurationMs >= 90000L) {
+                    candidates.add(pl);
+                }
+            }
+
+            // Sortowanie: najpierw nie-pętle, potem unikalny czas malejąco, przy remisie bogatsza tabela STN i rozdziały
+            Collections.sort(candidates, new Comparator<BdPlaylist>() {
+                @Override
+                public int compare(BdPlaylist a, BdPlaylist b) {
+                    if (a.isLoop != b.isLoop) return a.isLoop ? 1 : -1;
+                    long durDiff = Math.abs(a.uniqueDurationMs - b.uniqueDurationMs);
+                    if (durDiff > 5000L) {
+                        return (b.uniqueDurationMs > a.uniqueDurationMs) ? 1 : -1;
+                    }
+                    int aRich = a.stnRichnessScore();
+                    int bRich = b.stnRichnessScore();
+                    if (aRich != bRich) return Integer.compare(bRich, aRich);
+                    if (a.chapters.size() != b.chapters.size()) {
+                        return Integer.compare(b.chapters.size(), a.chapters.size());
+                    }
+                    return Integer.compare(a.mplsNum, b.mplsNum);
+                }
+            });
+
+            // Wykrywanie Screen Pass
+            boolean screenPassWarning = false;
+            int screenPassCount = 0;
+            if (!candidates.isEmpty()) {
+                long mainDur = candidates.get(0).uniqueDurationMs;
+                candidates.get(0).isMain = true;
+                if (mainDur >= 3600000L) {
+                    for (BdPlaylist pl : candidates) {
+                        if (!pl.isLoop && Math.abs(pl.uniqueDurationMs - mainDur) <= 120000L && pl.items.size() >= 5) {
+                            screenPassCount++;
+                        }
+                    }
+                    screenPassWarning = (screenPassCount >= 12);
+                }
+            }
+
+            String discId = "bd" + sessionSeq.getAndIncrement();
+            BdDiscSession discSession = new BdDiscSession(discId);
+
+            int maxTitles = Math.min(candidates.size(), 30);
+            Map<String, BdClipInfo> clpiCache = new HashMap<String, BdClipInfo>();
+            Map<String, List<BdExtent>> extCache = new HashMap<String, List<BdExtent>>();
+
+            boolean discIsUhd = indexObj.optBoolean("is_uhd", false);
+            JSONArray titlesArr = new JSONArray();
+
+            for (int ti = 0; ti < maxTitles; ti++) {
+                BdPlaylist pl = candidates.get(ti);
+                if (pl.isUhdMpls) discIsUhd = true;
+
+                boolean fullPlan = (ti < 15);
+                int clipCheckLimit = fullPlan ? pl.items.size() : Math.min(1, pl.items.size());
+                Set<String> seenClipsInTitle = new HashSet<String>();
+                JSONArray segsArr = new JSONArray();
+                List<BdSegmentPlan> segPlans = fullPlan ? new ArrayList<BdSegmentPlan>(pl.items.size()) : null;
+
+                for (int ci = 0; ci < pl.items.size(); ci++) {
+                    BdPlayItem item = pl.items.get(ci);
+                    BdClipInfo clpi = clpiCache.get(item.clipName);
+                    if (clpi == null && ci < clipCheckLimit) {
+                        try {
+                            byte[] cb = storage.readSmallFile("BDMV/CLIPINF/" + item.clipName + ".clpi", 512 * 1024);
+                            clpi = parseClpi(item.clipName, cb);
+                        } catch (Throwable ex) {
+                            clpi = new BdClipInfo();
+                            clpi.clipName = item.clipName;
+                        }
+                        clpiCache.put(item.clipName, clpi);
+                    }
+                    if (clpi != null) {
+                        if (clpi.isUhdClpi) discIsUhd = true;
+                        if (clpi.hasDvPid1015) pl.hasDv = true;
+                        if (pl.videoCodec.isEmpty() && !clpi.videoCodec.isEmpty()) pl.videoCodec = clpi.videoCodec;
+                        if (pl.videoFormat.isEmpty() && !clpi.videoFormat.isEmpty()) pl.videoFormat = clpi.videoFormat;
+                        if (pl.fps <= 0.0 && clpi.fps > 0.0) pl.fps = clpi.fps;
+                        if (pl.hdrSummary.isEmpty() && !clpi.hdrHint.isEmpty()) pl.hdrSummary = clpi.hdrHint;
+                        if (seenClipsInTitle.add(item.clipName)) {
+                            pl.totalEpEntries += clpi.epMap.size();
+                        }
+                    }
+
+                    List<BdExtent> exts = null;
+                    long clipBytes = 0L;
+                    if (fullPlan) {
+                        exts = extCache.get(item.clipName);
+                        if (exts == null) {
+                            try {
+                                exts = storage.resolveFileExtents("BDMV/STREAM/" + item.clipName + ".m2ts");
+                            } catch (Throwable ex) {
+                                exts = Collections.emptyList();
+                            }
+                            extCache.put(item.clipName, exts);
+                        }
+                        pl.resolvedExtentCount += exts.size();
+                        for (BdExtent ex : exts) {
+                            clipBytes += ex.length;
+                            pl.totalClipBytes += ex.length;
+                            if (pl.firstIsoOffset < 0L && isIso) {
+                                pl.firstIsoOffset = ex.offset;
+                            }
+                        }
+
+                        // Wyznaczenie okna bajtów (192 B/pkt) i przycięcia czasowego z EP_map dla Fazy 2
+                        long startSpn = -1L;
+                        long endSpn = -1L;
+                        long actualStartPts45k = item.inTime45k;
+                        boolean useFullFile = true;
+                        long winStartRaw = 0L;
+                        long winEndRaw = (clipBytes / 192L) * 192L;
+                        long clipStartUs = 0L;
+                        long clipEndUs = Math.max(1000L, item.durationMs * 1000L);
+
+                        if (clpi != null && !clpi.epMap.isEmpty() && clipBytes >= 192L) {
+                            BdEpEntry startEp = clpi.findEntryForPts45k(item.inTime45k, false);
+                            BdEpEntry endEp = clpi.findEntryForPts45k(item.outTime45k, true);
+                            BdEpEntry firstEp = clpi.epMap.get(0);
+                            BdEpEntry lastEp = clpi.epMap.get(clpi.epMap.size() - 1);
+                            if (startEp != null) {
+                                startSpn = startEp.spn;
+                                actualStartPts45k = startEp.pts45k;
+                            }
+                            if (endEp != null) {
+                                endSpn = endEp.spn;
+                            }
+                            boolean startsAtBeginning = (startSpn <= 0L)
+                                    || (item.inTime45k <= firstEp.pts45k + 90000L);
+                            boolean endsAtEnd = (endSpn < 0L)
+                                    || (item.outTime45k >= lastEp.pts45k - 90000L);
+                            if (pl.items.size() == 1 && startsAtBeginning && endsAtEnd) {
+                                useFullFile = true;
+                                winStartRaw = 0L;
+                                winEndRaw = (clipBytes / 192L) * 192L;
+                                clipStartUs = 0L;
+                                clipEndUs = Math.max(1000L, item.durationMs * 1000L);
+                            } else {
+                                useFullFile = (startsAtBeginning && endsAtEnd && pl.items.size() == 1);
+                                winStartRaw = startsAtBeginning ? 0L : Math.min(winEndRaw, Math.max(0L, startSpn * 192L));
+                                if (endsAtEnd) {
+                                    winEndRaw = (clipBytes / 192L) * 192L;
+                                } else {
+                                    // Dodaj margines 128 KB (~680 pakietów) za endSpn, aby zamknąć ostatni GOP
+                                    long endRaw = Math.min(clipBytes, (endSpn + 1L) * 192L + 131072L);
+                                    winEndRaw = Math.max(winStartRaw + 192L, (endRaw / 192L) * 192L);
+                                }
+                                long deltaTicks = Math.max(0L, item.inTime45k - actualStartPts45k);
+                                long deltaUs = (deltaTicks * 1000000L) / 45000L;
+                                if (deltaUs < 100000L || deltaUs > 10000000L) deltaUs = 0L;
+                                clipStartUs = deltaUs;
+                                clipEndUs = clipStartUs + Math.max(1000L, item.durationMs * 1000L);
+                                if (startsAtBeginning && endsAtEnd && clipStartUs == 0L) {
+                                    useFullFile = true;
+                                }
+                            }
+                        }
+                        long basePts45k = item.inTime45k;
+                        long[] epPtsUsArr = null;
+                        long[] epTsPosArr = null;
+                        if (clpi != null && !clpi.epMap.isEmpty() && winEndRaw > winStartRaw) {
+                            basePts45k = useFullFile ? clpi.epMap.get(0).pts45k : actualStartPts45k;
+                            int epN = clpi.epMap.size();
+                            long[] tmpPts = new long[epN + 1];
+                            long[] tmpPos = new long[epN + 1];
+                            int outCnt = 0;
+                            for (int ei = 0; ei < epN; ei++) {
+                                BdEpEntry ep = clpi.epMap.get(ei);
+                                long rawOff = ep.spn * 192L;
+                                if (rawOff < winStartRaw || rawOff >= winEndRaw) continue;
+                                long tsPos = ((rawOff - winStartRaw) / 192L) * 188L;
+                                long rel45k = (ep.pts45k >= basePts45k) ? (ep.pts45k - basePts45k) : 0L;
+                                long ptsUs = (rel45k * 1000000L) / 45000L;
+                                if (outCnt == 0 && (ptsUs > 0L || tsPos > 0L)) {
+                                    tmpPts[0] = 0L;
+                                    tmpPos[0] = 0L;
+                                    outCnt = 1;
+                                }
+                                if (outCnt > 0 && (ptsUs <= tmpPts[outCnt - 1] || tsPos <= tmpPos[outCnt - 1])) {
+                                    continue;
+                                }
+                                tmpPts[outCnt] = ptsUs;
+                                tmpPos[outCnt] = tsPos;
+                                outCnt++;
+                            }
+                            if (outCnt >= 2) {
+                                epPtsUsArr = Arrays.copyOf(tmpPts, outCnt);
+                                epTsPosArr = Arrays.copyOf(tmpPos, outCnt);
+                            }
+                        }
+                        String segNfsPath = isIso
+                                ? relPath
+                                : ((!exts.isEmpty() && exts.get(0).relPath != null)
+                                    ? exts.get(0).relPath
+                                    : (relPath + "/BDMV/STREAM/" + item.clipName + ".m2ts"));
+                        if (!exts.isEmpty()) {
+                            segPlans.add(new BdSegmentPlan(
+                                    item.clipName, segNfsPath, exts, clipBytes,
+                                    item.inTime45k, item.outTime45k, item.durationMs,
+                                    winStartRaw, winEndRaw, useFullFile, clipStartUs, clipEndUs,
+                                    basePts45k, epPtsUsArr, epTsPosArr
+                            ));
+                        }
+                    }
+
+                    if (ci < 40) {
+                        JSONObject sj = new JSONObject();
+                        sj.put("clip", item.clipName + ".m2ts");
+                        sj.put("in_45k", item.inTime45k);
+                        sj.put("out_45k", item.outTime45k);
+                        sj.put("dur_ms", item.durationMs);
+                        if (clpi != null && !clpi.epMap.isEmpty()) {
+                            sj.put("ep_count", clpi.epMap.size());
+                            sj.put("start_spn", clpi.findSpnForPts45k(item.inTime45k, false));
+                            sj.put("end_spn", clpi.findSpnForPts45k(item.outTime45k, true));
+                        }
+                        if (exts != null && !exts.isEmpty()) {
+                            sj.put("extents", exts.size());
+                            sj.put("first_off", exts.get(0).offset);
+                            sj.put("bytes", clipBytes);
+                        }
+                        segsArr.put(sj);
+                    }
+                }
+
+                if ("2160p".equals(pl.videoFormat)) discIsUhd = true;
+                if (pl.hasDv) {
+                    pl.hdrSummary = "Dolby Vision P7";
+                } else if (pl.hdrSummary.isEmpty() && "2160p".equals(pl.videoFormat) && "HEVC".equals(pl.videoCodec)) {
+                    pl.hdrSummary = "HDR10";
+                }
+
+                // Zbuduj słownik PID -> metadane STN oraz zarejestruj plan odtwarzania
+                Map<Integer, BdStnMeta> stnByPid = new HashMap<Integer, BdStnMeta>();
+                List<BdStnMeta> audioStnList = new ArrayList<BdStnMeta>();
+                List<BdStnMeta> subStnList = new ArrayList<BdStnMeta>();
+                JSONArray audArr = new JSONArray();
+                JSONArray subArr = new JSONArray();
+                if (!pl.items.isEmpty()) {
+                    BdPlayItem f0 = pl.items.get(0);
+                    for (int vi = 0; vi < f0.videoStreams.size(); vi++) {
+                        BdStreamInfo v = f0.videoStreams.get(vi);
+                        if (v.pid > 0) {
+                            stnByPid.put(v.pid, new BdStnMeta(v.pid, 0, v.codingType, v.codec, "", "", "", vi, false));
+                        }
+                    }
+                    for (int svi = 0; svi < f0.secVideoStreams.size(); svi++) {
+                        BdStreamInfo sv = f0.secVideoStreams.get(svi);
+                        if (sv.pid > 0) {
+                            stnByPid.put(sv.pid, new BdStnMeta(sv.pid, 7, sv.codingType, sv.codec, "", "", "", svi, false));
+                        }
+                    }
+                    Map<String, Integer> audKeyCnt = new HashMap<String, Integer>();
+                    for (BdStreamInfo a : f0.audioStreams) {
+                        String ak = a.lang + "|" + a.codec + "|" + a.channels;
+                        Integer prevC = audKeyCnt.get(ak);
+                        audKeyCnt.put(ak, prevC == null ? 1 : (prevC + 1));
+                    }
+                    for (int ai = 0; ai < f0.audioStreams.size(); ai++) {
+                        BdStreamInfo a = f0.audioStreams.get(ai);
+                        String ak = a.lang + "|" + a.codec + "|" + a.channels;
+                        Integer cntObj = audKeyCnt.get(ak);
+                        boolean dupAud = (cntObj != null && cntObj > 1);
+                        BdStnMeta m = new BdStnMeta(a.pid, 1, a.codingType, a.codec, a.lang, a.channels, a.sampleRate, ai, dupAud);
+                        audioStnList.add(m);
+                        if (a.pid > 0) stnByPid.put(a.pid, m);
+                        JSONObject aj = new JSONObject();
+                        aj.put("pid", String.format(Locale.ROOT, "0x%04X", a.pid));
+                        aj.put("codec", a.codec);
+                        aj.put("channels", a.channels);
+                        aj.put("rate", a.sampleRate);
+                        aj.put("lang", a.lang.toUpperCase(Locale.ROOT));
+                        audArr.put(aj);
+                    }
+                    Map<String, Integer> subKeyCnt = new HashMap<String, Integer>();
+                    for (BdStreamInfo s : f0.pgStreams) {
+                        String sk = s.lang;
+                        Integer prevC = subKeyCnt.get(sk);
+                        subKeyCnt.put(sk, prevC == null ? 1 : (prevC + 1));
+                    }
+                    for (int si = 0; si < f0.pgStreams.size(); si++) {
+                        BdStreamInfo s = f0.pgStreams.get(si);
+                        Integer cntObj = subKeyCnt.get(s.lang);
+                        boolean dupSub = (cntObj != null && cntObj > 1);
+                        BdStnMeta m = new BdStnMeta(s.pid, 2, s.codingType, s.codec, s.lang, "", "", si, dupSub);
+                        subStnList.add(m);
+                        if (s.pid > 0) stnByPid.put(s.pid, m);
+                        JSONObject pj = new JSONObject();
+                        pj.put("pid", String.format(Locale.ROOT, "0x%04X", s.pid));
+                        pj.put("codec", s.codec);
+                        pj.put("lang", s.lang.toUpperCase(Locale.ROOT));
+                        subArr.put(pj);
+                    }
+                }
+
+                List<BdChapterInfo> chInfos = new ArrayList<BdChapterInfo>(pl.chapters.size());
+                JSONArray chArr = new JSONArray();
+                for (BdChapter ch : pl.chapters) {
+                    chInfos.add(new BdChapterInfo(ch.index, ch.startMs, ch.durationMs));
+                    JSONObject cj = new JSONObject();
+                    cj.put("num", ch.index);
+                    cj.put("start_ms", ch.startMs);
+                    cj.put("start_str", fmtDurationHms(ch.startMs));
+                    cj.put("dur_ms", ch.durationMs);
+                    cj.put("dur_str", fmtDurationHms(ch.durationMs));
+                    chArr.put(cj);
+                }
+
+                String bdUri = "";
+                if (segPlans != null && !segPlans.isEmpty()) {
+                    BdPlaylistPlan plan = new BdPlaylistPlan(
+                            discId, host.trim(), nfsPort, exportPath, relPath, isIso, uid, gid,
+                            discTitle, pl.mplsName, pl.totalDurationMs, pl.hasDv, pl.hdrSummary,
+                            pl.videoFormat, pl.videoCodec, pl.fps,
+                            segPlans, stnByPid, audioStnList, subStnList, chInfos
+                    );
+                    discSession.playlists.put(pl.mplsName, plan);
+                    discSession.playlists.put(pl.mplsName.toLowerCase(Locale.ROOT), plan);
+                    bdUri = "e2bd://" + discId + "/" + pl.mplsName;
+                }
+
+                JSONObject tj = new JSONObject();
+                tj.put("mpls", pl.mplsName);
+                tj.put("mpls_num", pl.mplsNum);
+                tj.put("bd_uri", bdUri);
+                tj.put("playable", !bdUri.isEmpty());
+                tj.put("is_main", pl.isMain);
+                tj.put("duration_ms", pl.totalDurationMs);
+                tj.put("duration_str", fmtDurationHms(pl.totalDurationMs));
+                tj.put("segment_count", pl.items.size());
+                tj.put("seamless", pl.items.size() > 1);
+                tj.put("chapter_count", pl.chapters.size());
+                tj.put("video_codec", pl.videoCodec);
+                tj.put("video_format", pl.videoFormat);
+                tj.put("fps", pl.fps);
+                tj.put("has_dv", pl.hasDv);
+                tj.put("hdr", pl.hdrSummary);
+                tj.put("has_pl_audio", pl.hasPolishAudio);
+                tj.put("has_pl_sub", pl.hasPolishSub);
+                tj.put("ep_entries", pl.totalEpEntries);
+                tj.put("extent_count", pl.resolvedExtentCount);
+                tj.put("total_bytes", pl.totalClipBytes);
+                tj.put("first_iso_offset", pl.firstIsoOffset);
+                tj.put("segments", segsArr);
+                tj.put("audio", audArr);
+                tj.put("subtitles", subArr);
+                tj.put("chapters", chArr);
+                titlesArr.put(tj);
+            }
+
+            synchronized (sessionLock) {
+                sessionCache.put(discId, discSession);
+            }
+
+            long elapsedMs = SystemClock.elapsedRealtime() - t0;
+
+            out.put("ok", true);
+            out.put("disc_id", discId);
+            out.put("is_iso", isIso);
+            out.put("disc_type", isIso ? "ISO" : "BDMV");
+            out.put("is_uhd", discIsUhd);
+            out.put("volume_label", volLabel);
+            out.put("meta_title", metaTitle);
+            out.put("disc_bytes", storage.getDiscTotalBytes());
+            out.put("storage_diag", storage.getStorageDiag());
+            out.put("index", indexObj);
+            out.put("mpls_total", sortedMpls.size());
+            out.put("mpls_unique", unique.size());
+            out.put("loops_skipped", skippedLoops);
+            out.put("screen_pass_warning", screenPassWarning);
+            out.put("screen_pass_count", screenPassCount);
+            out.put("inspect_ms", elapsedMs);
+            out.put("titles", titlesArr);
+
+            Log.i(TAG, "=== BLU-RAY INSPECT OK (" + elapsedMs + " ms) === "
+                    + (isIso ? "ISO" : "BDMV") + " id=" + discId + " [" + storage.getStorageDiag() + "]"
+                    + " UHD=" + discIsUhd
+                    + " vol=\"" + volLabel + "\" meta=\"" + metaTitle + "\""
+                    + " mpls=" + sortedMpls.size() + " (unique=" + unique.size()
+                    + ", loopsSkip=" + skippedLoops + ", shown=" + titlesArr.length() + ")"
+                    + (screenPassWarning ? (" [SCREEN_PASS=" + screenPassCount + "]") : ""));
+            for (int i = 0; i < Math.min(5, candidates.size()); i++) {
+                BdPlaylist pl = candidates.get(i);
+                int aCnt = pl.items.isEmpty() ? 0 : pl.items.get(0).audioStreams.size();
+                int sCnt = pl.items.isEmpty() ? 0 : pl.items.get(0).pgStreams.size();
+                Log.i(TAG, String.format(Locale.US,
+                        "  Title #%d %s %s%s | %s %s %.3ffps %s | segs=%d ch=%d aud=%d pgs=%d | epMap=%d exts=%d firstOff=%d",
+                        i + 1, pl.mplsName, fmtDurationHms(pl.totalDurationMs), pl.isMain ? " [MAIN]" : "",
+                        pl.videoFormat, pl.videoCodec, pl.fps, pl.hdrSummary,
+                        pl.items.size(), pl.chapters.size(), aCnt, sCnt,
+                        pl.totalEpEntries, pl.resolvedExtentCount, pl.firstIsoOffset));
+            }
+        } catch (Throwable t) {
+            long elapsedMs = SystemClock.elapsedRealtime() - t0;
+            Log.e(TAG, "Blu-ray inspect failed (" + elapsedMs + " ms) path=" + relPath, t);
+            try {
+                out.put("ok", false);
+                out.put("error", t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+                out.put("inspect_ms", elapsedMs);
+            } catch (Throwable ignored) {
+            }
+        } finally {
+            if (storage != null) {
+                try {
+                    storage.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return out.toString();
+    }
+}
+"""
+
+
+BD_M2TS_DATA_SOURCE_JAVA = r"""package org.kivy.android;
+
+import android.net.Uri;
+import android.util.Log;
+
+import androidx.media3.common.C;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.TransferListener;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Enigma2 TV v3.5 (Faza 2):
+ * Natywny DataSource Media3 dla segmentów Blu-ray (e2bdseg://<discId>/<mplsName>/<segIdx>).
+ * - Czyta bezpośrednio z NfsV3Client.NfsFileStream po mapie ekstentów UDF 2.50 (.iso) lub pliku BDMV (.m2ts).
+ * - Konwertuje w locie pakiety 192 B (BDAV M2TS) -> 188 B (standard MPEG-TS) na stałych buforach Zero-GC.
+ * - Obsługuje precyzyjny seek O(1) w obrębie wycinka [winStartRaw, winEndRaw).
+ */
+public class BdM2tsDataSource implements DataSource {
+    private static final String TAG = "BdM2tsDataSource";
+    private static final int PKTS_PER_BATCH = 512; // 512 * 192 = 98 304 B (~96 KB)
+    private static final int RAW_BATCH_BYTES = PKTS_PER_BATCH * 192;
+    private static final int TS_BATCH_BYTES = PKTS_PER_BATCH * 188;
+
+    private final List<TransferListener> listeners = new ArrayList<TransferListener>();
+    private final byte[] rawBuf = new byte[RAW_BATCH_BYTES];
+    private final byte[] tsBuf = new byte[TS_BATCH_BYTES];
+
+    private DataSpec activeSpec = null;
+    private Uri activeUri = null;
+    private boolean opened = false;
+    private volatile NfsV3Client.NfsFileStream nfsStream = null;
+    private BlurayDiscInspector.BdSegmentPlan segPlan = null;
+
+    private long winStartRaw = 0L;
+    private long winEndRaw = 0L;
+    private long rawClipPos = 0L;
+    private int curExtIdx = 0;
+    private long curExtLogicalStart = 0L;
+
+    private long tsBytesRemaining = C.LENGTH_UNSET;
+    private int tsBufPos = 0;
+    private int tsBufLen = 0;
+    private int skipInFirstTsPkt = 0;
+
+    @Override
+    public void addTransferListener(TransferListener transferListener) {
+        if (transferListener != null && !listeners.contains(transferListener)) {
+            listeners.add(transferListener);
+        }
+    }
+
+    private void seekNfsToRawClipPos(long targetRaw) throws IOException {
+        BlurayDiscInspector.BdSegmentPlan sp = this.segPlan;
+        NfsV3Client.NfsFileStream fs = this.nfsStream;
+        if (sp == null || fs == null) {
+            throw new IOException("BdM2tsDataSource: brak otwartego strumienia.");
+        }
+        long logicalCursor = 0L;
+        for (int i = 0; i < sp.extents.size(); i++) {
+            BlurayDiscInspector.BdExtent ext = sp.extents.get(i);
+            long extEnd = logicalCursor + ext.length;
+            if (targetRaw < extEnd) {
+                this.curExtIdx = i;
+                this.curExtLogicalStart = logicalCursor;
+                this.rawClipPos = targetRaw;
+                long physOff = ext.offset + (targetRaw - logicalCursor);
+                fs.seek(physOff);
+                return;
+            }
+            logicalCursor = extEnd;
+        }
+        this.curExtIdx = sp.extents.size();
+        this.curExtLogicalStart = logicalCursor;
+        this.rawClipPos = targetRaw;
+    }
+
+    private int readRawExactAligned(int wantRawBytes) throws IOException {
+        BlurayDiscInspector.BdSegmentPlan sp = this.segPlan;
+        NfsV3Client.NfsFileStream fs = this.nfsStream;
+        if (sp == null || fs == null || wantRawBytes <= 0) return 0;
+
+        long maxAvail = Math.max(0L, winEndRaw - rawClipPos);
+        int target = (int) Math.min((long) wantRawBytes, maxAvail);
+        target = (target / 192) * 192;
+        if (target <= 0) return 0;
+
+        int filled = 0;
+        while (filled < target && curExtIdx < sp.extents.size()) {
+            BlurayDiscInspector.BdExtent ext = sp.extents.get(curExtIdx);
+            long extEnd = curExtLogicalStart + ext.length;
+            long availInExt = extEnd - rawClipPos;
+            if (availInExt <= 0L) {
+                curExtLogicalStart = extEnd;
+                curExtIdx++;
+                if (curExtIdx < sp.extents.size()) {
+                    fs.seek(sp.extents.get(curExtIdx).offset);
+                }
+                continue;
+            }
+            int chunkWant = (int) Math.min((long) (target - filled), availInExt);
+            int n = fs.read(rawBuf, filled, chunkWant);
+            if (n <= 0) break;
+            filled += n;
+            rawClipPos += (long) n;
+        }
+        return filled;
+    }
+
+    @Override
+    public long open(DataSpec dataSpec) throws IOException {
+        close();
+        if (dataSpec == null || dataSpec.uri == null) {
+            throw new IOException("BdM2tsDataSource: brak URI.");
+        }
+        this.activeSpec = dataSpec;
+        this.activeUri = dataSpec.uri;
+        for (int i = 0; i < listeners.size(); i++) {
+            listeners.get(i).onTransferInitializing(this, dataSpec, true);
+        }
+
+        String uriStr = dataSpec.uri.toString();
+        BlurayDiscInspector.BdPlaylistPlan plan = BlurayDiscInspector.resolvePlaylistForPlayback(uriStr);
+        BlurayDiscInspector.BdSegmentPlan seg = BlurayDiscInspector.resolveSegmentForPlayback(uriStr);
+        if (plan == null || seg == null || seg.extents == null || seg.extents.isEmpty()) {
+            throw new IOException("BdM2tsDataSource: nie znaleziono aktywnej sesji Blu-ray dla " + uriStr);
+        }
+        this.segPlan = seg;
+        this.winStartRaw = (seg.winStartRaw / 192L) * 192L;
+        this.winEndRaw = Math.max(this.winStartRaw, (seg.winEndRaw / 192L) * 192L);
+        long pktCount = (this.winEndRaw - this.winStartRaw) / 192L;
+        long tsTotalLen = pktCount * 188L;
+
+        long reqTsPos = Math.max(0L, dataSpec.position);
+        long availTs = Math.max(0L, tsTotalLen - reqTsPos);
+        if (dataSpec.length != C.LENGTH_UNSET) {
+            this.tsBytesRemaining = Math.min(availTs, dataSpec.length);
+        } else {
+            this.tsBytesRemaining = availTs;
+        }
+        this.tsBufPos = 0;
+        this.tsBufLen = 0;
+
+        long startPktIdx = reqTsPos / 188L;
+        this.skipInFirstTsPkt = (int) (reqTsPos % 188L);
+        long startRawClipPos = this.winStartRaw + startPktIdx * 192L;
+
+        // Wyznacz fizyczny offset startowy dla NfsV3Client.openFile
+        long initPhysOff = 0L;
+        long logicalCursor = 0L;
+        int initExtIdx = 0;
+        long initExtLogicalStart = 0L;
+        boolean extFound = false;
+        for (int i = 0; i < seg.extents.size(); i++) {
+            BlurayDiscInspector.BdExtent ext = seg.extents.get(i);
+            if (startRawClipPos < logicalCursor + ext.length) {
+                initExtIdx = i;
+                initExtLogicalStart = logicalCursor;
+                initPhysOff = ext.offset + (startRawClipPos - logicalCursor);
+                extFound = true;
+                break;
+            }
+            logicalCursor += ext.length;
+        }
+        if (!extFound || this.tsBytesRemaining <= 0L) {
+            this.curExtIdx = seg.extents.size();
+            this.tsBytesRemaining = 0L;
+            this.opened = true;
+            for (int i = 0; i < listeners.size(); i++) {
+                listeners.get(i).onTransferStart(this, dataSpec, true);
+            }
+            return 0L;
+        }
+
+        String nfsUrl = NfsV3Client.buildNfsUri(
+                plan.host, plan.nfsPort, plan.exportPath, seg.nfsRelPath, plan.uid, plan.gid);
+        NfsV3Client.NfsFileStream fs = NfsV3Client.openFile(nfsUrl, initPhysOff);
+        this.nfsStream = fs;
+        this.curExtIdx = initExtIdx;
+        this.curExtLogicalStart = initExtLogicalStart;
+        this.rawClipPos = startRawClipPos;
+        this.opened = true;
+
+        for (int i = 0; i < listeners.size(); i++) {
+            listeners.get(i).onTransferStart(this, dataSpec, true);
+        }
+        return this.tsBytesRemaining;
+    }
+
+    @Override
+    public int read(byte[] buffer, int offset, int length) throws IOException {
+        if (length == 0) return 0;
+        if (tsBytesRemaining == 0L) return C.RESULT_END_OF_INPUT;
+
+        if (tsBufPos >= tsBufLen) {
+            int rawGot = readRawExactAligned(RAW_BATCH_BYTES);
+            int completePkts = rawGot / 192;
+            if (completePkts <= 0) {
+                tsBytesRemaining = 0L;
+                return C.RESULT_END_OF_INPUT;
+            }
+            int dstOff = 0;
+            for (int p = 0; p < completePkts; p++) {
+                System.arraycopy(rawBuf, p * 192 + 4, tsBuf, dstOff, 188);
+                dstOff += 188;
+            }
+            tsBufPos = 0;
+            tsBufLen = dstOff;
+            if (skipInFirstTsPkt > 0) {
+                tsBufPos = Math.min(tsBufLen, skipInFirstTsPkt);
+                skipInFirstTsPkt = 0;
+            }
+            DataSpec spec = this.activeSpec;
+            if (spec != null && rawGot > 0) {
+                for (int i = 0; i < listeners.size(); i++) {
+                    listeners.get(i).onBytesTransferred(this, spec, true, rawGot);
+                }
+            }
+        }
+
+        int avail = tsBufLen - tsBufPos;
+        if (avail <= 0) return C.RESULT_END_OF_INPUT;
+        int take = Math.min(length, avail);
+        if (tsBytesRemaining != C.LENGTH_UNSET && tsBytesRemaining < (long) take) {
+            take = (int) tsBytesRemaining;
+        }
+        if (take <= 0) return C.RESULT_END_OF_INPUT;
+
+        System.arraycopy(tsBuf, tsBufPos, buffer, offset, take);
+        tsBufPos += take;
+        if (tsBytesRemaining != C.LENGTH_UNSET) {
+            tsBytesRemaining -= (long) take;
+        }
+        return take;
+    }
+
+    @Override
+    public Uri getUri() {
+        return activeUri;
+    }
+
+    @Override
+    public Map<String, List<String>> getResponseHeaders() {
+        return Collections.emptyMap();
+    }
+
+    public void abortNow() {
+        NfsV3Client.NfsFileStream fs = this.nfsStream;
+        if (fs != null) {
+            try {
+                fs.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void close() throws IOException {
+        NfsV3Client.NfsFileStream fs = this.nfsStream;
+        this.nfsStream = null;
+        if (fs != null) {
+            try {
+                fs.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        DataSpec spec = this.activeSpec;
+        boolean wasOpened = this.opened;
+        this.opened = false;
+        this.activeSpec = null;
+        this.activeUri = null;
+        this.segPlan = null;
+        this.tsBytesRemaining = C.LENGTH_UNSET;
+        this.tsBufPos = 0;
+        this.tsBufLen = 0;
+        this.skipInFirstTsPkt = 0;
+        if (wasOpened && spec != null) {
+            for (int i = 0; i < listeners.size(); i++) {
+                listeners.get(i).onTransferEnd(this, spec, true);
+            }
+        }
+    }
+}
+"""
+
+
+BD_TS_PAYLOAD_READER_FACTORY_JAVA = r"""package org.kivy.android;
+
+import android.util.Log;
+import android.util.SparseArray;
+
+import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
+import androidx.media3.common.DataReader;
+import androidx.media3.common.Format;
+import androidx.media3.common.ParserException;
+import androidx.media3.common.util.ParsableByteArray;
+import androidx.media3.common.util.TimestampAdjuster;
+import androidx.media3.extractor.Extractor;
+import androidx.media3.extractor.ExtractorInput;
+import androidx.media3.extractor.ExtractorOutput;
+import androidx.media3.extractor.ForwardingExtractorInput;
+import androidx.media3.extractor.PositionHolder;
+import androidx.media3.extractor.SeekMap;
+import androidx.media3.extractor.SeekPoint;
+import androidx.media3.extractor.TrackOutput;
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
+import androidx.media3.extractor.ts.TsPayloadReader;
+
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Enigma2 TV v3.5 (Faza 3):
+ * Fabryka czytników PES dla surowych strumieni Blu-ray BDAV (HDMV):
+ * - 0x24: HEVC BL (PID 0x1011) + DV EL/RPU (PID 0x1015) -> łączenie po PTS i konwersja P7 -> P8.1 w locie
+ * - 0x80: HDMV LPCM (16/20/24-bit BE -> LE + remap kanałów 5.1/7.1)
+ * - 0x83: Dolby TrueHD + AC-3 Core (rozdzielone po PES stream_id_extension 0x72 / 0x76)
+ * - 0x84 / 0xA1: BDAV E-AC3 / Dolby Digital Plus (bezpieczna separacja Core 0x71 i Dependent 0x72)
+ * - 0x82 / 0x85 / 0x86 / 0xA2: DTS / DTS-HD HR / DTS-HD MA (sklejanie Core 0x71 + XLL 0x72)
+ * - 0x90: PGS Subtitles (składanie pełnych Display Setów po PES_packet_length -> application/pgs)
+ * - Wstrzykiwanie języków/etykiet z tabeli STN + precyzyjny seek O(log N) z CLPI EP_map
+ */
+public class BdTsPayloadReaderFactory implements TsPayloadReader.Factory {
+    private static final String TAG = "BdTsPayloadFactory";
+
+    private static final int BD_TYPE_HEVC = 0x24;
+    private static final int BD_TYPE_LPCM = 0x80;
+    private static final int BD_TYPE_AC3 = 0x81;
+    private static final int BD_TYPE_DTS = 0x82;
+    private static final int BD_TYPE_TRUEHD = 0x83;
+    private static final int BD_TYPE_EAC3 = 0x84;
+    private static final int BD_TYPE_DTS_HD_HR = 0x85;
+    private static final int BD_TYPE_DTS_HD_MA = 0x86;
+    private static final int BD_TYPE_PGS = 0x90;
+    private static final int BD_TYPE_SEC_EAC3 = 0xA1;
+    private static final int BD_TYPE_SEC_DTS = 0xA2;
+
+    private final DefaultTsPayloadReaderFactory defaultFactory;
+    private final BlurayDiscInspector.BdPlaylistPlan plan;
+    private final BdDvMerger dvMerger;
+
+    public BdTsPayloadReaderFactory(BlurayDiscInspector.BdPlaylistPlan plan, BdDvMerger dvMerger) {
+        this.plan = plan;
+        this.dvMerger = dvMerger;
+        this.defaultFactory = new DefaultTsPayloadReaderFactory(
+                DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                        | DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+                        | DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
+        );
+    }
+
+    @Override
+    public SparseArray<TsPayloadReader> createInitialPayloadReaders() {
+        return defaultFactory.createInitialPayloadReaders();
+    }
+
+    @Override
+    public TsPayloadReader createPayloadReader(int streamType, TsPayloadReader.EsInfo esInfo) {
+        switch (streamType) {
+            case BD_TYPE_HEVC:
+                if (dvMerger != null || (plan != null && plan.hasDv)) {
+                    return new BdHevcRoutingPayloadReader(defaultFactory, esInfo, dvMerger);
+                }
+                return defaultFactory.createPayloadReader(streamType, esInfo);
+            case BD_TYPE_LPCM:
+                return new BdLpcmPayloadReader();
+            case BD_TYPE_TRUEHD:
+                return new BdTrueHdPayloadReader();
+            case BD_TYPE_EAC3:
+            case BD_TYPE_SEC_EAC3:
+                return new BdEac3PayloadReader();
+            case BD_TYPE_DTS_HD_HR:
+            case BD_TYPE_DTS_HD_MA:
+            case BD_TYPE_SEC_DTS:
+                return new BdDtsHdPayloadReader();
+            case BD_TYPE_PGS:
+                return new BdPgsPayloadReader();
+            default:
+                return defaultFactory.createPayloadReader(streamType, esInfo);
+        }
+    }
+
+    // === WSPÓLNE POMOCNIKI NAGŁÓWKA AC-3 ===
+    private static int parseAc3Channels(byte[] data, int off, int len) {
+        if (data == null || off + 7 > len) return 6;
+        int acmod = (data[off + 6] & 0xE0) >>> 5;
+        int baseCh;
+        int bitPos = 3; // po 3 bitach acmod w data[off + 6]
+        switch (acmod) {
+            case 0: baseCh = 2; break;
+            case 1: baseCh = 1; break;
+            case 2: baseCh = 2; bitPos += 2; break; // dsurmod
+            case 3: baseCh = 3; bitPos += 2; break; // cmixlev
+            case 4: baseCh = 3; bitPos += 2; break; // surmixlev
+            case 5: baseCh = 4; bitPos += 4; break; // cmixlev + surmixlev
+            case 6: baseCh = 4; bitPos += 2; break; // surmixlev
+            case 7: baseCh = 5; bitPos += 4; break; // cmixlev + surmixlev
+            default: baseCh = 2; break;
+        }
+        int lfeByteIdx = off + 6 + (bitPos >>> 3);
+        int lfeBitInByte = 7 - (bitPos & 7);
+        int lfe = 0;
+        if (lfeByteIdx < len) {
+            lfe = ((data[lfeByteIdx] & 0xFF) >>> lfeBitInByte) & 1;
+        }
+        return baseCh + lfe;
+    }
+
+    private static int parseAc3SampleRate(byte[] data, int off, int len) {
+        if (data == null || off + 5 > len) return 48000;
+        int fscod = (data[off + 4] & 0xC0) >>> 6;
+        if (fscod == 1) return 44100;
+        if (fscod == 2) return 32000;
+        return 48000;
+    }
+
+    // === WSPÓLNY PARSER PAKIETÓW PES (Z PEŁNYM ODCZYTEM BDAV stream_id_extension) ===
+    private static abstract class BdPesPayloadReader implements TsPayloadReader {
+        private static final int MAX_PES_BYTES = 512 * 1024;
+        private TimestampAdjuster tsAdjuster;
+        private final byte[] hdrBuf = new byte[9];
+        private int hdrFilled = 0;
+        private int streamId = 0;
+        private int optFlags = 0;
+        private int optLen = 0;
+        private int optFilled = 0;
+        private final byte[] optBuf = new byte[256];
+        private long pesPtsUs = C.TIME_UNSET;
+        private int pesSubStreamId = -1;
+        private int pesExpectedPayload = 0;
+        private byte[] payloadBuf = new byte[16384];
+        private int payloadFilled = 0;
+        private int state = 0; // 0=idle, 1=hdr9, 2=opt, 3=payload
+
+        @Override
+        public void init(TimestampAdjuster timestampAdjuster, ExtractorOutput extractorOutput, TrackIdGenerator idGenerator) {
+            this.tsAdjuster = timestampAdjuster;
+            onInitTracks(extractorOutput, idGenerator);
+        }
+
+        @Override
+        public void seek() {
+            state = 0;
+            hdrFilled = 0;
+            optFilled = 0;
+            payloadFilled = 0;
+            pesExpectedPayload = 0;
+            pesPtsUs = C.TIME_UNSET;
+            pesSubStreamId = -1;
+            onSeek();
+        }
+
+        protected abstract void onInitTracks(ExtractorOutput extractorOutput, TrackIdGenerator idGenerator);
+
+        protected abstract void onSeek();
+
+        protected abstract void onPesPacket(byte[] data, int length, long ptsUs, int subStreamId);
+
+        private void parseOptionalHeader() {
+            int p = 0;
+            int ptsDtsFlags = (optFlags & 0xC0) >>> 6;
+            if ((ptsDtsFlags & 0x02) != 0) {
+                if (p + 5 <= optLen && tsAdjuster != null) {
+                    long pts90k = (((long) (optBuf[p] & 0x0E)) << 29)
+                            | (((long) (optBuf[p + 1] & 0xFF)) << 22)
+                            | (((long) (optBuf[p + 2] & 0xFE)) << 14)
+                            | (((long) (optBuf[p + 3] & 0xFF)) << 7)
+                            | (((long) (optBuf[p + 4] & 0xFE)) >>> 1);
+                    pesPtsUs = tsAdjuster.adjustTsTimestamp(pts90k);
+                }
+                p += 5;
+                if ((ptsDtsFlags & 0x01) != 0) {
+                    p += 5;
+                }
+            }
+            if ((optFlags & 0x20) != 0) p += 6; // ESCR
+            if ((optFlags & 0x10) != 0) p += 3; // ES_rate
+            if ((optFlags & 0x08) != 0) p += 1; // DSM_trick_mode
+            if ((optFlags & 0x04) != 0) p += 1; // additional_copy_info
+            if ((optFlags & 0x02) != 0) p += 2; // previous_PES_packet_CRC
+            if ((optFlags & 0x01) != 0 && p < optLen) {
+                int extFlags = optBuf[p++] & 0xFF;
+                if ((extFlags & 0x80) != 0) p += 16; // PES_private_data
+                if ((extFlags & 0x40) != 0 && p < optLen) {
+                    int packLen = optBuf[p++] & 0xFF;
+                    p += packLen;
+                }
+                if ((extFlags & 0x20) != 0) p += 2; // program_packet_sequence_counter
+                if ((extFlags & 0x10) != 0) p += 2; // P-STD_buffer
+                if ((extFlags & 0x01) != 0 && p + 2 <= optLen) {
+                    int ext2Len = optBuf[p] & 0x7F;
+                    if (ext2Len >= 1 && (optBuf[p + 1] & 0x80) == 0) {
+                        pesSubStreamId = optBuf[p + 1] & 0x7F;
+                    }
+                }
+            }
+        }
+
+        private void flushUnboundedIfAny() {
+            if (state == 3 && pesExpectedPayload == 0 && payloadFilled > 0) {
+                onPesPacket(payloadBuf, payloadFilled, pesPtsUs, pesSubStreamId);
+            }
+            payloadFilled = 0;
+            pesExpectedPayload = 0;
+        }
+
+        @Override
+        public void consume(ParsableByteArray data, int flags) throws ParserException {
+            if ((flags & FLAG_PAYLOAD_UNIT_START_INDICATOR) != 0) {
+                flushUnboundedIfAny();
+                state = 1;
+                hdrFilled = 0;
+                optFilled = 0;
+                optLen = 0;
+                streamId = 0;
+                optFlags = 0;
+                pesPtsUs = C.TIME_UNSET;
+                pesSubStreamId = -1;
+                pesExpectedPayload = 0;
+                payloadFilled = 0;
+            }
+            while (data.bytesLeft() > 0) {
+                if (state == 0) {
+                    data.skipBytes(data.bytesLeft());
+                    return;
+                }
+                if (state == 1) {
+                    int take = Math.min(9 - hdrFilled, data.bytesLeft());
+                    data.readBytes(hdrBuf, hdrFilled, take);
+                    hdrFilled += take;
+                    if (hdrFilled < 9) return;
+                    if ((hdrBuf[0] & 0xFF) != 0x00 || (hdrBuf[1] & 0xFF) != 0x00 || (hdrBuf[2] & 0xFF) != 0x01) {
+                        state = 0;
+                        return;
+                    }
+                    streamId = hdrBuf[3] & 0xFF;
+                    int pesLen = ((hdrBuf[4] & 0xFF) << 8) | (hdrBuf[5] & 0xFF);
+                    optFlags = hdrBuf[7] & 0xFF;
+                    optLen = hdrBuf[8] & 0xFF;
+                    pesExpectedPayload = (pesLen > 0) ? Math.max(0, pesLen - 3 - optLen) : 0;
+                    optFilled = 0;
+                    state = (optLen > 0) ? 2 : 3;
+                } else if (state == 2) {
+                    int take = Math.min(optLen - optFilled, data.bytesLeft());
+                    data.readBytes(optBuf, optFilled, take);
+                    optFilled += take;
+                    if (optFilled < optLen) return;
+                    parseOptionalHeader();
+                    state = 3;
+                } else if (state == 3) {
+                    int avail = data.bytesLeft();
+                    int take = (pesExpectedPayload > 0)
+                            ? Math.min(pesExpectedPayload - payloadFilled, avail)
+                            : avail;
+                    if (take <= 0) {
+                        if (pesExpectedPayload > 0) {
+                            onPesPacket(payloadBuf, payloadFilled, pesPtsUs, pesSubStreamId);
+                            payloadFilled = 0;
+                            state = 0;
+                        }
+                        return;
+                    }
+                    if (payloadFilled + take > MAX_PES_BYTES) {
+                        state = 0;
+                        payloadFilled = 0;
+                        return;
+                    }
+                    if (payloadFilled + take > payloadBuf.length) {
+                        int newCap = Math.min(MAX_PES_BYTES, Math.max(payloadBuf.length * 2, payloadFilled + take));
+                        payloadBuf = Arrays.copyOf(payloadBuf, newCap);
+                    }
+                    data.readBytes(payloadBuf, payloadFilled, take);
+                    payloadFilled += take;
+                    if (pesExpectedPayload > 0 && payloadFilled >= pesExpectedPayload) {
+                        onPesPacket(payloadBuf, payloadFilled, pesPtsUs, pesSubStreamId);
+                        payloadFilled = 0;
+                        state = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    // === 1. DOLBY TRUEHD + AC-3 CORE (BDAV 0x83: sub_stream_id 0x72 = TrueHD, 0x76 = AC-3 Core) ===
+    private static class BdTrueHdPayloadReader extends BdPesPayloadReader {
+        private TrackOutput trueHdOut;
+        private TrackOutput ac3Out;
+        private boolean trueHdFormatted = false;
+        private boolean ac3Formatted = false;
+        private boolean seenTrueHdMajorSync = false;
+        private long lastTrueHdPtsUs = C.TIME_UNSET;
+        private String thdFormatId = "";
+        private String ac3FormatId = "";
+        private final ParsableByteArray outPba = new ParsableByteArray();
+
+        @Override
+        protected void onInitTracks(ExtractorOutput extractorOutput, TrackIdGenerator idGenerator) {
+            idGenerator.generateNewId();
+            thdFormatId = idGenerator.getFormatId();
+            trueHdOut = extractorOutput.track(idGenerator.getTrackId(), C.TRACK_TYPE_AUDIO);
+
+            idGenerator.generateNewId();
+            ac3FormatId = idGenerator.getFormatId();
+            ac3Out = extractorOutput.track(idGenerator.getTrackId(), C.TRACK_TYPE_AUDIO);
+        }
+
+        @Override
+        protected void onSeek() {
+            seenTrueHdMajorSync = false;
+            lastTrueHdPtsUs = C.TIME_UNSET;
+        }
+
+        @Override
+        protected void onPesPacket(byte[] data, int length, long ptsUs, int subStreamId) {
+            if (length < 8) return;
+
+            boolean isAc3Core = (subStreamId == 0x76)
+                    || (subStreamId != 0x72 && (data[0] & 0xFF) == 0x0B && (data[1] & 0xFF) == 0x77);
+            if (isAc3Core) {
+                if (ptsUs == C.TIME_UNSET) return;
+                if (!ac3Formatted && ac3Out != null) {
+                    int sr = parseAc3SampleRate(data, 0, length);
+                    int ch = parseAc3Channels(data, 0, length);
+                    ac3Out.format(new Format.Builder()
+                            .setId(ac3FormatId)
+                            .setSampleMimeType("audio/ac3")
+                            .setChannelCount(ch)
+                            .setSampleRate(sr)
+                            .build());
+                    ac3Formatted = true;
+                }
+                if (ac3Out != null) {
+                    outPba.reset(data, length);
+                    ac3Out.sampleData(outPba, length);
+                    ac3Out.sampleMetadata(ptsUs, C.BUFFER_FLAG_KEY_FRAME, length, 0, null);
+                }
+                return;
+            }
+
+            boolean isMajorSync = (data[4] & 0xFF) == 0xF8
+                    && (data[5] & 0xFF) == 0x72
+                    && (data[6] & 0xFF) == 0x6F
+                    && (data[7] & 0xFF) == 0xBA;
+            long emitPts = (ptsUs != C.TIME_UNSET) ? ptsUs
+                    : ((lastTrueHdPtsUs != C.TIME_UNSET) ? (lastTrueHdPtsUs + 833L) : C.TIME_UNSET);
+            if (emitPts == C.TIME_UNSET) return;
+
+            if (isMajorSync) {
+                seenTrueHdMajorSync = true;
+                if (!trueHdFormatted && trueHdOut != null) {
+                    int srNibble = (data[8] & 0xF0) >>> 4;
+                    int sr = ((srNibble & 0x08) != 0) ? 44100 : 48000;
+                    int mult = srNibble & 0x07;
+                    if (mult == 1) sr *= 2;
+                    else if (mult == 2) sr *= 4;
+                    trueHdOut.format(new Format.Builder()
+                            .setId(thdFormatId)
+                            .setSampleMimeType("audio/true-hd")
+                            .setChannelCount(8)
+                            .setSampleRate(sr)
+                            .build());
+                    trueHdFormatted = true;
+                }
+            }
+            if (seenTrueHdMajorSync && trueHdOut != null) {
+                lastTrueHdPtsUs = emitPts;
+                outPba.reset(data, length);
+                trueHdOut.sampleData(outPba, length);
+                trueHdOut.sampleMetadata(emitPts, isMajorSync ? C.BUFFER_FLAG_KEY_FRAME : 0, length, 0, null);
+            }
+        }
+    }
+
+    // === 2. BDAV E-AC3 / DOLBY DIGITAL PLUS (0x84 / 0xA1: Core 0x71 + Dependent 0x72) ===
+    private static class BdEac3PayloadReader extends BdPesPayloadReader {
+        private TrackOutput out;
+        private String formatId = "";
+        private boolean formatted = false;
+        private boolean coreIsAc3 = false;
+        private final ParsableByteArray outPba = new ParsableByteArray();
+
+        @Override
+        protected void onInitTracks(ExtractorOutput extractorOutput, TrackIdGenerator idGenerator) {
+            idGenerator.generateNewId();
+            formatId = idGenerator.getFormatId();
+            out = extractorOutput.track(idGenerator.getTrackId(), C.TRACK_TYPE_AUDIO);
+        }
+
+        @Override
+        protected void onSeek() {
+        }
+
+        @Override
+        protected void onPesPacket(byte[] data, int length, long ptsUs, int subStreamId) {
+            if (out == null || length < 8 || ptsUs == C.TIME_UNSET) return;
+            if ((data[0] & 0xFF) != 0x0B || (data[1] & 0xFF) != 0x77) return;
+
+            int bsid = (data[5] & 0xF8) >>> 3;
+            int strmtyp = (data[2] & 0xC0) >>> 6;
+            boolean isDependent = (subStreamId == 0x72) || (bsid > 10 && strmtyp == 1);
+
+            // W BDAV 0x84 pakiety 0x71 (AC-3 Core 5.1 640k) i 0x72 (E-AC3 dependent) przychodzą naprzemiennie;
+            // odrzucamy samotne ramki dependent, aby nie migać formatem audio/ac3 <-> audio/eac3 co 32 ms
+            if (isDependent) {
+                return;
+            }
+
+            boolean isPureEac3 = (bsid > 10);
+            if (!formatted) {
+                coreIsAc3 = !isPureEac3;
+                int sr;
+                int ch;
+                if (isPureEac3) {
+                    int fscod = (data[4] & 0xC0) >>> 6;
+                    if (fscod == 3) {
+                        int fscod2 = (data[4] & 0x30) >>> 4;
+                        sr = (fscod2 == 0) ? 24000 : (fscod2 == 1 ? 22050 : 16000);
+                    } else {
+                        sr = (fscod == 1) ? 44100 : (fscod == 2 ? 32000 : 48000);
+                    }
+                    int acmod = (data[4] & 0x0E) >>> 1;
+                    int lfeon = data[4] & 0x01;
+                    int[] acmodCh = new int[]{2, 1, 2, 3, 3, 4, 4, 5};
+                    ch = acmodCh[acmod & 7] + lfeon;
+                } else {
+                    sr = parseAc3SampleRate(data, 0, length);
+                    ch = parseAc3Channels(data, 0, length);
+                }
+                out.format(new Format.Builder()
+                        .setId(formatId)
+                        .setSampleMimeType(isPureEac3 ? "audio/eac3" : "audio/ac3")
+                        .setChannelCount(ch)
+                        .setSampleRate(sr)
+                        .build());
+                formatted = true;
+            }
+            if ((coreIsAc3 && isPureEac3) || (!coreIsAc3 && !isPureEac3)) {
+                return;
+            }
+            outPba.reset(data, length);
+            out.sampleData(outPba, length);
+            out.sampleMetadata(ptsUs, C.BUFFER_FLAG_KEY_FRAME, length, 0, null);
+        }
+    }
+
+    // === 3. BDAV DTS-HD HR / MA (0x85 / 0x86 / 0xA2: sklejanie Core 0x71 + Extension 0x72) ===
+    private static class BdDtsHdPayloadReader extends BdPesPayloadReader {
+        private TrackOutput out;
+        private String formatId = "";
+        private boolean formatted = false;
+        private byte[] pendingCore = null;
+        private int pendingCoreLen = 0;
+        private long pendingCorePts = C.TIME_UNSET;
+        private byte[] combinedBuf = new byte[32768];
+        private final ParsableByteArray outPba = new ParsableByteArray();
+
+        @Override
+        protected void onInitTracks(ExtractorOutput extractorOutput, TrackIdGenerator idGenerator) {
+            idGenerator.generateNewId();
+            formatId = idGenerator.getFormatId();
+            out = extractorOutput.track(idGenerator.getTrackId(), C.TRACK_TYPE_AUDIO);
+        }
+
+        @Override
+        protected void onSeek() {
+            pendingCoreLen = 0;
+            pendingCorePts = C.TIME_UNSET;
+        }
+
+        private void emitDtsFrame(byte[] buf, int len, long ptsUs) {
+            if (out == null || len < 12 || ptsUs == C.TIME_UNSET) return;
+            if (!formatted) {
+                out.format(new Format.Builder()
+                        .setId(formatId)
+                        .setSampleMimeType("audio/vnd.dts")
+                        .setChannelCount(6)
+                        .setSampleRate(48000)
+                        .build());
+                formatted = true;
+            }
+            outPba.reset(buf, len);
+            out.sampleData(outPba, len);
+            out.sampleMetadata(ptsUs, C.BUFFER_FLAG_KEY_FRAME, len, 0, null);
+        }
+
+        @Override
+        protected void onPesPacket(byte[] data, int length, long ptsUs, int subStreamId) {
+            if (out == null || length < 8) return;
+            boolean isExt = (subStreamId == 0x72)
+                    || ((data[0] & 0xFF) == 0x64 && (data[1] & 0xFF) == 0x58
+                        && (data[2] & 0xFF) == 0x20 && (data[3] & 0xFF) == 0x25);
+            if (isExt) {
+                if (pendingCore != null && pendingCoreLen > 0) {
+                    int total = pendingCoreLen + length;
+                    if (combinedBuf.length < total) {
+                        combinedBuf = new byte[total];
+                    }
+                    System.arraycopy(pendingCore, 0, combinedBuf, 0, pendingCoreLen);
+                    System.arraycopy(data, 0, combinedBuf, pendingCoreLen, length);
+                    long emitPts = (pendingCorePts != C.TIME_UNSET) ? pendingCorePts : ptsUs;
+                    pendingCoreLen = 0;
+                    pendingCorePts = C.TIME_UNSET;
+                    emitDtsFrame(combinedBuf, total, emitPts);
+                }
+                return;
+            }
+            // Nowa ramka DTS Core — wyślij ewentualną poprzednią, jeśli nie miała rozszerzenia
+            if (pendingCore != null && pendingCoreLen > 0) {
+                emitDtsFrame(pendingCore, pendingCoreLen, pendingCorePts);
+            }
+            if (pendingCore == null || pendingCore.length < length) {
+                pendingCore = new byte[Math.max(16384, length)];
+            }
+            System.arraycopy(data, 0, pendingCore, 0, length);
+            pendingCoreLen = length;
+            pendingCorePts = ptsUs;
+        }
+    }
+
+    // === 4. HDMV LPCM (BDAV 0x80: 4-bajtowy nagłówek + BE->LE + remap kanałów 5.1/7.1) ===
+    private static class BdLpcmPayloadReader extends BdPesPayloadReader {
+        private TrackOutput out;
+        private String formatId = "";
+        private boolean formatted = false;
+        private byte[] pcmOut = new byte[16384];
+        private final ParsableByteArray outPba = new ParsableByteArray();
+
+        @Override
+        protected void onInitTracks(ExtractorOutput extractorOutput, TrackIdGenerator idGenerator) {
+            idGenerator.generateNewId();
+            formatId = idGenerator.getFormatId();
+            out = extractorOutput.track(idGenerator.getTrackId(), C.TRACK_TYPE_AUDIO);
+        }
+
+        @Override
+        protected void onSeek() {
+        }
+
+        @Override
+        protected void onPesPacket(byte[] data, int length, long ptsUs, int subStreamId) {
+            if (out == null || length <= 4 || ptsUs == C.TIME_UNSET) return;
+            int chAssign = (data[2] & 0xF0) >>> 4;
+            int srCode = data[2] & 0x0F;
+            int bitsCode = (data[3] & 0xC0) >>> 6;
+
+            int sr = (srCode == 4) ? 96000 : (srCode == 5 ? 192000 : 48000);
+            int bps = (bitsCode == 2 || bitsCode == 3) ? 3 : 2;
+            int pcmEnc = (bps == 3) ? C.ENCODING_PCM_24BIT : C.ENCODING_PCM_16BIT;
+
+            int logicalCh;
+            switch (chAssign) {
+                case 1: logicalCh = 1; break;
+                case 3: logicalCh = 2; break;
+                case 4:
+                case 5: logicalCh = 3; break;
+                case 6:
+                case 7: logicalCh = 4; break;
+                case 8: logicalCh = 5; break;
+                case 9: logicalCh = 6; break;
+                case 10: logicalCh = 7; break;
+                case 11: logicalCh = 8; break;
+                default: logicalCh = 2; break;
+            }
+            int codedCh = (logicalCh + 1) & ~1;
+
+            if (!formatted) {
+                out.format(new Format.Builder()
+                        .setId(formatId)
+                        .setSampleMimeType("audio/raw")
+                        .setChannelCount(logicalCh)
+                        .setSampleRate(sr)
+                        .setPcmEncoding(pcmEnc)
+                        .build());
+                formatted = true;
+            }
+
+            int inFrameBytes = codedCh * bps;
+            int outFrameBytes = logicalCh * bps;
+            int payloadBytes = length - 4;
+            int frames = payloadBytes / inFrameBytes;
+            if (frames <= 0) return;
+
+            int totalOut = frames * outFrameBytes;
+            if (pcmOut.length < totalOut) {
+                pcmOut = new byte[totalOut];
+            }
+
+            int[] chMap = null;
+            if (chAssign == 9) {
+                chMap = new int[]{0, 1, 2, 5, 3, 4};
+            } else if (chAssign == 11) {
+                chMap = new int[]{0, 1, 2, 7, 4, 5, 3, 6};
+            }
+
+            int inOff = 4;
+            int outOff = 0;
+            for (int f = 0; f < frames; f++) {
+                for (int c = 0; c < logicalCh; c++) {
+                    int srcCh = (chMap != null) ? chMap[c] : c;
+                    int s = inOff + srcCh * bps;
+                    if (bps == 2) {
+                        pcmOut[outOff++] = data[s + 1];
+                        pcmOut[outOff++] = data[s];
+                    } else {
+                        pcmOut[outOff++] = data[s + 2];
+                        pcmOut[outOff++] = data[s + 1];
+                        pcmOut[outOff++] = data[s];
+                    }
+                }
+                inOff += inFrameBytes;
+            }
+
+            outPba.reset(pcmOut, totalOut);
+            out.sampleData(outPba, totalOut);
+            out.sampleMetadata(ptsUs, C.BUFFER_FLAG_KEY_FRAME, totalOut, 0, null);
+        }
+    }
+
+    // === 5. NAPISY BLU-RAY PGS (BDAV 0x90 -> pełne Display Sety do application/pgs) ===
+    private static class BdPgsPayloadReader extends BdPesPayloadReader {
+        private TrackOutput out;
+        private final ByteArrayOutputStream displaySet = new ByteArrayOutputStream(8192);
+        private long dsPtsUs = C.TIME_UNSET;
+        private final ParsableByteArray outPba = new ParsableByteArray();
+
+        @Override
+        protected void onInitTracks(ExtractorOutput extractorOutput, TrackIdGenerator idGenerator) {
+            idGenerator.generateNewId();
+            out = extractorOutput.track(idGenerator.getTrackId(), C.TRACK_TYPE_TEXT);
+            out.format(new Format.Builder()
+                    .setId(idGenerator.getFormatId())
+                    .setSampleMimeType("application/pgs")
+                    .build());
+        }
+
+        @Override
+        protected void onSeek() {
+            displaySet.reset();
+            dsPtsUs = C.TIME_UNSET;
+        }
+
+        @Override
+        protected void onPesPacket(byte[] data, int length, long ptsUs, int subStreamId) {
+            if (out == null || length < 3) return;
+            int pos = 0;
+            while (pos + 3 <= length) {
+                int segType = data[pos] & 0xFF;
+                int segLen = ((data[pos + 1] & 0xFF) << 8) | (data[pos + 2] & 0xFF);
+                int totalSeg = 3 + segLen;
+                if (pos + totalSeg > length) break;
+
+                if (displaySet.size() == 0 && ptsUs != C.TIME_UNSET) {
+                    dsPtsUs = ptsUs;
+                }
+                if (displaySet.size() + totalSeg <= 512 * 1024) {
+                    displaySet.write(data, pos, totalSeg);
+                }
+                pos += totalSeg;
+
+                if (segType == 0x80) {
+                    byte[] dsBytes = displaySet.toByteArray();
+                    long emitPts = (dsPtsUs != C.TIME_UNSET) ? dsPtsUs : ptsUs;
+                    displaySet.reset();
+                    dsPtsUs = C.TIME_UNSET;
+                    if (dsBytes.length > 0 && emitPts != C.TIME_UNSET) {
+                        outPba.reset(dsBytes, dsBytes.length);
+                        out.sampleData(outPba, dsBytes.length);
+                        out.sampleMetadata(emitPts, C.BUFFER_FLAG_KEY_FRAME, dsBytes.length, 0, null);
+                    }
+                }
+            }
+        }
+    }
+
+    // === 6. WRAPPER EKSTRAKTORA WSTRZYKUJĄCY METADANE STN (JĘZYKI/ETYKIETY) I WYCISZAJĄCY PID 0x1015 ===
+    private static class NoopTrackOutput implements TrackOutput {
+        private final byte[] scratch = new byte[4096];
+
+        @Override
+        public void format(Format format) {
+        }
+
+        @Override
+        public int sampleData(DataReader input, int length, boolean allowEndOfInput, int sampleDataPart) throws IOException {
+            int n = input.read(scratch, 0, Math.min(length, scratch.length));
+            if (n == C.RESULT_END_OF_INPUT) {
+                if (allowEndOfInput) return C.RESULT_END_OF_INPUT;
+                throw new EOFException();
+            }
+            return n;
+        }
+
+        @Override
+        public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+            data.skipBytes(length);
+        }
+
+        @Override
+        public void sampleMetadata(long timeUs, int flags, int size, int offset, CryptoData cryptoData) {
+        }
+    }
+
+    private static class StnFormatTrackOutput implements TrackOutput {
+        private final TrackOutput delegate;
+        private final BlurayDiscInspector.BdStnMeta meta;
+        private final boolean isAc3CoreSecondary;
+        private final int trackId;
+        private final int preferredAudioTrackId;
+
+        StnFormatTrackOutput(TrackOutput delegate, BlurayDiscInspector.BdStnMeta meta,
+                             boolean isAc3CoreSecondary, int trackId, int preferredAudioTrackId) {
+            this.delegate = delegate;
+            this.meta = meta;
+            this.isAc3CoreSecondary = isAc3CoreSecondary;
+            this.trackId = trackId;
+            this.preferredAudioTrackId = preferredAudioTrackId;
+        }
+
+        private static int parseStnChannelCount(String ch) {
+            if (ch == null || ch.isEmpty()) return Format.NO_VALUE;
+            if ("1.0".equals(ch)) return 1;
+            if ("2.0".equals(ch)) return 2;
+            if ("5.1".equals(ch)) return 6;
+            if ("7.1".equals(ch)) return 8;
+            return Format.NO_VALUE;
+        }
+
+        @Override
+        public void format(Format format) {
+            if (format != null && meta != null) {
+                Format.Builder fb = format.buildUpon();
+                if ((format.language == null || format.language.isEmpty() || "und".equalsIgnoreCase(format.language))
+                        && !meta.lang.isEmpty()) {
+                    fb.setLanguage(meta.lang);
+                }
+                if (meta.kind == 1) {
+                    if (!isAc3CoreSecondary && "audio/vnd.dts".equals(format.sampleMimeType)) {
+                        // Naprawia m.in. DTS-HD MA 2.0 (BdDtsHdPayloadReader domyślnie wpisuje 6ch)
+                        int stnCh = parseStnChannelCount(meta.channels);
+                        if (stnCh > 0 && stnCh != format.channelCount) {
+                            fb.setChannelCount(stnCh);
+                        }
+                    }
+                    boolean isPref = (preferredAudioTrackId > 0)
+                            ? (trackId == preferredAudioTrackId)
+                            : (!isAc3CoreSecondary && meta.stnIndex == 0);
+                    if (isPref) {
+                        fb.setSelectionFlags(C.SELECTION_FLAG_DEFAULT);
+                        fb.setRoleFlags(C.ROLE_FLAG_MAIN);
+                    } else {
+                        fb.setSelectionFlags(0);
+                        fb.setRoleFlags(0);
+                    }
+                }
+                if (format.label == null || format.label.isEmpty()) {
+                    String langUp = meta.lang.toUpperCase(Locale.ROOT);
+                    if (isAc3CoreSecondary) {
+                        StringBuilder lbl = new StringBuilder();
+                        if (meta.showIndexPrefix) lbl.append("#").append(meta.stnIndex + 1).append(" ");
+                        if (!langUp.isEmpty()) lbl.append(langUp).append(" • ");
+                        lbl.append("AC3 Core");
+                        fb.setLabel(lbl.toString());
+                    } else if (meta.kind == 1 && !meta.codec.isEmpty()) {
+                        StringBuilder lbl = new StringBuilder();
+                        if (meta.showIndexPrefix) lbl.append("#").append(meta.stnIndex + 1).append(" ");
+                        if (!langUp.isEmpty()) lbl.append(langUp).append(" • ");
+                        lbl.append(meta.codec);
+                        if (!meta.channels.isEmpty()) lbl.append(" ").append(meta.channels);
+                        fb.setLabel(lbl.toString());
+                    } else if (meta.kind == 2 && !langUp.isEmpty()) {
+                        StringBuilder lbl = new StringBuilder();
+                        if (meta.showIndexPrefix) lbl.append("#").append(meta.stnIndex + 1).append(" ");
+                        lbl.append(langUp).append(" (PGS)");
+                        fb.setLabel(lbl.toString());
+                    }
+                }
+                delegate.format(fb.build());
+                return;
+            }
+            delegate.format(format);
+        }
+
+        @Override
+        public int sampleData(DataReader input, int length, boolean allowEndOfInput, int sampleDataPart) throws IOException {
+            return delegate.sampleData(input, length, allowEndOfInput, sampleDataPart);
+        }
+
+        @Override
+        public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+            delegate.sampleData(data, length, sampleDataPart);
+        }
+
+        @Override
+        public void sampleMetadata(long timeUs, int flags, int size, int offset, CryptoData cryptoData) {
+            delegate.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+        }
+    }
+
+    private static class UnboundedLengthExtractorInput extends ForwardingExtractorInput {
+        UnboundedLengthExtractorInput(ExtractorInput input) {
+            super(input);
+        }
+
+        @Override
+        public long getLength() {
+            return C.LENGTH_UNSET;
+        }
+    }
+
+    private static class BdEpSeekMap implements SeekMap {
+        private final long[] epPtsUs;
+        private final long[] epTsPos;
+        private final long durationUs;
+        private final String clipName;
+
+        BdEpSeekMap(BlurayDiscInspector.BdSegmentPlan segPlan) {
+            this.epPtsUs = segPlan.epPtsUs;
+            this.epTsPos = segPlan.epTsPos;
+            long lastEp = (epPtsUs != null && epPtsUs.length > 0) ? epPtsUs[epPtsUs.length - 1] : 0L;
+            this.durationUs = Math.max(1000L, Math.max(segPlan.durationMs * 1000L, lastEp));
+            this.clipName = segPlan.clipName != null ? segPlan.clipName : "";
+        }
+
+        @Override
+        public boolean isSeekable() {
+            return true;
+        }
+
+        @Override
+        public long getDurationUs() {
+            return durationUs;
+        }
+
+        @Override
+        public SeekPoints getSeekPoints(long timeUs) {
+            if (epPtsUs == null || epPtsUs.length == 0) {
+                return new SeekPoints(SeekPoint.START);
+            }
+            long clamped = Math.max(0L, Math.min(timeUs, durationUs));
+            int idx = Arrays.binarySearch(epPtsUs, clamped);
+            if (idx < 0) {
+                idx = Math.max(0, (-idx - 1) - 1);
+            }
+            if (idx >= epPtsUs.length) {
+                idx = epPtsUs.length - 1;
+            }
+            long ptUs = epPtsUs[idx];
+            long ptPos = epTsPos[idx];
+            Log.i(TAG, "BdEpSeekMap[" + clipName + "] targetMs=" + (timeUs / 1000L)
+                    + " -> epMs=" + (ptUs / 1000L) + " tsPos=" + ptPos
+                    + " (idx=" + idx + "/" + epPtsUs.length + ")");
+            return new SeekPoints(new SeekPoint(ptUs, ptPos));
+        }
+    }
+
+    // =========================================================================
+    // FAZA 3: BLU-RAY DOLBY VISION (PID 0x1011 BL + PID 0x1015 RPU -> PROFILE 8.1)
+    // =========================================================================
+    private static class PendingBlFrame {
+        final byte[] data;
+        final long timeUs;
+        final int flags;
+        final TrackOutput.CryptoData cryptoData;
+
+        PendingBlFrame(byte[] data, long timeUs, int flags, TrackOutput.CryptoData cryptoData) {
+            this.data = data;
+            this.timeUs = timeUs;
+            this.flags = flags;
+            this.cryptoData = cryptoData;
+        }
+    }
+
+    private static class PendingRpu {
+        final long ptsUs;
+        final byte[] data;
+
+        PendingRpu(long ptsUs, byte[] data) {
+            this.ptsUs = ptsUs;
+            this.data = data;
+        }
+    }
+
+    public static class BdDvMerger {
+        private static final int MAX_BL_HOLD = 8;
+        private static final int MAX_RPU_QUEUE = 64;
+        private static final int MAX_BL_FRAME_BYTES = 16 * 1024 * 1024;
+        private static final long PTS_MATCH_TOL_US = 2500L;
+
+        private final BlurayDiscInspector.BdPlaylistPlan plan;
+        private final BlurayDiscInspector.BdSegmentPlan segPlan;
+
+        private TrackOutput downstream = null;
+        private BdDvElRpuReader elReader = null;
+        private boolean elPidRegistered = false;
+
+        private Format rawBlFormat = null;
+        private Format dvBlFormat = null;
+        private boolean dvModeDecided = false;
+        private boolean dvActive = false;
+        private boolean passthroughMode = false;
+        private boolean formatEmitted = false;
+
+        private byte[] blBuf = new byte[262144];
+        private int blBufLen = 0;
+        private final byte[] readScratch = new byte[8192];
+        private final ParsableByteArray outPba = new ParsableByteArray();
+
+        private final ArrayDeque<PendingBlFrame> blQueue = new ArrayDeque<PendingBlFrame>(16);
+        private final List<PendingRpu> rpuQueue = new ArrayList<PendingRpu>(32);
+        private byte[] lastValidRpu = null;
+        private long rpusReceived = 0L;
+        private long framesMerged = 0L;
+        private int fallbackLogs = 0;
+
+        public BdDvMerger(BlurayDiscInspector.BdPlaylistPlan plan, BlurayDiscInspector.BdSegmentPlan segPlan) {
+            this.plan = plan;
+            this.segPlan = segPlan;
+        }
+
+        void registerElReader(BdDvElRpuReader reader) {
+            this.elReader = reader;
+            this.elPidRegistered = true;
+        }
+
+        TrackOutput attachBlTrackOutput(TrackOutput base) {
+            this.downstream = base;
+            return new BdDvBlTrackOutput(this);
+        }
+
+        private void ensureBlCap(int need) {
+            if (blBuf.length >= need) return;
+            int cap = blBuf.length;
+            while (cap < need && cap < MAX_BL_FRAME_BYTES) {
+                cap = Math.min(MAX_BL_FRAME_BYTES, cap * 2);
+            }
+            if (cap < need) cap = need;
+            blBuf = Arrays.copyOf(blBuf, cap);
+        }
+
+        private Format buildPatchedHevcFormat(Format base) {
+            if (base == null) return null;
+            if (base.frameRate <= 1.0f && plan != null && plan.fps > 1.0) {
+                return base.buildUpon().setFrameRate((float) plan.fps).build();
+            }
+            return base;
+        }
+
+        private Format buildDvP81Format(Format base) {
+            if (base == null) return null;
+            double fps = (base.frameRate > 1.0f) ? (double) base.frameRate : (plan != null ? plan.fps : 23.976);
+            String dvCodecs = (fps > 31.0) ? "hev1.08.09" : "hev1.08.06";
+            ColorInfo.Builder cb = (base.colorInfo != null) ? base.colorInfo.buildUpon() : new ColorInfo.Builder();
+            cb.setColorSpace(C.COLOR_SPACE_BT2020)
+              .setColorRange(C.COLOR_RANGE_LIMITED)
+              .setColorTransfer(C.COLOR_TRANSFER_ST2084);
+            Format.Builder fb = base.buildUpon()
+                    .setSampleMimeType("video/dolby-vision")
+                    .setCodecs(dvCodecs)
+                    .setColorInfo(cb.build());
+            if (base.frameRate <= 1.0f && plan != null && plan.fps > 1.0) {
+                fb.setFrameRate((float) plan.fps);
+            }
+            return fb.build();
+        }
+
+        private void emitFormatNow() {
+            if (downstream == null || rawBlFormat == null) return;
+            Format chosen = dvActive ? dvBlFormat : rawBlFormat;
+            if (chosen == null) return;
+            formatEmitted = true;
+            if (dvActive) {
+                Log.i(TAG, "BdDvMerger: aktywowano Dolby Vision Profile 8.1 (codecs=" + chosen.codecs
+                        + ", " + chosen.width + "x" + chosen.height
+                        + ", fps=" + String.format(Locale.US, "%.3f", chosen.frameRate)
+                        + ", clip=" + (segPlan != null ? segPlan.clipName : "?") + ")");
+            } else {
+                Log.i(TAG, "BdDvMerger: fallback do czystego HEVC HDR10 (brak RPU na PID 0x1015)");
+            }
+            downstream.format(chosen);
+        }
+
+        void onBlFormat(Format format) {
+            this.rawBlFormat = buildPatchedHevcFormat(format);
+            this.dvBlFormat = buildDvP81Format(format);
+            if (!elPidRegistered) {
+                dvModeDecided = true;
+                dvActive = false;
+                passthroughMode = true;
+                if (downstream != null && rawBlFormat != null) {
+                    formatEmitted = true;
+                    downstream.format(rawBlFormat);
+                    if (blBufLen > 0) {
+                        outPba.reset(blBuf, blBufLen);
+                        downstream.sampleData(outPba, blBufLen, TrackOutput.SAMPLE_DATA_PART_MAIN);
+                        blBufLen = 0;
+                    }
+                }
+                return;
+            }
+            if (dvModeDecided && downstream != null) {
+                Format chosen = dvActive ? dvBlFormat : rawBlFormat;
+                if (chosen != null) {
+                    formatEmitted = true;
+                    downstream.format(chosen);
+                }
+            }
+        }
+
+        int onBlSampleData(DataReader input, int length, boolean allowEndOfInput, int sampleDataPart) throws IOException {
+            if (passthroughMode && downstream != null) {
+                return downstream.sampleData(input, length, allowEndOfInput, sampleDataPart);
+            }
+            int toRead = Math.min(length, readScratch.length);
+            int n = input.read(readScratch, 0, toRead);
+            if (n == C.RESULT_END_OF_INPUT) {
+                if (allowEndOfInput) return C.RESULT_END_OF_INPUT;
+                throw new EOFException();
+            }
+            if (n > 0) {
+                if (blBufLen + n <= MAX_BL_FRAME_BYTES) {
+                    ensureBlCap(blBufLen + n);
+                    System.arraycopy(readScratch, 0, blBuf, blBufLen, n);
+                    blBufLen += n;
+                } else {
+                    blBufLen = 0;
+                }
+            }
+            return n;
+        }
+
+        void onBlSampleData(ParsableByteArray data, int length, int sampleDataPart) {
+            if (data == null || length <= 0) return;
+            if (passthroughMode && downstream != null) {
+                downstream.sampleData(data, length, sampleDataPart);
+                return;
+            }
+            if (blBufLen + length <= MAX_BL_FRAME_BYTES) {
+                ensureBlCap(blBufLen + length);
+                data.readBytes(blBuf, blBufLen, length);
+                blBufLen += length;
+            } else {
+                data.skipBytes(length);
+                blBufLen = 0;
+            }
+        }
+
+        void onBlSampleMetadata(long timeUs, int flags, int size, int offset, TrackOutput.CryptoData cryptoData) {
+            if (passthroughMode && downstream != null) {
+                downstream.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+                return;
+            }
+            if (size <= 0 || offset < 0 || size + offset > blBufLen) {
+                if (offset > 0 && offset <= blBufLen) {
+                    System.arraycopy(blBuf, blBufLen - offset, blBuf, 0, offset);
+                    blBufLen = offset;
+                } else {
+                    blBufLen = 0;
+                }
+                return;
+            }
+            int frameEnd = blBufLen - offset;
+            int frameStart = frameEnd - size;
+            byte[] frameBytes = Arrays.copyOfRange(blBuf, frameStart, frameEnd);
+            if (offset > 0) {
+                System.arraycopy(blBuf, frameEnd, blBuf, 0, offset);
+            }
+            blBufLen = offset;
+
+            if (rawBlFormat == null) {
+                return;
+            }
+            blQueue.addLast(new PendingBlFrame(frameBytes, timeUs, flags, cryptoData));
+            drainMatched(false);
+        }
+
+        void onElRpuConverted(long ptsUs, byte[] rpuP81Bytes) {
+            if (passthroughMode || rpuP81Bytes == null || rpuP81Bytes.length < 12 || ptsUs == C.TIME_UNSET) {
+                return;
+            }
+            rpusReceived++;
+            while (rpuQueue.size() >= MAX_RPU_QUEUE) {
+                rpuQueue.remove(0);
+            }
+            rpuQueue.add(new PendingRpu(ptsUs, rpuP81Bytes));
+            drainMatched(false);
+        }
+
+        private int findMatchingRpuIndex(long blPtsUs) {
+            int bestIdx = -1;
+            long bestDiff = PTS_MATCH_TOL_US + 1L;
+            for (int i = 0; i < rpuQueue.size(); i++) {
+                long diff = Math.abs(rpuQueue.get(i).ptsUs - blPtsUs);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestIdx = i;
+                    if (diff == 0L) break;
+                }
+            }
+            return (bestDiff <= PTS_MATCH_TOL_US) ? bestIdx : -1;
+        }
+
+        private void pruneStaleRpus(long refPtsUs) {
+            long minKeep = refPtsUs - 3000000L;
+            for (int i = rpuQueue.size() - 1; i >= 0; i--) {
+                if (rpuQueue.get(i).ptsUs < minKeep) {
+                    rpuQueue.remove(i);
+                }
+            }
+        }
+
+        private void emitMergedFrame(PendingBlFrame bl, byte[] rpu) {
+            if (downstream == null || bl == null) return;
+            if (!formatEmitted) {
+                emitFormatNow();
+            }
+            outPba.reset(bl.data, bl.data.length);
+            downstream.sampleData(outPba, bl.data.length, TrackOutput.SAMPLE_DATA_PART_MAIN);
+            int totalSize = bl.data.length;
+            if (dvActive && rpu != null && rpu.length > 0) {
+                outPba.reset(rpu, rpu.length);
+                downstream.sampleData(outPba, rpu.length, TrackOutput.SAMPLE_DATA_PART_MAIN);
+                totalSize += rpu.length;
+                framesMerged++;
+            }
+            downstream.sampleMetadata(bl.timeUs, bl.flags, totalSize, 0, bl.cryptoData);
+        }
+
+        private void drainMatched(boolean forceFlush) {
+            while (!blQueue.isEmpty()) {
+                PendingBlFrame head = blQueue.peekFirst();
+                int rpuIdx = findMatchingRpuIndex(head.timeUs);
+                if (rpuIdx >= 0) {
+                    blQueue.removeFirst();
+                    PendingRpu matched = rpuQueue.remove(rpuIdx);
+                    lastValidRpu = matched.data;
+                    if (!dvModeDecided) {
+                        dvModeDecided = true;
+                        dvActive = true;
+                        emitFormatNow();
+                    }
+                    emitMergedFrame(head, matched.data);
+                    pruneStaleRpus(head.timeUs);
+                    continue;
+                }
+
+                if (!forceFlush && blQueue.size() < MAX_BL_HOLD) {
+                    break;
+                }
+
+                // Przekroczono okno MAX_BL_HOLD lub EOF bez dopasowania RPU dla najstarszej klatki BL
+                if (!dvModeDecided) {
+                    if (rpusReceived == 0L) {
+                        // Brak pakietów RPU (np. wtórne wideo PiP, nie Dolby Vision) -> czysty fallback HDR10
+                        dvModeDecided = true;
+                        dvActive = false;
+                        emitFormatNow();
+                        while (!blQueue.isEmpty()) {
+                            emitMergedFrame(blQueue.removeFirst(), null);
+                        }
+                        if (blBufLen > 0 && downstream != null) {
+                            outPba.reset(blBuf, blBufLen);
+                            downstream.sampleData(outPba, blBufLen, TrackOutput.SAMPLE_DATA_PART_MAIN);
+                            blBufLen = 0;
+                        }
+                        passthroughMode = true;
+                        return;
+                    } else {
+                        dvModeDecided = true;
+                        dvActive = true;
+                        emitFormatNow();
+                    }
+                }
+
+                blQueue.removeFirst();
+                byte[] fallbackRpu = null;
+                if (dvActive) {
+                    if (lastValidRpu != null) {
+                        fallbackRpu = lastValidRpu;
+                    } else if (!rpuQueue.isEmpty()) {
+                        // Klatka #0 tuż po seeku — pożyczamy RPU sąsiedniej klatki z tej samej sceny bez usuwania z kolejki
+                        fallbackRpu = rpuQueue.get(0).data;
+                    }
+                    if (fallbackLogs < 3) {
+                        fallbackLogs++;
+                        Log.i(TAG, "BdDvMerger: klatka BL ptsMs=" + (head.timeUs / 1000L)
+                                + " użyła sąsiedniego RPU (rpuQ=" + rpuQueue.size()
+                                + ", merged=" + framesMerged + ")");
+                    }
+                }
+                emitMergedFrame(head, fallbackRpu);
+            }
+        }
+
+        void onSeek() {
+            blQueue.clear();
+            rpuQueue.clear();
+            blBufLen = 0;
+            lastValidRpu = null;
+            fallbackLogs = 0;
+        }
+
+        void flushAtEof() {
+            if (elReader != null) {
+                elReader.flushPendingRpu();
+            }
+            drainMatched(true);
+        }
+    }
+
+    private static class BdDvBlTrackOutput implements TrackOutput {
+        private final BdDvMerger merger;
+
+        BdDvBlTrackOutput(BdDvMerger merger) {
+            this.merger = merger;
+        }
+
+        @Override
+        public void format(Format format) {
+            merger.onBlFormat(format);
+        }
+
+        @Override
+        public int sampleData(DataReader input, int length, boolean allowEndOfInput, int sampleDataPart) throws IOException {
+            return merger.onBlSampleData(input, length, allowEndOfInput, sampleDataPart);
+        }
+
+        @Override
+        public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+            merger.onBlSampleData(data, length, sampleDataPart);
+        }
+
+        @Override
+        public void sampleMetadata(long timeUs, int flags, int size, int offset, CryptoData cryptoData) {
+            merger.onBlSampleMetadata(timeUs, flags, size, offset, cryptoData);
+        }
+    }
+
+    // Lekki strumieniowy ekstraktor wyłącznie pakietów NAL 62 (RPU) z PID 0x1015 (ignoruje warstwy EL)
+    private static class BdDvElRpuReader {
+        private static final int MAX_RPU_BYTES = 16384;
+        private final BdDvMerger merger;
+        private TimestampAdjuster tsAdjuster;
+
+        private int pesState = 0; // 0=idle, 1=hdr9, 2=opt, 3=payload
+        private final byte[] hdrBuf = new byte[9];
+        private int hdrFilled = 0;
+        private int optFlags = 0;
+        private int optLen = 0;
+        private int optFilled = 0;
+        private final byte[] optBuf = new byte[256];
+        private long pesPtsUs = C.TIME_UNSET;
+
+        private int nalZeroRun = 0;
+        private int awaitingNalHdr = 0; // 0=nie, 1=bajt0, 2=bajt1(NAL 62)
+        private boolean capturingRpu = false;
+        private final byte[] rpuBuf = new byte[MAX_RPU_BYTES];
+        private int rpuFilled = 0;
+        private final byte[] convBuf = new byte[MAX_RPU_BYTES];
+        private boolean loggedFirstRpu = false;
+        private int failLogs = 0;
+
+        BdDvElRpuReader(BdDvMerger merger) {
+            this.merger = merger;
+        }
+
+        void init(TimestampAdjuster timestampAdjuster) {
+            this.tsAdjuster = timestampAdjuster;
+        }
+
+        void seek() {
+            pesState = 0;
+            hdrFilled = 0;
+            optFilled = 0;
+            optLen = 0;
+            pesPtsUs = C.TIME_UNSET;
+            nalZeroRun = 0;
+            awaitingNalHdr = 0;
+            capturingRpu = false;
+            rpuFilled = 0;
+        }
+
+        void flushPendingRpu() {
+            if (capturingRpu) {
+                capturingRpu = false;
+                finishRpuNal();
+            }
+        }
+
+        private void finishRpuNal() {
+            int len = rpuFilled;
+            rpuFilled = 0;
+            if (len < 18 || pesPtsUs == C.TIME_UNSET || merger == null) {
+                return;
+            }
+            String[] diag = (!loggedFirstRpu || failLogs < 3) ? new String[1] : null;
+            int convLen = TvExoController.convertP7RpuNalToP81(
+                    rpuBuf, 0, 4, len, convBuf, 0, false, diag);
+            if (convLen > 0) {
+                if (!loggedFirstRpu) {
+                    loggedFirstRpu = true;
+                    Log.i(TAG, "BdDvElRpuReader: pierwszy RPU P7 -> P8.1: "
+                            + (diag != null ? diag[0] : "ok") + " ptsMs=" + (pesPtsUs / 1000L));
+                }
+                merger.onElRpuConverted(pesPtsUs, Arrays.copyOf(convBuf, convLen));
+            } else if (diag != null && "already_p81".equals(diag[0])) {
+                if (!loggedFirstRpu) {
+                    loggedFirstRpu = true;
+                    Log.i(TAG, "BdDvElRpuReader: RPU już w Profile 8.1 (" + len + "B) ptsMs=" + (pesPtsUs / 1000L));
+                }
+                merger.onElRpuConverted(pesPtsUs, Arrays.copyOf(rpuBuf, len));
+            } else if (failLogs < 3) {
+                failLogs++;
+                Log.w(TAG, "BdDvElRpuReader: konwersja RPU nieudana (" + len + "B): "
+                        + (diag != null ? diag[0] : "unknown"));
+            }
+        }
+
+        private void parsePesPts() {
+            int ptsDtsFlags = (optFlags & 0xC0) >>> 6;
+            if ((ptsDtsFlags & 0x02) != 0 && optLen >= 5 && tsAdjuster != null) {
+                long pts90k = (((long) (optBuf[0] & 0x0E)) << 29)
+                        | (((long) (optBuf[1] & 0xFF)) << 22)
+                        | (((long) (optBuf[2] & 0xFE)) << 14)
+                        | (((long) (optBuf[3] & 0xFF)) << 7)
+                        | (((long) (optBuf[4] & 0xFE)) >>> 1);
+                pesPtsUs = tsAdjuster.adjustTsTimestamp(pts90k);
+            }
+        }
+
+        void consume(ParsableByteArray data, int flags) {
+            if ((flags & TsPayloadReader.FLAG_PAYLOAD_UNIT_START_INDICATOR) != 0) {
+                flushPendingRpu();
+                pesState = 1;
+                hdrFilled = 0;
+                optFilled = 0;
+                optLen = 0;
+                optFlags = 0;
+                pesPtsUs = C.TIME_UNSET;
+                nalZeroRun = 0;
+                awaitingNalHdr = 0;
+                capturingRpu = false;
+                rpuFilled = 0;
+            }
+            while (data.bytesLeft() > 0) {
+                if (pesState == 0) {
+                    data.skipBytes(data.bytesLeft());
+                    return;
+                }
+                if (pesState == 1) {
+                    int take = Math.min(9 - hdrFilled, data.bytesLeft());
+                    data.readBytes(hdrBuf, hdrFilled, take);
+                    hdrFilled += take;
+                    if (hdrFilled < 9) return;
+                    if ((hdrBuf[0] & 0xFF) != 0x00 || (hdrBuf[1] & 0xFF) != 0x00 || (hdrBuf[2] & 0xFF) != 0x01) {
+                        pesState = 0;
+                        return;
+                    }
+                    optFlags = hdrBuf[7] & 0xFF;
+                    optLen = hdrBuf[8] & 0xFF;
+                    optFilled = 0;
+                    pesState = (optLen > 0) ? 2 : 3;
+                } else if (pesState == 2) {
+                    int take = Math.min(optLen - optFilled, data.bytesLeft());
+                    data.readBytes(optBuf, optFilled, take);
+                    optFilled += take;
+                    if (optFilled < optLen) return;
+                    parsePesPts();
+                    pesState = 3;
+                } else {
+                    byte[] arr = data.getData();
+                    int pos = data.getPosition();
+                    int end = data.limit();
+                    for (int i = pos; i < end; i++) {
+                        int b = arr[i] & 0xFF;
+                        if (nalZeroRun >= 2 && b == 0x01) {
+                            if (capturingRpu) {
+                                int trim = Math.min(nalZeroRun, Math.max(0, rpuFilled - 6));
+                                rpuFilled -= trim;
+                                capturingRpu = false;
+                                finishRpuNal();
+                            }
+                            nalZeroRun = 0;
+                            awaitingNalHdr = 1;
+                            continue;
+                        }
+                        if (awaitingNalHdr == 1) {
+                            int nalType = (b >>> 1) & 0x3F;
+                            if (nalType == 62) {
+                                awaitingNalHdr = 2;
+                            } else {
+                                awaitingNalHdr = 0;
+                                capturingRpu = false;
+                            }
+                            nalZeroRun = (b == 0) ? 1 : 0;
+                            continue;
+                        }
+                        if (awaitingNalHdr == 2) {
+                            rpuBuf[0] = 0x00;
+                            rpuBuf[1] = 0x00;
+                            rpuBuf[2] = 0x00;
+                            rpuBuf[3] = 0x01;
+                            rpuBuf[4] = 0x7C;
+                            rpuBuf[5] = 0x01;
+                            rpuFilled = 6;
+                            capturingRpu = true;
+                            awaitingNalHdr = 0;
+                            nalZeroRun = (b == 0) ? 1 : 0;
+                            continue;
+                        }
+                        if (capturingRpu) {
+                            if (rpuFilled < MAX_RPU_BYTES) {
+                                rpuBuf[rpuFilled++] = (byte) b;
+                            } else {
+                                capturingRpu = false;
+                                rpuFilled = 0;
+                            }
+                        }
+                        if (b == 0) {
+                            if (nalZeroRun < 3) nalZeroRun++;
+                        } else {
+                            nalZeroRun = 0;
+                        }
+                    }
+                    data.setPosition(end);
+                    return;
+                }
+            }
+        }
+    }
+
+    // Router dla stream_type 0x24: PID 0x1011 -> H265Reader(+BdDvBlTrackOutput), PID 0x1015 -> BdDvElRpuReader lub drop
+    private static class BdHevcRoutingPayloadReader implements TsPayloadReader {
+        private final DefaultTsPayloadReaderFactory defaultFactory;
+        private final TsPayloadReader.EsInfo esInfo;
+        private final BdDvMerger dvMerger;
+        private TsPayloadReader blDelegate = null;
+        private BdDvElRpuReader elReader = null;
+        private boolean ignorePid = false;
+
+        BdHevcRoutingPayloadReader(DefaultTsPayloadReaderFactory defaultFactory,
+                                   TsPayloadReader.EsInfo esInfo,
+                                   BdDvMerger dvMerger) {
+            this.defaultFactory = defaultFactory;
+            this.esInfo = esInfo;
+            this.dvMerger = dvMerger;
+        }
+
+        private static TrackIdGenerator cloneIdGenerator(int firstId, String fmtId) {
+            if (fmtId != null) {
+                int slash = fmtId.indexOf('/');
+                if (slash > 0) {
+                    try {
+                        int progNum = Integer.parseInt(fmtId.substring(0, slash));
+                        return new TrackIdGenerator(progNum, firstId, 0x2000);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return new TrackIdGenerator(firstId, 0x2000);
+        }
+
+        @Override
+        public void init(TimestampAdjuster timestampAdjuster,
+                         final ExtractorOutput extractorOutput,
+                         TrackIdGenerator idGenerator) {
+            idGenerator.generateNewId();
+            int firstId = idGenerator.getTrackId();
+            String fmtId = idGenerator.getFormatId();
+            int pid = firstId & 0x1FFF;
+
+            if (pid == 0x1015) {
+                if (dvMerger != null) {
+                    this.elReader = new BdDvElRpuReader(dvMerger);
+                    this.elReader.init(timestampAdjuster);
+                    dvMerger.registerElReader(this.elReader);
+                    Log.i(TAG, "BdDvElRpuReader: aktywowano ekstrakcję RPU z PID 0x1015 (konwersja P7 -> P8.1 w locie)");
+                } else {
+                    this.ignorePid = true;
+                    Log.i(TAG, "BdHevcRouter: pomijam wtórny PID wideo 0x1015 (tryb HDR10 / ekran bez DV)");
+                }
+                return;
+            }
+
+            TsPayloadReader rawHevc = defaultFactory.createPayloadReader(BD_TYPE_HEVC, esInfo);
+            if (rawHevc == null) {
+                this.ignorePid = true;
+                return;
+            }
+            this.blDelegate = rawHevc;
+            TrackIdGenerator freshGen = cloneIdGenerator(firstId, fmtId);
+            if (dvMerger != null && pid == 0x1011) {
+                ExtractorOutput blInterceptOut = new ExtractorOutput() {
+                    @Override
+                    public TrackOutput track(int id, int type) {
+                        TrackOutput base = extractorOutput.track(id, type);
+                        if (type == C.TRACK_TYPE_VIDEO) {
+                            return dvMerger.attachBlTrackOutput(base);
+                        }
+                        return base;
+                    }
+
+                    @Override
+                    public void endTracks() {
+                        extractorOutput.endTracks();
+                    }
+
+                    @Override
+                    public void seekMap(SeekMap seekMap) {
+                        extractorOutput.seekMap(seekMap);
+                    }
+                };
+                rawHevc.init(timestampAdjuster, blInterceptOut, freshGen);
+            } else {
+                rawHevc.init(timestampAdjuster, extractorOutput, freshGen);
+            }
+        }
+
+        @Override
+        public void seek() {
+            if (blDelegate != null) {
+                blDelegate.seek();
+            }
+            if (elReader != null) {
+                elReader.seek();
+            }
+            if (dvMerger != null) {
+                dvMerger.onSeek();
+            }
+        }
+
+        @Override
+        public void consume(ParsableByteArray data, int flags) throws ParserException {
+            if (ignorePid) {
+                data.skipBytes(data.bytesLeft());
+                return;
+            }
+            if (elReader != null) {
+                elReader.consume(data, flags);
+                return;
+            }
+            if (blDelegate != null) {
+                blDelegate.consume(data, flags);
+            }
+        }
+    }
+
+    public static class BdStnExtractor implements Extractor {
+        private final Extractor delegate;
+        private final BlurayDiscInspector.BdPlaylistPlan plan;
+        private final BlurayDiscInspector.BdSegmentPlan segPlan;
+        private final BdDvMerger dvMerger;
+        private final int preferredAudioTrackId;
+        private final boolean hasEpSeekMap;
+        private ExtractorInput cachedRawInput = null;
+        private ExtractorInput cachedWrappedInput = null;
+
+        public BdStnExtractor(Extractor delegate, BlurayDiscInspector.BdPlaylistPlan plan,
+                              BlurayDiscInspector.BdSegmentPlan segPlan, BdDvMerger dvMerger) {
+            this(delegate, plan, segPlan, dvMerger, -1);
+        }
+
+        public BdStnExtractor(Extractor delegate, BlurayDiscInspector.BdPlaylistPlan plan,
+                              BlurayDiscInspector.BdSegmentPlan segPlan, BdDvMerger dvMerger,
+                              int preferredAudioTrackId) {
+            this.delegate = delegate;
+            this.plan = plan;
+            this.segPlan = segPlan;
+            this.dvMerger = dvMerger;
+            this.preferredAudioTrackId = preferredAudioTrackId;
+            this.hasEpSeekMap = (segPlan != null && segPlan.epPtsUs != null && segPlan.epPtsUs.length >= 2);
+        }
+
+        @Override
+        public boolean sniff(ExtractorInput input) throws IOException {
+            return delegate.sniff(input);
+        }
+
+        @Override
+        public void init(final ExtractorOutput output) {
+            delegate.init(new ExtractorOutput() {
+                @Override
+                public TrackOutput track(int id, int type) {
+                    int pid = id & 0x1FFF;
+                    if (type == C.TRACK_TYPE_VIDEO && pid == 0x1015) {
+                        Log.i(TAG, "BdStnExtractor: pomijam wtórny PID wideo 0x1015 (tryb HDR10 / bez DV)");
+                        return new NoopTrackOutput();
+                    }
+                    if (plan != null && plan.stnByPid != null && !plan.stnByPid.isEmpty()
+                            && (type == C.TRACK_TYPE_AUDIO || type == C.TRACK_TYPE_TEXT)) {
+                        BlurayDiscInspector.BdStnMeta meta = plan.stnByPid.get(pid);
+                        boolean enforceFilter = (type == C.TRACK_TYPE_AUDIO)
+                                ? (plan.audioStnList != null && !plan.audioStnList.isEmpty())
+                                : (plan.subStnList != null && !plan.subStnList.isEmpty());
+                        if (meta == null && enforceFilter) {
+                            // Na płytach seamless-branching PMT klipu zawiera PID-y wszystkich wersji montażowych;
+                            // wycinamy PID-y nieobecne w tabeli STN wybranej playlisty (.mpls).
+                            return new NoopTrackOutput();
+                        }
+                        TrackOutput base = output.track(id, type);
+                        if (meta != null) {
+                            boolean isSecondaryCore = (id >= 8192 && meta.codingType == BD_TYPE_TRUEHD);
+                            return new StnFormatTrackOutput(base, meta, isSecondaryCore, id, preferredAudioTrackId);
+                        }
+                        return base;
+                    }
+                    return output.track(id, type);
+                }
+
+                @Override
+                public void endTracks() {
+                    output.endTracks();
+                }
+
+                @Override
+                public void seekMap(SeekMap seekMap) {
+                    if (hasEpSeekMap) {
+                        BdEpSeekMap epMap = new BdEpSeekMap(segPlan);
+                        Log.i(TAG, "BdStnExtractor: aktywowano BdEpSeekMap (wpisy=" + segPlan.epPtsUs.length
+                                + ", durMs=" + (epMap.getDurationUs() / 1000L) + ")");
+                        output.seekMap(epMap);
+                        return;
+                    }
+                    output.seekMap(seekMap);
+                }
+            });
+        }
+
+        @Override
+        public int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
+            ExtractorInput eff = input;
+            if (hasEpSeekMap) {
+                if (input != cachedRawInput) {
+                    cachedRawInput = input;
+                    cachedWrappedInput = new UnboundedLengthExtractorInput(input);
+                }
+                eff = cachedWrappedInput;
+            }
+            int res = delegate.read(eff, seekPosition);
+            if (res == Extractor.RESULT_END_OF_INPUT && dvMerger != null) {
+                dvMerger.flushAtEof();
+            }
+            return res;
+        }
+
+        @Override
+        public void seek(long position, long timeUs) {
+            if (dvMerger != null) {
+                dvMerger.onSeek();
+            }
+            delegate.seek(position, timeUs);
+        }
+
+        @Override
+        public void release() {
+            cachedRawInput = null;
+            cachedWrappedInput = null;
+            if (dvMerger != null) {
+                dvMerger.onSeek();
+            }
+            delegate.release();
+        }
+
+        @Override
+        public Extractor getUnderlyingImplementation() {
+            return delegate.getUnderlyingImplementation();
+        }
+    }
+}
+"""
+
 
 NFS_DATA_SOURCE_JAVA = r'''package org.kivy.android;
 
@@ -18149,10 +23744,14 @@ import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -18172,6 +23771,9 @@ public class NfsHttpBridge {
     private static final AtomicLong totalBytesServed = new AtomicLong(0L);
     private static volatile String activeToken = "";
     private static final Map<String, String> tokenToNfsUrl = new ConcurrentHashMap<String, String>();
+    private static final Map<String, String> tokenToBdUrl = new ConcurrentHashMap<String, String>();
+    private static final Map<String, BdStartPoint> tokenToBdStartPoint = new ConcurrentHashMap<String, BdStartPoint>();
+    private static final Map<String, Integer> tokenToBdGen = new ConcurrentHashMap<String, Integer>();
     private static final Map<String, String> tokenToTsUrl = new ConcurrentHashMap<String, String>();
     private static final Map<String, Integer> tokenToTsGen = new ConcurrentHashMap<String, Integer>();
     private static final List<Socket> activeClients = Collections.synchronizedList(new ArrayList<Socket>());
@@ -18227,6 +23829,114 @@ public class NfsHttpBridge {
         return "http://127.0.0.1:" + listenPort + "/nfs/" + tok + "/" + encName;
     }
 
+    public static class BdStreamReg {
+        public final String httpUrl;
+        public final long actualStartMs;
+        public final int startSegIdx;
+
+        BdStreamReg(String httpUrl, long actualStartMs, int startSegIdx) {
+            this.httpUrl = httpUrl;
+            this.actualStartMs = actualStartMs;
+            this.startSegIdx = startSegIdx;
+        }
+    }
+
+    private static class BdStartPoint {
+        final int segIdx;
+        final long segRawStart;
+        final long actualStartMs;
+
+        BdStartPoint(int segIdx, long segRawStart, long actualStartMs) {
+            this.segIdx = segIdx;
+            this.segRawStart = segRawStart;
+            this.actualStartMs = actualStartMs;
+        }
+    }
+
+    private static BdStartPoint resolveBlurayStartPoint(BlurayDiscInspector.BdPlaylistPlan plan, long reqStartMs) {
+        if (plan == null || plan.segments == null || plan.segments.isEmpty()) {
+            return new BdStartPoint(0, 0L, 0L);
+        }
+        long targetMs = Math.max(0L, reqStartMs);
+        if (targetMs < 500L) {
+            BlurayDiscInspector.BdSegmentPlan s0 = plan.segments.get(0);
+            return new BdStartPoint(0, (s0.winStartRaw / 192L) * 192L, 0L);
+        }
+        long segBaseMs = 0L;
+        int chosenSeg = plan.segments.size() - 1;
+        long chosenSegBaseMs = 0L;
+        for (int si = 0; si < plan.segments.size(); si++) {
+            BlurayDiscInspector.BdSegmentPlan seg = plan.segments.get(si);
+            long dur = Math.max(0L, seg.durationMs);
+            if (targetMs < segBaseMs + dur || si == plan.segments.size() - 1) {
+                chosenSeg = si;
+                chosenSegBaseMs = segBaseMs;
+                break;
+            }
+            segBaseMs += dur;
+        }
+        BlurayDiscInspector.BdSegmentPlan seg = plan.segments.get(chosenSeg);
+        long wStart = (seg.winStartRaw / 192L) * 192L;
+        long wEnd = Math.max(wStart, (seg.winEndRaw / 192L) * 192L);
+        long localMs = Math.max(0L, targetMs - chosenSegBaseMs);
+        long localUs = localMs * 1000L + Math.max(0L, seg.clipStartUs);
+
+        if (seg.epPtsUs != null && seg.epTsPos != null && seg.epPtsUs.length >= 2) {
+            int idx = Arrays.binarySearch(seg.epPtsUs, localUs);
+            if (idx < 0) {
+                idx = Math.max(0, (-idx - 1) - 1);
+            }
+            if (idx >= seg.epPtsUs.length) {
+                idx = seg.epPtsUs.length - 1;
+            }
+            long epTsPos = seg.epTsPos[idx];
+            long epRawDelta = (epTsPos / 188L) * 192L;
+            long rawStart = Math.min(Math.max(wStart, wEnd - 192L), wStart + epRawDelta);
+            rawStart = (rawStart / 192L) * 192L;
+            long epRelUs = Math.max(0L, seg.epPtsUs[idx] - Math.max(0L, seg.clipStartUs));
+            long actualMs = chosenSegBaseMs + (epRelUs / 1000L);
+            return new BdStartPoint(chosenSeg, rawStart, actualMs);
+        }
+        // Fallback proporcjonalny jeśli brak EP_map
+        long spanRaw = Math.max(0L, wEnd - wStart);
+        long rawDelta = (seg.durationMs > 0L && spanRaw > 192L)
+                ? (((spanRaw * Math.min(localMs, seg.durationMs)) / seg.durationMs) / 192L) * 192L
+                : 0L;
+        return new BdStartPoint(chosenSeg, wStart + rawDelta, targetMs);
+    }
+
+    public static String registerBlurayStream(String e2bdUrl) throws IOException {
+        return registerBlurayStreamAt(e2bdUrl, 0L).httpUrl;
+    }
+
+    public static BdStreamReg registerBlurayStreamAt(String e2bdUrl, long startMs) throws IOException {
+        return registerBlurayStreamAt(e2bdUrl, startMs, TvVlcController.getPlaybackGen());
+    }
+
+    public static BdStreamReg registerBlurayStreamAt(String e2bdUrl, long startMs, int gen) throws IOException {
+        ensureStarted();
+        String tok = "b" + tokenGen.incrementAndGet();
+        if (tokenToBdUrl.size() > 16) {
+            tokenToBdUrl.clear();
+            tokenToBdStartPoint.clear();
+            tokenToBdGen.clear();
+        }
+        BlurayDiscInspector.BdPlaylistPlan plan = BlurayDiscInspector.resolvePlaylistForPlayback(e2bdUrl);
+        BdStartPoint sp = resolveBlurayStartPoint(plan, Math.max(0L, startMs));
+        tokenToBdUrl.put(tok, e2bdUrl);
+        tokenToBdStartPoint.put(tok, sp);
+        tokenToBdGen.put(tok, Integer.valueOf(gen));
+        activeToken = tok;
+        totalBytesServed.set(0L);
+        String fname = "bluray.ts";
+        if (plan != null && plan.mplsName != null && !plan.mplsName.isEmpty()) {
+            fname = plan.mplsName.replace(".mpls", ".ts");
+        }
+        String encName = URLEncoder.encode(fname, "UTF-8").replace("+", "%20");
+        String url = "http://127.0.0.1:" + listenPort + "/bd/" + tok + "/" + encName;
+        return new BdStreamReg(url, sp.actualStartMs, sp.segIdx);
+    }
+
     public static String registerLiveTsStream(String httpTsUrl, int gen) throws IOException {
         ensureStarted();
         String tok = "t" + tokenGen.incrementAndGet();
@@ -18280,6 +23990,9 @@ public class NfsHttpBridge {
                 serverSocket = null;
             }
             tokenToNfsUrl.clear();
+            tokenToBdUrl.clear();
+            tokenToBdStartPoint.clear();
+            tokenToBdGen.clear();
             tokenToTsUrl.clear();
             tokenToTsGen.clear();
         }
@@ -18302,6 +24015,684 @@ public class NfsHttpBridge {
                 if (running) {
                     Log.w(TAG, "acceptLoop error", t);
                 }
+            }
+        }
+    }
+
+    // =========================================================================
+    // FAZA 3c: REMUXER BDAV (192B -> 188B MPEG-TS) DLA LIBVLC:
+    // - rozbija PID 0x83 (TrueHD + AC-3 Core) na osobny PID 0x13xx (AC-3 0x81 / PES 0xBD)
+    // - filtruje PID-y audio i PGS wg tabeli STN wybranej wersji montażowej (.mpls)
+    // - wycina PID 0x1015 (DV EL) i dopisuje deskryptory języka ISO-639 (0x0A) do PMT
+    // =========================================================================
+    private static class BdTsVlcRemuxer {
+        private static final int OUT_BUF_CAP = 196608;
+        private final BlurayDiscInspector.BdPlaylistPlan plan;
+        private final OutputStream out;
+        private final String token;
+        private final int gen;
+        private final boolean filterAudioByStn;
+        private final boolean filterSubByStn;
+        private final Map<Integer, Integer> thdToAc3Pid = new HashMap<Integer, Integer>();
+        private final Set<Integer> dropPids = new HashSet<Integer>();
+
+        private int pmtPid = 0x0100;
+        private int pmtCc = 0;
+        private int hevcVideoPid = 0x1011;
+        private boolean hdr10PlusScanDone = false;
+        private int videoBytesScanned = 0;
+        private final byte[] hdr10pCarry = new byte[5];
+        private int hdr10pCarryLen = 0;
+        private final int[] thdCc = new int[32];
+        private final int[] ac3Cc = new int[32];
+        private final boolean[] thdCurIsAc3 = new boolean[32];
+
+        private final byte[] patBuf = new byte[1024];
+        private int patLen = 0;
+        private int patFilled = 0;
+
+        private final byte[] pmtBuf = new byte[2048];
+        private int pmtLen = 0;
+        private int pmtFilled = 0;
+        private boolean loggedPmt = false;
+
+        private final byte[] carry = new byte[192];
+        private int carryLen = 0;
+        private final byte[] outBuf = new byte[OUT_BUF_CAP];
+        private int outLen = 0;
+
+        BdTsVlcRemuxer(BlurayDiscInspector.BdPlaylistPlan plan, OutputStream out, String token, int gen) {
+            this.plan = plan;
+            this.out = out;
+            this.token = token;
+            this.gen = gen;
+            if (plan == null || !"HEVC".equalsIgnoreCase(plan.videoCodec)) {
+                this.hdr10PlusScanDone = true;
+            }
+            this.filterAudioByStn = (plan != null && plan.audioStnList != null && !plan.audioStnList.isEmpty());
+            this.filterSubByStn = (plan != null && plan.subStnList != null && !plan.subStnList.isEmpty());
+            dropPids.add(Integer.valueOf(0x1015));
+            if (plan != null && plan.audioStnList != null) {
+                for (BlurayDiscInspector.BdStnMeta m : plan.audioStnList) {
+                    if (m != null && m.codingType == 0x83 && m.pid >= 0x1100 && m.pid <= 0x111F) {
+                        thdToAc3Pid.put(Integer.valueOf(m.pid), Integer.valueOf(0x1300 + (m.pid & 0xFF)));
+                    }
+                }
+            }
+        }
+
+        private static int crc32Mpeg2(byte[] data, int off, int len) {
+            int crc = 0xFFFFFFFF;
+            int end = off + len;
+            for (int i = off; i < end; i++) {
+                crc ^= ((data[i] & 0xFF) << 24);
+                for (int b = 0; b < 8; b++) {
+                    if ((crc & 0x80000000) != 0) {
+                        crc = (crc << 1) ^ 0x04C11DB7;
+                    } else {
+                        crc <<= 1;
+                    }
+                }
+            }
+            return crc;
+        }
+
+        private void flushOut() throws IOException {
+            if (outLen <= 0) return;
+            out.write(outBuf, 0, outLen);
+            if (token.equals(activeToken)) {
+                totalBytesServed.addAndGet((long) outLen);
+                TvVlcController.recordBridgeBytes(outLen);
+            }
+            outLen = 0;
+        }
+
+        private void emitTs188(byte[] src, int off) throws IOException {
+            if (outLen + 188 > outBuf.length) {
+                flushOut();
+            }
+            System.arraycopy(src, off, outBuf, outLen, 188);
+            outLen += 188;
+        }
+
+        void feedRaw192(byte[] buf, int len) throws IOException {
+            int pos = 0;
+            if (carryLen > 0) {
+                int need = 192 - carryLen;
+                if (len < need) {
+                    System.arraycopy(buf, 0, carry, carryLen, len);
+                    carryLen += len;
+                    return;
+                }
+                System.arraycopy(buf, 0, carry, carryLen, need);
+                carryLen = 0;
+                processRawPacket192(carry, 0);
+                pos = need;
+            }
+            while (pos + 192 <= len) {
+                if ((buf[pos + 4] & 0xFF) == 0x47) {
+                    processRawPacket192(buf, pos);
+                    pos += 192;
+                } else {
+                    int sync = -1;
+                    int lim = Math.min(len - 188, pos + 384);
+                    for (int k = pos + 1; k < lim; k++) {
+                        if ((buf[k] & 0xFF) == 0x47 && (k + 192 >= len || (buf[k + 192] & 0xFF) == 0x47)) {
+                            sync = k - 4;
+                            break;
+                        }
+                    }
+                    if (sync >= pos && sync + 192 <= len) {
+                        pos = sync;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if (pos < len) {
+                int rem = len - pos;
+                if (rem > 0 && rem < 192) {
+                    System.arraycopy(buf, pos, carry, 0, rem);
+                    carryLen = rem;
+                }
+            }
+            flushOut();
+        }
+
+        void finish() throws IOException {
+            flushOut();
+            out.flush();
+        }
+
+        private void processRawPacket192(byte[] pkt, int rawOff) throws IOException {
+            int ts = rawOff + 4;
+            if ((pkt[ts] & 0xFF) != 0x47) return;
+            int pid = ((pkt[ts + 1] & 0x1F) << 8) | (pkt[ts + 2] & 0xFF);
+
+            if (pid == 0x0000) {
+                sniffPatForPmtPid(pkt, ts);
+                emitTs188(pkt, ts);
+                return;
+            }
+            if (pid == pmtPid) {
+                collectAndEmitRewrittenPmt(pkt, ts);
+                return;
+            }
+            if (dropPids.contains(Integer.valueOf(pid))) {
+                return;
+            }
+            if (pid >= 0x1400 && pid <= 0x141F) {
+                return; // Interactive Graphics (IG)
+            }
+            if (pid >= 0x1B00 && pid <= 0x1B1F) {
+                return; // Secondary Video
+            }
+            if (filterAudioByStn && pid >= 0x1100 && pid <= 0x111F) {
+                if (plan.stnByPid == null || !plan.stnByPid.containsKey(Integer.valueOf(pid))) {
+                    return;
+                }
+            }
+            if (filterSubByStn && pid >= 0x1200 && pid <= 0x12FF) {
+                if (plan.stnByPid == null || !plan.stnByPid.containsKey(Integer.valueOf(pid))) {
+                    return;
+                }
+            }
+
+            if (!hdr10PlusScanDone && pid == hevcVideoPid) {
+                scanHevcPacketForHdr10Plus(pkt, ts);
+            }
+
+            Integer ac3PidObj = thdToAc3Pid.get(Integer.valueOf(pid));
+            if (ac3PidObj != null) {
+                processTrueHdSplitPacket(pkt, ts, pid, ac3PidObj.intValue());
+                return;
+            }
+
+            emitTs188(pkt, ts);
+        }
+
+        private static boolean hasHdr10PlusSig(byte[] arr, int off, int len) {
+            if (arr == null || len < 6) return false;
+            int end = Math.min(arr.length, off + len) - 5;
+            for (int i = off; i < end; i++) {
+                if ((arr[i] & 0xFF) == 0xB5
+                        && (arr[i + 1] & 0xFF) == 0x00
+                        && (arr[i + 2] & 0xFF) == 0x3C
+                        && (arr[i + 3] & 0xFF) == 0x00
+                        && (arr[i + 4] & 0xFF) == 0x01
+                        && (arr[i + 5] & 0xFF) == 0x04) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void scanHevcPacketForHdr10Plus(byte[] pkt, int ts) {
+            int afc = (pkt[ts + 3] >>> 4) & 3;
+            if ((afc & 1) == 0) return;
+            int pay = ts + 4;
+            if ((afc & 2) != 0) pay = ts + 5 + (pkt[ts + 4] & 0xFF);
+            int tsEnd = ts + 188;
+            if (pay >= tsEnd) return;
+            boolean pusi = (pkt[ts + 1] & 0x40) != 0;
+            if (pusi && pay + 9 <= tsEnd
+                    && (pkt[pay] & 0xFF) == 0x00
+                    && (pkt[pay + 1] & 0xFF) == 0x00
+                    && (pkt[pay + 2] & 0xFF) == 0x01) {
+                pay += 9 + (pkt[pay + 8] & 0xFF);
+                hdr10pCarryLen = 0;
+            }
+            if (pay >= tsEnd) return;
+            int len = tsEnd - pay;
+            videoBytesScanned += len;
+
+            if (hdr10pCarryLen > 0) {
+                int take = Math.min(5, len);
+                byte[] comb = new byte[hdr10pCarryLen + take];
+                System.arraycopy(hdr10pCarry, 0, comb, 0, hdr10pCarryLen);
+                System.arraycopy(pkt, pay, comb, hdr10pCarryLen, take);
+                if (hasHdr10PlusSig(comb, 0, comb.length)) {
+                    hdr10PlusScanDone = true;
+                    TvVlcController.notifyBlurayHdr10Plus(gen);
+                    return;
+                }
+            }
+            if (hasHdr10PlusSig(pkt, pay, len)) {
+                hdr10PlusScanDone = true;
+                TvVlcController.notifyBlurayHdr10Plus(gen);
+                return;
+            }
+            if (len >= 5) {
+                System.arraycopy(pkt, tsEnd - 5, hdr10pCarry, 0, 5);
+                hdr10pCarryLen = 5;
+            } else {
+                int keepOld = Math.min(hdr10pCarryLen, 5 - len);
+                if (keepOld > 0 && keepOld < hdr10pCarryLen) {
+                    System.arraycopy(hdr10pCarry, hdr10pCarryLen - keepOld, hdr10pCarry, 0, keepOld);
+                }
+                System.arraycopy(pkt, pay, hdr10pCarry, keepOld, len);
+                hdr10pCarryLen = keepOld + len;
+            }
+            if (videoBytesScanned >= 4 * 1024 * 1024) {
+                hdr10PlusScanDone = true;
+            }
+        }
+
+        private void sniffPatForPmtPid(byte[] pkt, int ts) {
+            boolean pusi = (pkt[ts + 1] & 0x40) != 0;
+            int afc = (pkt[ts + 3] >>> 4) & 3;
+            if ((afc & 1) == 0) return;
+            int pay = ts + 4;
+            if ((afc & 2) != 0) pay = ts + 5 + (pkt[ts + 4] & 0xFF);
+            int tsEnd = ts + 188;
+            if (pay >= tsEnd) return;
+            if (pusi) {
+                int ptr = pkt[pay] & 0xFF;
+                int s = pay + 1 + ptr;
+                if (s + 3 <= tsEnd && (pkt[s] & 0xFF) == 0x00) {
+                    patLen = 3 + (((pkt[s + 1] & 0x0F) << 8) | (pkt[s + 2] & 0xFF));
+                    if (patLen >= 12 && patLen <= patBuf.length) {
+                        int take = Math.min(patLen, tsEnd - s);
+                        System.arraycopy(pkt, s, patBuf, 0, take);
+                        patFilled = take;
+                    } else {
+                        patLen = 0;
+                        patFilled = 0;
+                    }
+                }
+            } else if (patLen > 0 && patFilled < patLen) {
+                int take = Math.min(patLen - patFilled, tsEnd - pay);
+                System.arraycopy(pkt, pay, patBuf, patFilled, take);
+                patFilled += take;
+            }
+            if (patLen > 0 && patFilled >= patLen) {
+                int lim = patLen - 4;
+                for (int i = 8; i + 4 <= lim; i += 4) {
+                    int prog = ((patBuf[i] & 0xFF) << 8) | (patBuf[i + 1] & 0xFF);
+                    int ppid = ((patBuf[i + 2] & 0x1F) << 8) | (patBuf[i + 3] & 0xFF);
+                    if (prog != 0 && ppid > 0) {
+                        pmtPid = ppid;
+                        break;
+                    }
+                }
+                patLen = 0;
+                patFilled = 0;
+            }
+        }
+
+        private static boolean hasDescriptorTag(byte[] sec, int start, int end, int targetTag) {
+            int p = start;
+            while (p + 2 <= end) {
+                int t = sec[p] & 0xFF;
+                int l = sec[p + 1] & 0xFF;
+                if (p + 2 + l > end) break;
+                if (t == targetTag) return true;
+                p += 2 + l;
+            }
+            return false;
+        }
+
+        private void collectAndEmitRewrittenPmt(byte[] pkt, int ts) throws IOException {
+            boolean pusi = (pkt[ts + 1] & 0x40) != 0;
+            int afc = (pkt[ts + 3] >>> 4) & 3;
+            if ((afc & 1) == 0) return;
+            int pay = ts + 4;
+            if ((afc & 2) != 0) pay = ts + 5 + (pkt[ts + 4] & 0xFF);
+            int tsEnd = ts + 188;
+            if (pay >= tsEnd) return;
+
+            if (pusi) {
+                int ptr = pkt[pay] & 0xFF;
+                int s = pay + 1 + ptr;
+                if (s + 3 <= tsEnd && (pkt[s] & 0xFF) == 0x02) {
+                    pmtLen = 3 + (((pkt[s + 1] & 0x0F) << 8) | (pkt[s + 2] & 0xFF));
+                    if (pmtLen >= 16 && pmtLen <= pmtBuf.length) {
+                        int take = Math.min(pmtLen, tsEnd - s);
+                        System.arraycopy(pkt, s, pmtBuf, 0, take);
+                        pmtFilled = take;
+                    } else {
+                        pmtLen = 0;
+                        pmtFilled = 0;
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            } else if (pmtLen > 0 && pmtFilled < pmtLen) {
+                int take = Math.min(pmtLen - pmtFilled, tsEnd - pay);
+                System.arraycopy(pkt, pay, pmtBuf, pmtFilled, take);
+                pmtFilled += take;
+            } else {
+                return;
+            }
+
+            if (pmtLen > 0 && pmtFilled >= pmtLen) {
+                byte[] rewritten = rewritePmtSection(pmtBuf, pmtLen);
+                pmtLen = 0;
+                pmtFilled = 0;
+                if (rewritten != null) {
+                    emitPsiSection(pmtPid, rewritten);
+                }
+            }
+        }
+
+        private byte[] rewritePmtSection(byte[] s, int len) {
+            if (len < 16 || (s[0] & 0xFF) != 0x02) return null;
+            int progInfoLen = ((s[10] & 0x0F) << 8) | (s[11] & 0xFF);
+            int lim = len - 4;
+            if (12 + progInfoLen > lim) return null;
+
+            byte[] outSec = new byte[1024];
+            System.arraycopy(s, 0, outSec, 0, 12 + progInfoLen);
+            int wp = 12 + progInfoLen;
+            int keptAud = 0;
+            int addedAc3 = 0;
+            int keptPgs = 0;
+
+            int i = 12 + progInfoLen;
+            while (i + 5 <= lim) {
+                int st = s[i] & 0xFF;
+                int esPid = ((s[i + 1] & 0x1F) << 8) | (s[i + 2] & 0xFF);
+                int esInfoLen = ((s[i + 3] & 0x0F) << 8) | (s[i + 4] & 0xFF);
+                int esStart = i + 5;
+                int esEnd = Math.min(lim, esStart + esInfoLen);
+                i = esEnd;
+
+                if (esPid == 0x1015 || (esPid >= 0x1400 && esPid <= 0x141F) || (esPid >= 0x1B00 && esPid <= 0x1B1F)) {
+                    dropPids.add(Integer.valueOf(esPid));
+                    continue;
+                }
+                BlurayDiscInspector.BdStnMeta meta = (plan != null && plan.stnByPid != null)
+                        ? plan.stnByPid.get(Integer.valueOf(esPid)) : null;
+
+                if (filterAudioByStn && esPid >= 0x1100 && esPid <= 0x111F && meta == null) {
+                    dropPids.add(Integer.valueOf(esPid));
+                    continue;
+                }
+                if (st == 0x24 && esPid != 0x1015) {
+                    hevcVideoPid = esPid;
+                }
+                if (filterSubByStn && esPid >= 0x1200 && esPid <= 0x12FF && meta == null) {
+                    dropPids.add(Integer.valueOf(esPid));
+                    continue;
+                }
+
+                String lang3 = (meta != null && meta.lang != null && meta.lang.length() == 3)
+                        ? meta.lang.toLowerCase(Locale.ROOT) : "";
+                boolean addLang = !lang3.isEmpty() && !hasDescriptorTag(s, esStart, esEnd, 0x0A)
+                        && (wp + 5 + esInfoLen + 6 + 32 < 1020);
+                int newEsInfoLen = esInfoLen + (addLang ? 6 : 0);
+                if (wp + 5 + newEsInfoLen + 4 > 1021) break;
+
+                outSec[wp++] = (byte) st;
+                outSec[wp++] = (byte) (0xE0 | ((esPid >>> 8) & 0x1F));
+                outSec[wp++] = (byte) (esPid & 0xFF);
+                outSec[wp++] = (byte) (0xF0 | ((newEsInfoLen >>> 8) & 0x0F));
+                outSec[wp++] = (byte) (newEsInfoLen & 0xFF);
+                if (esInfoLen > 0) {
+                    System.arraycopy(s, esStart, outSec, wp, esInfoLen);
+                    wp += esInfoLen;
+                }
+                if (addLang) {
+                    outSec[wp++] = 0x0A;
+                    outSec[wp++] = 0x04;
+                    outSec[wp++] = (byte) lang3.charAt(0);
+                    outSec[wp++] = (byte) lang3.charAt(1);
+                    outSec[wp++] = (byte) lang3.charAt(2);
+                    outSec[wp++] = 0x00;
+                }
+
+                if (esPid >= 0x1100 && esPid <= 0x111F) keptAud++;
+                if (esPid >= 0x1200 && esPid <= 0x12FF) keptPgs++;
+
+                // Dla TrueHD (0x83) dopisz wyodrębnioną ścieżkę AC-3 Core (0x81) na PID 0x13xx
+                if (st == 0x83 && esPid >= 0x1100 && esPid <= 0x111F) {
+                    int ac3Pid = 0x1300 + (esPid & 0xFF);
+                    thdToAc3Pid.put(Integer.valueOf(esPid), Integer.valueOf(ac3Pid));
+                    int ac3DescLen = 6 + (lang3.isEmpty() ? 0 : 6);
+                    if (wp + 5 + ac3DescLen + 4 <= 1021) {
+                        outSec[wp++] = (byte) 0x81; // BDAV / ATSC AC-3
+                        outSec[wp++] = (byte) (0xE0 | ((ac3Pid >>> 8) & 0x1F));
+                        outSec[wp++] = (byte) (ac3Pid & 0xFF);
+                        outSec[wp++] = (byte) (0xF0 | ((ac3DescLen >>> 8) & 0x0F));
+                        outSec[wp++] = (byte) (ac3DescLen & 0xFF);
+                        // Registration descriptor 0x05 "AC-3"
+                        outSec[wp++] = 0x05;
+                        outSec[wp++] = 0x04;
+                        outSec[wp++] = 'A';
+                        outSec[wp++] = 'C';
+                        outSec[wp++] = '-';
+                        outSec[wp++] = '3';
+                        if (!lang3.isEmpty()) {
+                            outSec[wp++] = 0x0A;
+                            outSec[wp++] = 0x04;
+                            outSec[wp++] = (byte) lang3.charAt(0);
+                            outSec[wp++] = (byte) lang3.charAt(1);
+                            outSec[wp++] = (byte) lang3.charAt(2);
+                            outSec[wp++] = 0x00;
+                        }
+                        addedAc3++;
+                    }
+                }
+            }
+
+            int secLen = (wp - 3) + 4;
+            outSec[1] = (byte) ((outSec[1] & 0xF0) | ((secLen >>> 8) & 0x0F));
+            outSec[2] = (byte) (secLen & 0xFF);
+            int crc = crc32Mpeg2(outSec, 0, wp);
+            outSec[wp++] = (byte) ((crc >>> 24) & 0xFF);
+            outSec[wp++] = (byte) ((crc >>> 16) & 0xFF);
+            outSec[wp++] = (byte) ((crc >>> 8) & 0xFF);
+            outSec[wp++] = (byte) (crc & 0xFF);
+
+            if (!loggedPmt) {
+                loggedPmt = true;
+                Log.i(TAG, "BdTsVlcRemuxer PMT: pid=0x" + Integer.toHexString(pmtPid)
+                        + " aud=" + keptAud + " (+ac3Core=" + addedAc3 + ") pgs=" + keptPgs
+                        + " secLen=" + wp + "B");
+            }
+            return Arrays.copyOf(outSec, wp);
+        }
+
+        private void emitPsiSection(int pid, byte[] sec) throws IOException {
+            byte[] tsPkt = new byte[188];
+            int pos = 0;
+            boolean first = true;
+            while (pos < sec.length) {
+                Arrays.fill(tsPkt, (byte) 0xFF);
+                tsPkt[0] = 0x47;
+                tsPkt[1] = (byte) ((first ? 0x40 : 0x00) | ((pid >>> 8) & 0x1F));
+                tsPkt[2] = (byte) (pid & 0xFF);
+                tsPkt[3] = (byte) (0x10 | (pmtCc & 0x0F));
+                pmtCc = (pmtCc + 1) & 0x0F;
+                int dst = 4;
+                if (first) {
+                    tsPkt[dst++] = 0x00; // pointer_field = 0
+                    first = false;
+                }
+                int take = Math.min(188 - dst, sec.length - pos);
+                System.arraycopy(sec, pos, tsPkt, dst, take);
+                pos += take;
+                emitTs188(tsPkt, 0);
+            }
+        }
+
+        private void processTrueHdSplitPacket(byte[] pkt, int ts, int origPid, int ac3Pid) throws IOException {
+            int slot = origPid & 0x1F;
+            boolean pusi = (pkt[ts + 1] & 0x40) != 0;
+            int afc = (pkt[ts + 3] >>> 4) & 3;
+            boolean hasPayload = (afc & 1) != 0;
+            int payOff = ts + 4;
+            if ((afc & 2) != 0) {
+                payOff = ts + 5 + (pkt[ts + 4] & 0xFF);
+            }
+            int tsEnd = ts + 188;
+
+            if (pusi && hasPayload && payOff + 9 <= tsEnd
+                    && (pkt[payOff] & 0xFF) == 0x00
+                    && (pkt[payOff + 1] & 0xFF) == 0x00
+                    && (pkt[payOff + 2] & 0xFF) == 0x01) {
+                int optFlags = pkt[payOff + 7] & 0xFF;
+                int optLen = pkt[payOff + 8] & 0xFF;
+                int optStart = payOff + 9;
+                int optEnd = Math.min(tsEnd, optStart + optLen);
+                int subStreamId = -1;
+
+                int p = optStart;
+                int ptsDts = (optFlags & 0xC0) >>> 6;
+                if ((ptsDts & 2) != 0) {
+                    p += 5;
+                    if ((ptsDts & 1) != 0) p += 5;
+                }
+                if ((optFlags & 0x20) != 0) p += 6;
+                if ((optFlags & 0x10) != 0) p += 3;
+                if ((optFlags & 0x08) != 0) p += 1;
+                if ((optFlags & 0x04) != 0) p += 1;
+                if ((optFlags & 0x02) != 0) p += 2;
+                if ((optFlags & 0x01) != 0 && p < optEnd) {
+                    int extFlags = pkt[p++] & 0xFF;
+                    if ((extFlags & 0x80) != 0) p += 16;
+                    if ((extFlags & 0x40) != 0 && p < optEnd) {
+                        p += 1 + (pkt[p] & 0xFF);
+                    }
+                    if ((extFlags & 0x20) != 0) p += 2;
+                    if ((extFlags & 0x10) != 0) p += 2;
+                    if ((extFlags & 0x01) != 0 && p + 2 <= optEnd) {
+                        int ext2Len = pkt[p] & 0x7F;
+                        if (ext2Len >= 1 && (pkt[p + 1] & 0x80) == 0) {
+                            subStreamId = pkt[p + 1] & 0x7F;
+                        }
+                    }
+                }
+                boolean isAc3 = (subStreamId == 0x76);
+                if (subStreamId < 0 && optEnd + 2 <= tsEnd) {
+                    isAc3 = ((pkt[optEnd] & 0xFF) == 0x0B && (pkt[optEnd + 1] & 0xFF) == 0x77);
+                }
+                thdCurIsAc3[slot] = isAc3;
+
+                if (isAc3) {
+                    // Konwersja PES 0xFD -> 0xBD (private_stream_1) + wyzerowanie PES_extension_flag
+                    pkt[payOff + 3] = (byte) 0xBD;
+                    pkt[payOff + 7] = (byte) (optFlags & 0xFE);
+                }
+            }
+
+            if (thdCurIsAc3[slot]) {
+                pkt[ts + 1] = (byte) ((pkt[ts + 1] & 0xE0) | ((ac3Pid >>> 8) & 0x1F));
+                pkt[ts + 2] = (byte) (ac3Pid & 0xFF);
+                if (hasPayload) {
+                    pkt[ts + 3] = (byte) ((pkt[ts + 3] & 0xF0) | (ac3Cc[slot] & 0x0F));
+                    ac3Cc[slot] = (ac3Cc[slot] + 1) & 0x0F;
+                } else {
+                    pkt[ts + 3] = (byte) ((pkt[ts + 3] & 0xF0) | ((ac3Cc[slot] - 1) & 0x0F));
+                }
+            } else {
+                if (hasPayload) {
+                    pkt[ts + 3] = (byte) ((pkt[ts + 3] & 0xF0) | (thdCc[slot] & 0x0F));
+                    thdCc[slot] = (thdCc[slot] + 1) & 0x0F;
+                } else {
+                    pkt[ts + 3] = (byte) ((pkt[ts + 3] & 0xF0) | ((thdCc[slot] - 1) & 0x0F));
+                }
+            }
+            emitTs188(pkt, ts);
+        }
+    }
+
+    private static void handleBlurayClient(Socket client, OutputStream out, String method, String token, String rangeHeader) {
+        NfsV3Client.NfsFileStream nfsStream = null;
+        try {
+            String e2bdUrl = tokenToBdUrl.get(token);
+            BlurayDiscInspector.BdPlaylistPlan plan = (e2bdUrl != null)
+                    ? BlurayDiscInspector.resolvePlaylistForPlayback(e2bdUrl) : null;
+            if (plan == null || plan.segments == null || plan.segments.isEmpty()) {
+                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes("US-ASCII"));
+                out.flush();
+                return;
+            }
+
+            BdStartPoint sp = tokenToBdStartPoint.get(token);
+            if (sp == null) {
+                sp = resolveBlurayStartPoint(plan, 0L);
+            }
+            Integer genObj = tokenToBdGen.get(token);
+            int bdGen = (genObj != null) ? genObj.intValue() : TvVlcController.getPlaybackGen();
+
+            String respHdr = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: video/mp2t\r\n"
+                    + "Connection: close\r\n\r\n";
+            out.write(respHdr.getBytes("US-ASCII"));
+            out.flush();
+
+            if ("HEAD".equals(method)) return;
+
+            Log.i(TAG, "Blu-ray VLC stream start: mpls=" + plan.mplsName
+                    + " seg=" + sp.segIdx + "/" + plan.segments.size()
+                    + " startMs=" + sp.actualStartMs + " rawOff=" + sp.segRawStart);
+
+            // Zbuduj liniową mapę fizycznych odcinków [nfsRelPath, physOffset, len] od wybranego punktu EP_map
+            final List<String> chunkPaths = new ArrayList<String>();
+            final List<Long> chunkPhysOffs = new ArrayList<Long>();
+            final List<Long> chunkLens = new ArrayList<Long>();
+
+            for (int si = sp.segIdx; si < plan.segments.size(); si++) {
+                BlurayDiscInspector.BdSegmentPlan seg = plan.segments.get(si);
+                long wStart = (si == sp.segIdx) ? sp.segRawStart : ((seg.winStartRaw / 192L) * 192L);
+                long wEnd = Math.max(wStart, (seg.winEndRaw / 192L) * 192L);
+                long need = wEnd - wStart;
+                if (need <= 0L) continue;
+                long cursor = 0L;
+                for (int ei = 0; ei < seg.extents.size() && need > 0L; ei++) {
+                    BlurayDiscInspector.BdExtent ext = seg.extents.get(ei);
+                    long extEnd = cursor + ext.length;
+                    if (extEnd > wStart) {
+                        long skip = Math.max(0L, wStart - cursor);
+                        long take = Math.min(need, ext.length - skip);
+                        if (take > 0L) {
+                            chunkPaths.add(seg.nfsRelPath);
+                            chunkPhysOffs.add(Long.valueOf(ext.offset + skip));
+                            chunkLens.add(Long.valueOf(take));
+                            need -= take;
+                            wStart += take;
+                        }
+                    }
+                    cursor = extEnd;
+                }
+            }
+
+            BdTsVlcRemuxer remuxer = new BdTsVlcRemuxer(plan, out, token, bdGen);
+            byte[] buf = new byte[196608]; // 1024 * 192 B (wielokrotność pakietu BDAV)
+            String openRelPath = null;
+
+            for (int ci = 0; ci < chunkPaths.size() && !client.isClosed() && token.equals(activeToken); ci++) {
+                long chunkRem = chunkLens.get(ci).longValue();
+                long physStart = chunkPhysOffs.get(ci).longValue();
+                String relP = chunkPaths.get(ci);
+
+                if (nfsStream == null || openRelPath == null || !openRelPath.equals(relP)) {
+                    if (nfsStream != null) {
+                        try { nfsStream.close(); } catch (Throwable ignored) {}
+                    }
+                    String u = NfsV3Client.buildNfsUri(
+                            plan.host, plan.nfsPort, plan.exportPath, relP, plan.uid, plan.gid);
+                    nfsStream = NfsV3Client.openFile(u, physStart);
+                    openRelPath = relP;
+                } else {
+                    nfsStream.seek(physStart);
+                }
+
+                while (chunkRem > 0L && !client.isClosed() && token.equals(activeToken)) {
+                    int want = (int) Math.min((long) buf.length, chunkRem);
+                    int n = nfsStream.read(buf, 0, want);
+                    if (n <= 0) break;
+                    remuxer.feedRaw192(buf, n);
+                    chunkRem -= (long) n;
+                }
+            }
+            remuxer.finish();
+        } catch (Throwable ignored) {
+        } finally {
+            if (nfsStream != null) {
+                try { nfsStream.close(); } catch (Throwable ignored) {}
             }
         }
     }
@@ -18431,6 +24822,14 @@ public class NfsHttpBridge {
                         rangeHeader = hdr.substring(col + 1).trim();
                     }
                 }
+            }
+
+            if (path.startsWith("/bd/")) {
+                String rest = path.substring(4);
+                int sl = rest.indexOf('/');
+                String bdTok = (sl >= 0) ? rest.substring(0, sl) : rest;
+                handleBlurayClient(client, out, method, bdTok, rangeHeader);
+                return;
             }
 
             if (path.startsWith("/ts/")) {
@@ -18659,12 +25058,15 @@ def _write_nfs_v3_classes(dist_dir):
     java_dir.mkdir(parents=True, exist_ok=True)
     for fname, content in (
         ("NfsV3Client.java", NFS_V3_CLIENT_JAVA),
+        ("BlurayDiscInspector.java", BLURAY_DISC_INSPECTOR_JAVA),
+        ("BdM2tsDataSource.java", BD_M2TS_DATA_SOURCE_JAVA),
+        ("BdTsPayloadReaderFactory.java", BD_TS_PAYLOAD_READER_FACTORY_JAVA),
         ("NfsDataSource.java", NFS_DATA_SOURCE_JAVA),
         ("NfsHttpBridge.java", NFS_HTTP_BRIDGE_JAVA),
     ):
         target = java_dir / fname
         target.write_text(content, encoding="utf-8")
-    print(f"[HOOK] Zapisano natywny klient NFSv3 (NfsV3Client + NfsDataSource + NfsHttpBridge): {java_dir}")
+    print(f"[HOOK] Zapisano NFSv3 + Blu-ray UDF 2.50/BDMV Inspector + BdM2tsDataSource + BdTsPayloadReaderFactory (v3.5 Faza 3c DV P7->P8.1 + LibVLC BD Remux/EP_map): {java_dir}")
 
 
 def _write_tv_exo_controller(dist_dir):

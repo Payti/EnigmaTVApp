@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Enigma2 TV v3.2 — Przeglądarka nagrań (HDD/NAS) i Menedżer Timerów (OpenWebif).
+Enigma2 TV v3.5 — Przeglądarka nagrań (HDD/NAS), Blu-ray ISO/BDMV (NFSv3) i Menedżer Timerów.
 
 Obsługiwane endpointy OpenWebif:
   - /api/movielist, /api/getlocations, /api/moviedelete
@@ -759,6 +759,584 @@ class TimerAddModal(ModalView):
         return True
 
 
+
+
+# =============================================================================
+def _bd_resume_key(export_path, rel_path, mpls_name):
+    exp = str(export_path or "").strip().rstrip("/")
+    rel = str(rel_path or "").strip().strip("/")
+    mpls = str(mpls_name or "").strip().lower()
+    return f"bd::{exp}::{rel}::{mpls}"
+
+
+# OKNO BLU-RAY UHD (UDF 2.50 / BDMV + MENU TYTUŁÓW, ROZDZIAŁÓW I ODTWARZANIE)
+# =============================================================================
+class BlurayDiscModal(ModalView):
+    """Natywne okno płyty Blu-ray (.iso UDF 2.50 / BDMV) w stylu Enigma2 TV."""
+    VISIBLE_ROWS = 8
+
+    def __init__(self, disc_title, nas_cfg, export_path, rel_path, is_iso,
+                 get_inspector_cls_fn, filesize_readable="", theme=None, on_play_title=None,
+                 resume_store=None, **kwargs):
+        super().__init__(
+            size_hint=(0.90, 0.88),
+            pos_hint={"center_x": 0.5, "center_y": 0.5},
+            background_color=(0, 0, 0, 0.72),
+            **kwargs,
+        )
+        self.disc_title = str(disc_title or "Blu-ray").strip()
+        self.nas_cfg = dict(nas_cfg or {})
+        self.export_path = str(export_path or "").strip()
+        self.rel_path = str(rel_path or "").strip()
+        self.is_iso = bool(is_iso)
+        self.get_inspector_cls_fn = get_inspector_cls_fn
+        self.filesize_readable = str(filesize_readable or "").strip()
+        self.theme = theme
+        self.on_play_title = on_play_title
+        self.resume_store = resume_store
+
+        self.active_tab = "titles"  # "titles" | "chapters" | "clpi"
+        self.loading = True
+        self.error_msg = ""
+        self.disc_data = None
+        self.titles = []
+        self.sel_title_idx = 0
+        self.sel_row_idx = 0
+        self.top_idx = 0
+        self._closed = False
+
+        tm = theme
+        is_fl = bool(tm and tm.is_frameless())
+        acc = tm.color("accent") if tm else (0.40, 0.78, 0.96, 1)
+        acc2 = tm.color("accent_secondary") if tm else (0.34, 0.80, 0.62, 1)
+        warn = tm.color("warning") if tm else (0.94, 0.76, 0.22, 1)
+        bg = (0.042, 0.060, 0.098, 0.94) if is_fl else (tm.color("bg_panel") if tm else (0.032, 0.042, 0.064, 0.99))
+        card_bg = tm.color("bg_card") if tm else (0.024, 0.032, 0.050, 0.96)
+        list_bg = tm.color("bg_list") if tm else (0.018, 0.024, 0.038, 0.96)
+        rad = tm.metric("radius_panel", 12.0) if tm else 12.0
+        lw = 0.0 if is_fl else 1.5
+
+        frame = _ThemedBox(
+            bg=bg, border=(0, 0, 0, 0) if is_fl else acc, radius=rad, lw=lw,
+            orientation="vertical", padding=(dp(18), dp(14)), spacing=dp(8),
+        )
+
+        # Nagłówek płyty
+        hdr_row = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(10))
+        self.hdr_title_lbl = _make_lbl(
+            f"BLU-RAY  •  {self.disc_title}", 17.5, acc, bold=True, size_hint_x=0.72
+        )
+        self.hdr_badges_lbl = _make_lbl(
+            "ISO (UDF 2.50)" if self.is_iso else "BDMV (NFSv3)", 12.5, warn,
+            halign="right", bold=True, size_hint_x=0.28, shorten=False
+        )
+        hdr_row.add_widget(self.hdr_title_lbl)
+        hdr_row.add_widget(self.hdr_badges_lbl)
+        frame.add_widget(hdr_row)
+
+        self.sub_hdr_lbl = _make_lbl(
+            "Łączenie z NFSv3 i analiza struktury płyty...", 12.5,
+            tm.color("text_secondary") if tm else (0.72, 0.78, 0.86, 1),
+            size_hint_y=None, height=dp(20),
+        )
+        frame.add_widget(self.sub_hdr_lbl)
+
+        # Zakładki: TYTUŁY | ROZDZIAŁY | DANE PŁYTY (CLPI)
+        tabs_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(8))
+        self.tab_titles_btn = _ActionBtn("TYTUŁY", accent=acc, font_size=13)
+        self.tab_titles_btn.bind(on_release=lambda *a: self._set_tab("titles"))
+        self.tab_chapters_btn = _ActionBtn("ROZDZIAŁY", accent=acc2, font_size=13)
+        self.tab_chapters_btn.bind(on_release=lambda *a: self._set_tab("chapters"))
+        self.tab_clpi_btn = _ActionBtn("DANE PŁYTY (CLPI)", accent=warn, font_size=13)
+        self.tab_clpi_btn.bind(on_release=lambda *a: self._set_tab("clpi"))
+        tabs_row.add_widget(self.tab_titles_btn)
+        tabs_row.add_widget(self.tab_chapters_btn)
+        tabs_row.add_widget(self.tab_clpi_btn)
+        frame.add_widget(tabs_row)
+
+        # Treść 2-kolumnowa: LEWA = lista, PRAWA = szczegóły wybranego elementu
+        body = BoxLayout(orientation="horizontal", spacing=dp(10))
+
+        left_box = _ThemedBox(
+            bg=list_bg, border=(0, 0, 0, 0) if is_fl else (0.24, 0.30, 0.38, 0.70),
+            radius=max(2.0, rad - 2.0), lw=0.0 if is_fl else 1.0,
+            orientation="horizontal", padding=(dp(6), dp(6)), spacing=dp(4), size_hint_x=0.58,
+        )
+        rows_col = BoxLayout(orientation="vertical", spacing=dp(2))
+        self.row_widgets = [_MediaListRow(i, self._on_row_clicked) for i in range(self.VISIBLE_ROWS)]
+        for rw in self.row_widgets:
+            rows_col.add_widget(rw)
+        left_box.add_widget(rows_col)
+
+        self.scrollbar = Widget(size_hint_x=None, width=dp(5))
+        with self.scrollbar.canvas:
+            Color(0.14, 0.17, 0.22, 0.7)
+            self._sb_track = Rectangle(pos=self.scrollbar.pos, size=self.scrollbar.size)
+            Color(0.50, 0.56, 0.64, 0.9)
+            self._sb_thumb = RoundedRectangle(pos=self.scrollbar.pos, size=(dp(5), dp(40)), radius=[dp(2.5)])
+        self.scrollbar.bind(pos=self._update_scrollbar, size=self._update_scrollbar)
+        left_box.add_widget(self.scrollbar)
+        left_box.bind(on_touch_down=self._on_list_scroll)
+        body.add_widget(left_box)
+
+        right_box = _ThemedBox(
+            bg=card_bg, border=(0, 0, 0, 0) if is_fl else (0.24, 0.34, 0.44, 0.70),
+            radius=max(2.0, rad - 2.0), lw=0.0 if is_fl else 1.0,
+            orientation="vertical", padding=(dp(12), dp(10)), spacing=dp(6), size_hint_x=0.42,
+        )
+        self.det_hdr_lbl = _make_lbl(
+            "ANALIZA PŁYTY...", 13.5, acc, bold=True, size_hint_y=None, height=dp(22)
+        )
+        self.det_body_lbl = _make_lbl(
+            "Odczytywanie nagłówków UDF 2.50 / BDMV z serwera NAS...\nProszę chwilę poczekać.",
+            12.8, tm.color("text_primary") if tm else (0.92, 0.95, 0.98, 1),
+            valign="top", markup=True, shorten=False,
+        )
+        right_box.add_widget(self.det_hdr_lbl)
+        right_box.add_widget(self.det_body_lbl)
+        body.add_widget(right_box)
+        frame.add_widget(body)
+
+        self.status_lbl = _make_lbl(
+            "Odczyt struktury płyty Blu-ray (UDF 2.50 / BDMV)...", 12.5, acc2,
+            halign="center", size_hint_y=None, height=dp(20), shorten=False,
+        )
+        frame.add_widget(self.status_lbl)
+
+        frame.add_widget(_make_lbl(
+            "▲▼ Wybór  •  ◄► Zakładka  •  CH± Strona  •  OK Odtwarzaj  •  WSTECZ Zamknij",
+            11.5, tm.color("text_muted") if tm else (0.55, 0.60, 0.68, 1),
+            halign="center", size_hint_y=None, height=dp(18), shorten=False,
+        ))
+
+        self.add_widget(frame)
+        self.bind(on_dismiss=lambda *a: setattr(self, "_closed", True))
+        self._refresh_tabs()
+        self._start_inspect_async()
+
+    def _start_inspect_async(self):
+        if platform != "android":
+            self._on_inspect_done({
+                "ok": False,
+                "error": "Natywny inspektor Blu-ray (UDF 2.50 / BDMV) działa bezpośrednio na Android TV.",
+            })
+            return
+
+        cls = self.get_inspector_cls_fn() if self.get_inspector_cls_fn else None
+        if cls is None:
+            self._on_inspect_done({
+                "ok": False,
+                "error": "Nie znaleziono natywnej klasy BlurayDiscInspector — przebuduj APK z nowym p4a_hook.py (v3.5).",
+            })
+            return
+
+        ip = str(self.nas_cfg.get("ip") or "").strip()
+        port = int(self.nas_cfg.get("port") or 2049)
+        uid = int(self.nas_cfg.get("uid") or 0)
+        gid = int(self.nas_cfg.get("gid") or 0)
+        exp = self.export_path
+        rel = self.rel_path
+        is_iso = self.is_iso
+
+        def _worker():
+            try:
+                raw = str(cls.inspectDiscJson(ip, port, exp, rel, is_iso, uid, gid) or "{}")
+                data = json.loads(raw)
+            except Exception as e:
+                data = {"ok": False, "error": f"Wyjątek inspektora Blu-ray: {e}"}
+            Clock.schedule_once(lambda dt, d=data: self._on_inspect_done(d))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_inspect_done(self, data):
+        if self._closed:
+            return
+        self.loading = False
+        self.disc_data = data if isinstance(data, dict) else {"ok": False, "error": "Błędna odpowiedź JSON."}
+        if not self.disc_data.get("ok"):
+            self.error_msg = str(self.disc_data.get("error") or "Nie udało się odczytać struktury Blu-ray.")
+            self.sub_hdr_lbl.text = "Błąd analizy płyty Blu-ray"
+            self.status_lbl.color = (0.95, 0.35, 0.35, 1)
+            self.status_lbl.text = self.error_msg[:105]
+            self.det_hdr_lbl.text = "BŁĄD PARSOWANIA"
+            self.det_body_lbl.text = escape_markup(self.error_msg)
+            self._render_list()
+            return
+
+        self.titles = list(self.disc_data.get("titles") or [])
+        self.sel_title_idx = 0
+        self.sel_row_idx = 0
+        self.top_idx = 0
+
+        is_uhd = bool(self.disc_data.get("is_uhd"))
+        meta_title = str(self.disc_data.get("meta_title") or "").strip()
+        vol_label = str(self.disc_data.get("volume_label") or "").strip()
+        shown_title = meta_title or self.disc_title or vol_label or "Blu-ray"
+        self.hdr_title_lbl.text = f"{'BLU-RAY UHD' if is_uhd else 'BLU-RAY'}  •  {shown_title}"
+
+        idx_info = self.disc_data.get("index") or {}
+        menu_tag = str(idx_info.get("top_menu") or "").strip()
+        badges = ["BD-UHD" if is_uhd else "BD-HD", "UDF 2.50" if self.is_iso else "BDMV"]
+        if menu_tag and menu_tag != "none":
+            badges.append(menu_tag)
+        self.hdr_badges_lbl.text = "  •  ".join(badges)
+
+        ms = int(self.disc_data.get("inspect_ms") or 0)
+        disc_b = int(self.disc_data.get("disc_bytes") or 0)
+        sz_txt = _fmt_filesize(disc_b) if disc_b > 0 else self.filesize_readable
+        mpls_tot = int(self.disc_data.get("mpls_total") or 0)
+        mpls_unq = int(self.disc_data.get("mpls_unique") or 0)
+        loops_skip = int(self.disc_data.get("loops_skipped") or 0)
+        sub_parts = [f"NFSv3 ({'ISO' if self.is_iso else 'BDMV'})"]
+        if sz_txt:
+            sub_parts.append(sz_txt)
+        loop_note = f", pętle: -{loops_skip}" if loops_skip > 0 else ""
+        sub_parts.append(f"Playlisty: {mpls_tot} (unikalne: {mpls_unq}{loop_note})")
+        sub_parts.append(f"Analiza: {ms} ms")
+        self.sub_hdr_lbl.text = "  •  ".join(sub_parts)
+
+        if self.disc_data.get("screen_pass_warning"):
+            sp_cnt = int(self.disc_data.get("screen_pass_count") or 0)
+            self.status_lbl.color = (1.0, 0.80, 0.30, 1)
+            self.status_lbl.text = f"UWAGA: Wykryto {sp_cnt} wariantów playlisty (Screen Pass) — zweryfikuj numer .mpls przed OK"
+        elif self.titles:
+            t0 = self.titles[0]
+            self.status_lbl.color = self.theme.color("accent_secondary") if self.theme else (0.34, 0.80, 0.62, 1)
+            self.status_lbl.text = (
+                f"Gotowe ({ms} ms)  •  Główny tytuł: {t0.get('mpls', '')} ({t0.get('duration_str', '')}, "
+                f"{t0.get('segment_count', 0)} seg., {t0.get('chapter_count', 0)} rozdz.)  •  OK = Odtwarzaj"
+            )
+        else:
+            self.status_lbl.color = (1.0, 0.80, 0.30, 1)
+            self.status_lbl.text = "Nie znaleziono żadnych poprawnych playlist .mpls w BDMV/PLAYLIST."
+
+        self._refresh_tabs()
+        self._render_list()
+        self._render_details()
+
+    def _current_title(self):
+        if 0 <= self.sel_title_idx < len(self.titles):
+            return self.titles[self.sel_title_idx]
+        return None
+
+    def _current_rows(self):
+        if self.loading or self.error_msg or not self.titles:
+            return []
+        if self.active_tab == "titles":
+            return self.titles
+        cur_t = self._current_title()
+        if not cur_t:
+            return []
+        if self.active_tab == "chapters":
+            return cur_t.get("chapters") or []
+        return cur_t.get("segments") or []
+
+    def _refresh_tabs(self):
+        tm = self.theme
+        is_fl = bool(tm and tm.is_frameless())
+        foc_bg = tm.color("bg_focus") if tm else (0.12, 0.34, 0.54, 0.98)
+        idle_bg = tm.color("bg_button") if tm else (0.07, 0.085, 0.12, 0.95)
+        acc = tm.color("accent") if tm else (0.40, 0.78, 0.96, 1)
+        acc2 = tm.color("accent_secondary") if tm else (0.34, 0.80, 0.62, 1)
+        warn = tm.color("warning") if tm else (0.94, 0.76, 0.22, 1)
+
+        cur_t = self._current_title()
+        ch_cnt = len(cur_t.get("chapters") or []) if cur_t else 0
+        seg_cnt = len(cur_t.get("segments") or []) if cur_t else 0
+        self.tab_titles_btn.lbl.text = f"TYTUŁY ({len(self.titles)})"
+        self.tab_chapters_btn.lbl.text = f"ROZDZIAŁY ({ch_cnt})"
+        self.tab_clpi_btn.lbl.text = f"DANE PŁYTY / CLPI ({seg_cnt})"
+
+        self.tab_titles_btn.set_focus(self.active_tab == "titles", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc, frameless=is_fl)
+        self.tab_chapters_btn.set_focus(self.active_tab == "chapters", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc2, frameless=is_fl)
+        self.tab_clpi_btn.set_focus(self.active_tab == "clpi", focus_bg=foc_bg, idle_bg=idle_bg, accent=warn, frameless=is_fl)
+
+    def _set_tab(self, tab):
+        if tab not in ("titles", "chapters", "clpi"):
+            return
+        self.active_tab = tab
+        self.sel_row_idx = self.sel_title_idx if tab == "titles" else 0
+        self.top_idx = 0
+        self._ensure_visible()
+        self._refresh_tabs()
+        self._render_list()
+        self._render_details()
+
+    def _ensure_visible(self):
+        rows = self._current_rows()
+        if not rows:
+            self.sel_row_idx = 0
+            self.top_idx = 0
+            return
+        self.sel_row_idx = max(0, min(self.sel_row_idx, len(rows) - 1))
+        if self.sel_row_idx < self.top_idx:
+            self.top_idx = self.sel_row_idx
+        elif self.sel_row_idx >= self.top_idx + self.VISIBLE_ROWS:
+            self.top_idx = self.sel_row_idx - self.VISIBLE_ROWS + 1
+        self.top_idx = max(0, min(self.top_idx, max(0, len(rows) - self.VISIBLE_ROWS)))
+
+    def _render_list(self):
+        rows = self._current_rows()
+        tm = self.theme
+        acc = tm.color("accent") if tm else (0.40, 0.78, 0.96, 1)
+        acc2 = tm.color("accent_secondary") if tm else (0.34, 0.80, 0.62, 1)
+        warn = tm.color("warning") if tm else (0.98, 0.78, 0.28, 1)
+        t_pri = tm.hex_color("text_primary") if tm else "#F2F5FA"
+        t_sec = tm.hex_color("text_secondary") if tm else "#A8B3C2"
+        t_acc = tm.hex_color("accent") if tm else "#5CC8FF"
+
+        for slot in range(self.VISIBLE_ROWS):
+            idx = self.top_idx + slot
+            rw = self.row_widgets[slot]
+            if idx >= len(rows):
+                rw.bind_empty()
+                continue
+            item = rows[idx]
+            sel = (idx == self.sel_row_idx)
+            if self.active_tab == "titles":
+                is_main = bool(item.get("is_main"))
+                mpls = str(item.get("mpls") or "")
+                dur_s = str(item.get("duration_str") or "")
+                segs = int(item.get("segment_count") or 0)
+                chs = int(item.get("chapter_count") or 0)
+                has_dv = bool(item.get("has_dv"))
+                hdr_s = str(item.get("hdr") or "")
+                vfmt = str(item.get("video_format") or "")
+                badge = "DV P7" if has_dv else (hdr_s[:6].upper() if hdr_s else (vfmt or "BD"))
+                bcol = warn if has_dv else (acc if is_main else acc2)
+                prefix = "[GŁÓWNY]  " if is_main else f"Tytuł #{idx + 1}  "
+                pl_tag = " [PL]" if (item.get("has_pl_audio") or item.get("has_pl_sub")) else ""
+                sb_tag = f"  •  {segs} seg." if segs > 1 else ""
+                res_tag = ""
+                if self.resume_store:
+                    r_rec = self.resume_store.get(_bd_resume_key(self.export_path, self.rel_path, mpls))
+                    if r_rec and int(r_rec.get("pos_ms", 0)) >= 30000:
+                        res_tag = f"  •  ► {_fmt_duration_hms(int(r_rec['pos_ms']) // 1000)}"
+                title_mk = f"[color={t_acc if sel else t_pri}][b]{escape_markup(prefix + mpls)}[/b][/color][color={t_sec}]{escape_markup(pl_tag + sb_tag + res_tag)}[/color]"
+                meta = f"{dur_s}  •  {chs} r." if chs > 0 else dur_s
+                rw.bind_entry(badge, bcol, title_mk, meta, sel, tm)
+            elif self.active_tab == "chapters":
+                cnum = int(item.get("num") or (idx + 1))
+                cstart = str(item.get("start_str") or "0:00:00")
+                cdur = str(item.get("dur_str") or "")
+                title_mk = f"[color={t_acc if sel else t_pri}][b]Rozdział {cnum:02d}[/b][/color]"
+                meta = f"{cstart}  ({cdur})" if cdur else cstart
+                rw.bind_entry(f"CH {cnum:02d}", acc2, title_mk, meta, sel, tm)
+            else:
+                clip = str(item.get("clip") or "")
+                dur_ms = int(item.get("dur_ms") or 0)
+                exts = int(item.get("extents") or 0)
+                ep_cnt = int(item.get("ep_count") or 0)
+                b_sz = _fmt_filesize(item.get("bytes") or 0)
+                title_mk = f"[color={t_acc if sel else t_pri}][b]{idx + 1:02d}.  {escape_markup(clip)}[/b][/color]  [color={t_sec}]{_fmt_duration_hms(dur_ms // 1000)}[/color]"
+                meta = f"{b_sz}  •  EP:{ep_cnt}" if b_sz else f"EP:{ep_cnt} • ext:{exts}"
+                rw.bind_entry(f"EXT {exts}" if exts else "M2TS", warn if exts > 1 else acc, title_mk, meta, sel, tm)
+
+        self._update_scrollbar()
+
+    def _render_details(self):
+        if self.loading or self.error_msg:
+            return
+        cur_t = self._current_title()
+        if not cur_t:
+            self.det_hdr_lbl.text = "BRAK TYTUŁÓW"
+            self.det_body_lbl.text = "Nie wykryto playlist .mpls na tej płycie."
+            return
+
+        tm = self.theme
+        c_acc = tm.hex_color("accent") if tm else "#5CC8FF"
+        c_sec = tm.hex_color("accent_secondary") if tm else "#58D4A0"
+        c_mut = tm.hex_color("text_muted") if tm else "#8A99AD"
+
+        if self.active_tab == "clpi":
+            self.det_hdr_lbl.text = f"DIAGNOSTYKA PŁYTY  •  {cur_t.get('mpls', '')}"
+            idx_o = (self.disc_data or {}).get("index") or {}
+            lines = [
+                f"[color={c_acc}][b]Magazyn:[/b][/color] {escape_markup(str((self.disc_data or {}).get('storage_diag') or ''))}",
+                f"[color={c_acc}][b]index.bdmv:[/b][/color] {escape_markup(str(idx_o.get('magic') or '?'))}  •  Menu: {escape_markup(str(idx_o.get('top_menu') or '?'))}  •  Tytuły: {idx_o.get('title_count', 0)}",
+                f"[color={c_acc}][b]Etykieta / Meta:[/b][/color] {escape_markup(str((self.disc_data or {}).get('volume_label') or '-'))} / {escape_markup(str((self.disc_data or {}).get('meta_title') or '-'))}",
+                f"[color={c_acc}][b]Suma klipów:[/b][/color] {_fmt_filesize(cur_t.get('total_bytes') or 0)}  •  Ekstenty: {cur_t.get('extent_count', 0)}  •  EP_map: {cur_t.get('ep_entries', 0)}",
+                f"[color={c_acc}][b]Strumień:[/b][/color] {escape_markup(str(cur_t.get('bd_uri') or '(poza limitem top 15)'))}",
+            ]
+            segs = cur_t.get("segments") or []
+            if 0 <= self.sel_row_idx < len(segs):
+                sg = segs[self.sel_row_idx]
+                lines.append("")
+                lines.append(f"[color={c_sec}][b]WYBRANY SEGMENT ({escape_markup(str(sg.get('clip') or ''))}):[/b][/color]")
+                lines.append(f"• IN/OUT (45 kHz): {sg.get('in_45k', 0)} → {sg.get('out_45k', 0)}")
+                lines.append(f"• Zakres SPN (EP_map): {sg.get('start_spn', -1)} → {sg.get('end_spn', -1)}  (wpisów: {sg.get('ep_count', 0)})")
+                lines.append(f"• Rozmiar: {_fmt_filesize(sg.get('bytes') or 0)}  •  Ekstenty UDF: {sg.get('extents', 0)}")
+                if self.is_iso and "first_off" in sg:
+                    lines.append(f"• Offset w ISO: 0x{int(sg.get('first_off') or 0):X} ({sg.get('first_off', 0)} B)")
+            self.det_body_lbl.text = "\n".join(lines)
+            return
+
+        # Widok szczegółów wybranego tytułu (dla zakładek TYTUŁY i ROZDZIAŁY)
+        self.det_hdr_lbl.text = f"SZCZEGÓŁY  •  {cur_t.get('mpls', '')}"
+        vfmt = cur_t.get("video_format") or "?"
+        vcod = cur_t.get("video_codec") or "?"
+        fps_v = float(cur_t.get("fps") or 0.0)
+        fps_s = f"{fps_v:.3f} fps".rstrip("0").rstrip(".") if fps_v > 0 else "?"
+        hdr_s = cur_t.get("hdr") or "SDR"
+        lines = [
+            f"[color={c_acc}][b]WIDEO:[/b][/color] {escape_markup(vfmt)}  •  {escape_markup(vcod)}  •  {escape_markup(fps_s)}  •  [color=#F5CA4E][b]{escape_markup(hdr_s)}[/b][/color]",
+            f"[color={c_acc}][b]CZAS / SEGMENTY:[/b][/color] {cur_t.get('duration_str', '')}  •  {cur_t.get('segment_count', 0)} seg.  •  {cur_t.get('chapter_count', 0)} rozdz.",
+            "",
+            f"[color={c_sec}][b]AUDIO (tabela STN):[/b][/color]",
+        ]
+        auds = cur_t.get("audio") or []
+        if auds:
+            for i, a in enumerate(auds[:6], 1):
+                lang = a.get("lang") or "UND"
+                cod = a.get("codec") or "?"
+                ch = a.get("channels") or ""
+                rate = a.get("rate") or ""
+                extra = " ".join(p for p in (cod, ch, rate) if p)
+                lines.append(f"{i}. {escape_markup(lang)}  •  {escape_markup(extra)}  [color={c_mut}]({a.get('pid', '')})[/color]")
+            if len(auds) > 6:
+                lines.append(f"[color={c_mut}]... (+{len(auds) - 6} kolejnych ścieżek audio)[/color]")
+        else:
+            lines.append(f"[color={c_mut}]Brak wpisów audio w tabeli STN[/color]")
+
+        subs = cur_t.get("subtitles") or []
+        lines.append("")
+        lines.append(f"[color={c_sec}][b]NAPISY PGS ({len(subs)}):[/b][/color]")
+        if subs:
+            langs = []
+            for s in subs:
+                lg = s.get("lang") or "UND"
+                if lg not in langs:
+                    langs.append(lg)
+            lines.append(escape_markup(", ".join(langs[:12]) + (f" (+{len(langs) - 12})" if len(langs) > 12 else "")))
+        else:
+            lines.append(f"[color={c_mut}]Brak napisów PGS[/color]")
+
+        segs = cur_t.get("segments") or []
+        if segs:
+            lines.append("")
+            preview = " → ".join(str(s.get("clip") or "") for s in segs[:3])
+            if len(segs) > 3:
+                preview += f" → ... ({len(segs)})"
+            lines.append(f"[color={c_acc}][b]KLIPY .M2TS:[/b][/color] {escape_markup(preview)}")
+            lines.append(f"[color={c_mut}]EP_map: {cur_t.get('ep_entries', 0)}  •  Ekstenty: {cur_t.get('extent_count', 0)}  •  {_fmt_filesize(cur_t.get('total_bytes') or 0)}[/color]")
+
+        if self.resume_store:
+            r_rec = self.resume_store.get(_bd_resume_key(self.export_path, self.rel_path, cur_t.get("mpls", "")))
+            if r_rec and int(r_rec.get("pos_ms", 0)) >= 30000:
+                r_ms = int(r_rec["pos_ms"])
+                d_ms = int(cur_t.get("duration_ms") or r_rec.get("dur_ms") or 0)
+                pct = int(round((r_ms / float(d_ms)) * 100.0)) if d_ms > 0 else 0
+                lines.append("")
+                lines.append(f"[color={c_sec}][b]► WZNOWIENIE:[/b][/color] {_fmt_duration_hms(r_ms // 1000)}" + (f" ({pct}%)" if pct > 0 else ""))
+
+        if (self.disc_data or {}).get("screen_pass_warning"):
+            lines.append("")
+            lines.append("[color=#F5CA4E][b][!] Wykryto Screen Pass — wiele playlist o zbliżonym czasie![/b][/color]")
+
+        self.det_body_lbl.text = "\n".join(lines)
+
+    def _update_scrollbar(self, *args):
+        self._sb_track.pos, self._sb_track.size = self.scrollbar.pos, self.scrollbar.size
+        total = len(self._current_rows())
+        if total <= self.VISIBLE_ROWS:
+            self._sb_thumb.pos, self._sb_thumb.size = self.scrollbar.pos, self.scrollbar.size
+            return
+        th = max(dp(20), self.scrollbar.height * (self.VISIBLE_ROWS / float(total)))
+        frac = self.top_idx / float(max(1, total - self.VISIBLE_ROWS))
+        ty = self.scrollbar.top - th - frac * (self.scrollbar.height - th)
+        self._sb_thumb.pos, self._sb_thumb.size = (self.scrollbar.x, ty), (self.scrollbar.width, th)
+
+    def _on_list_scroll(self, widget, touch):
+        rows = self._current_rows()
+        if not widget.collide_point(*touch.pos) or not rows or not touch.is_mouse_scrolling:
+            return False
+        step = -2 if touch.button == "scrollup" else 2 if touch.button == "scrolldown" else 0
+        if step:
+            self.top_idx = max(0, min(self.top_idx + step, max(0, len(rows) - self.VISIBLE_ROWS)))
+            self._render_list()
+            return True
+        return False
+
+    def _on_row_clicked(self, slot):
+        idx = self.top_idx + slot
+        rows = self._current_rows()
+        if idx >= len(rows):
+            return
+        if idx == self.sel_row_idx:
+            self._confirm_current()
+        else:
+            self.sel_row_idx = idx
+            if self.active_tab == "titles":
+                self.sel_title_idx = idx
+                self._refresh_tabs()
+            self._render_list()
+            self._render_details()
+
+    def _move(self, delta):
+        rows = self._current_rows()
+        if not rows:
+            return
+        self.sel_row_idx = (self.sel_row_idx + delta) % len(rows)
+        if self.active_tab == "titles":
+            self.sel_title_idx = self.sel_row_idx
+            self._refresh_tabs()
+        self._ensure_visible()
+        self._render_list()
+        self._render_details()
+
+    def _confirm_current(self):
+        cur_t = self._current_title()
+        if not cur_t:
+            return
+        bd_uri = str(cur_t.get("bd_uri") or "").strip()
+        if not bd_uri or not cur_t.get("playable"):
+            self.status_lbl.color = (0.95, 0.35, 0.35, 1)
+            self.status_lbl.text = f"Tytuł {cur_t.get('mpls', '')} nie ma rozwiązanych segmentów .m2ts do odtwarzania."
+            return
+        start_ms = 0
+        from_chapter = False
+        if self.active_tab == "chapters":
+            chs = cur_t.get("chapters") or []
+            if 0 <= self.sel_row_idx < len(chs):
+                start_ms = int(chs[self.sel_row_idx].get("start_ms") or 0)
+                from_chapter = True
+        if self.on_play_title:
+            self.dismiss()
+            self.on_play_title(self.disc_data, cur_t, start_ms, from_chapter)
+            return
+        self.status_lbl.color = self.theme.color("accent") if self.theme else (0.40, 0.78, 0.96, 1)
+        self.status_lbl.text = f"Gotowy strumień: {bd_uri}"
+
+    def handle_key(self, key):
+        if key == 27:
+            self.dismiss()
+            return True
+        if self.loading:
+            return True
+        if key == 273:
+            self._move(-1)
+            return True
+        if key == 274:
+            self._move(1)
+            return True
+        if key == 280:
+            self._move(-self.VISIBLE_ROWS)
+            return True
+        if key == 281:
+            self._move(self.VISIBLE_ROWS)
+            return True
+        if key in (275, 276):
+            order = ("titles", "chapters", "clpi")
+            cur_i = order.index(self.active_tab) if self.active_tab in order else 0
+            step = 1 if key == 275 else -1
+            self._set_tab(order[(cur_i + step) % len(order)])
+            return True
+        if key in (13, 271, 23):
+            self._confirm_current()
+            return True
+        return True
+
+
 # =============================================================================
 # LEKKI WIERSZ LISTY (STAŁA PULA — 60 FPS)
 # =============================================================================
@@ -938,6 +1516,7 @@ class RecordingsScreen(Screen):
         self.nas_last_error_code = ""
         self.nas_last_cfg_sig = None
         self._nas_client_cls = None
+        self._bd_inspector_cls = None
         self.sel_idx = 0
         self.top_idx = 0
         self._req_id = 0
@@ -970,8 +1549,14 @@ class RecordingsScreen(Screen):
         self.det_meta_lbl = _make_lbl("", 12.5, (0.40, 0.78, 0.96, 1),
                                       size_hint_y=None, height=dp(40), shorten=False, valign="top")
         self.det_resume_bar = _SimpleBar(size_hint_y=None, height=dp(6))
-        self.det_resume_lbl = _make_lbl("", 11.5, (0.34, 0.80, 0.62, 1),
-                                        size_hint_y=None, height=dp(18), shorten=False)
+        self.det_resume_lbl = Label(
+            text="", font_size=sp(11.5), color=(0.34, 0.80, 0.62, 1),
+            halign="left", valign="top", shorten=False, size_hint_y=None, height=0,
+        )
+        self.det_resume_lbl.bind(
+            width=lambda inst, w: setattr(inst, "text_size", (max(0, w), None)),
+            texture_size=lambda inst, ts: setattr(inst, "height", (ts[1] + dp(4)) if inst.text else 0),
+        )
         self.det_desc_lbl = _make_lbl("", 13, (0.78, 0.82, 0.88, 1), valign="top", shorten=False)
 
         self.detail_card.add_widget(self.det_title_lbl)
@@ -1108,7 +1693,7 @@ class RecordingsScreen(Screen):
         warn = self.theme.color("warning") if self.theme else (0.94, 0.76, 0.22, 1)
 
         m_cnt = sum(1 for x in self.movies_items if x.get("kind") == "movie")
-        n_cnt = sum(1 for x in self.nas_items if x.get("kind") == "movie")
+        n_cnt = sum(1 for x in self.nas_items if x.get("kind") in ("movie", "bd_iso", "bd_bdmv"))
         t_cnt = len(self.timers_items)
         self.tab_movies_btn.lbl.text = f"NAGRANIA ({m_cnt})"
         self.tab_nas_btn.lbl.text = f"NAS NFS ({n_cnt})" if n_cnt else "NAS (NFS)"
@@ -1222,6 +1807,107 @@ class RecordingsScreen(Screen):
                 print(f"[NFS] Nie udało się załadować NfsV3Client: {e}")
                 self._nas_client_cls = None
         return self._nas_client_cls
+
+    def _get_bd_inspector_cls(self):
+        if platform != "android":
+            return None
+        if self._bd_inspector_cls is None:
+            try:
+                from jnius import autoclass
+                self._bd_inspector_cls = autoclass("org.kivy.android.BlurayDiscInspector")
+            except Exception as e:
+                print(f"[BD] Nie udało się załadować BlurayDiscInspector: {e}")
+                self._bd_inspector_cls = None
+        return self._bd_inspector_cls
+
+    def _open_bluray_modal(self, item):
+        ncfg = self._get_nas_cfg()
+        exp = str(item.get("export_path") or self.nas_active_export or ncfg.get("share") or "").strip()
+        rel = str(item.get("rel_path") or item.get("dirname") or "").strip()
+        is_iso = (item.get("kind") == "bd_iso")
+        title = item.get("disc_title") or item.get("title") or os.path.basename(rel) or "Blu-ray"
+        modal = BlurayDiscModal(
+            disc_title=title,
+            nas_cfg=ncfg,
+            export_path=exp,
+            rel_path=rel,
+            is_iso=is_iso,
+            get_inspector_cls_fn=self._get_bd_inspector_cls,
+            filesize_readable=item.get("filesize_readable", ""),
+            theme=self.theme,
+            resume_store=self.resume_store,
+            on_play_title=lambda dd, ti, sm, fc=False, e=exp, r=rel, it=item: self._start_bluray_playback(
+                it, e, r, dd, ti, start_pos_ms=sm, from_chapter=fc
+            ),
+        )
+        self._open_modal(modal)
+
+    def _launch_bluray_item(self, movie_item, bd_uri, start_pos_ms=0):
+        app = App.get_running_app()
+        if app and hasattr(app, "play_recording_fullscreen"):
+            app.play_recording_fullscreen(movie_item, bd_uri, start_pos_ms=start_pos_ms)
+
+    def _start_bluray_playback(self, disc_item, export_path, rel_path, disc_data, title_info,
+                               start_pos_ms=0, from_chapter=False):
+        bd_uri = str((title_info or {}).get("bd_uri") or "").strip()
+        if not bd_uri:
+            self.status_lbl.text = "Brak identyfikatora sesji Blu-ray (e2bd://) do odtwarzania."
+            return
+        dd = disc_data or {}
+        is_iso = bool(dd.get("is_iso", disc_item.get("kind") == "bd_iso"))
+        is_uhd = bool(dd.get("is_uhd"))
+        meta_title = str(dd.get("meta_title") or "").strip()
+        vol_label = str(dd.get("volume_label") or "").strip()
+        base_title = meta_title or disc_item.get("disc_title") or disc_item.get("title") or vol_label or "Blu-ray"
+        mpls = str(title_info.get("mpls") or "").strip()
+        is_main = bool(title_info.get("is_main"))
+        shown_title = base_title if is_main else f"{base_title} ({mpls})"
+
+        vfmt = str(title_info.get("video_format") or "").strip()
+        vcod = str(title_info.get("video_codec") or "").strip()
+        hdr_s = str(title_info.get("hdr") or "").strip()
+        ch_parts = ["BLU-RAY UHD" if is_uhd else "BLU-RAY"]
+        if vfmt or vcod:
+            ch_parts.append(" ".join(p for p in (vfmt, vcod) if p))
+        if hdr_s:
+            ch_parts.append(hdr_s)
+        segs = int(title_info.get("segment_count") or 0)
+        if segs > 1:
+            ch_parts.append(f"{segs} seg.")
+
+        total_b = int(title_info.get("total_bytes") or 0)
+        sz_txt = _fmt_filesize(total_b) if total_b > 0 else str(disc_item.get("filesize_readable") or "")
+        dur_sec = int(int(title_info.get("duration_ms") or 0) // 1000)
+        resume_key = _bd_resume_key(export_path, rel_path, mpls)
+
+        movie_item = {
+            "kind": "movie",
+            "is_nas": True,
+            "is_bluray": True,
+            "filename": resume_key,
+            "title": shown_title,
+            "channel": "  •  ".join(ch_parts),
+            "dur_sec": dur_sec,
+            "filesize_readable": sz_txt,
+            "media_badge": "ISO" if is_iso else "BDMV",
+        }
+
+        if (not from_chapter) and int(start_pos_ms or 0) <= 0 and self.resume_store:
+            res_rec = self.resume_store.get(resume_key)
+            if res_rec and int(res_rec.get("pos_ms", 0)) >= 30000:
+                pos_ms = int(res_rec["pos_ms"])
+                self._open_modal(ConfirmActionModal(
+                    title="WZNÓW BLU-RAY",
+                    message=f"{shown_title}\n\nZapisana pozycja: {_fmt_duration_hms(pos_ms // 1000)}\nWznowić od ostatniego momentu?",
+                    yes_label="Wznów",
+                    no_label="Od początku",
+                    on_yes=lambda m=movie_item, u=bd_uri, p=pos_ms: self._launch_bluray_item(m, u, start_pos_ms=p),
+                    on_no=lambda m=movie_item, u=bd_uri: self._launch_bluray_item(m, u, start_pos_ms=0),
+                    theme=self.theme,
+                ))
+                return
+
+        self._launch_bluray_item(movie_item, bd_uri, start_pos_ms=int(start_pos_ms or 0))
 
     def _refresh_nas_indicator(self):
         ncfg = self._get_nas_cfg()
@@ -1369,7 +2055,11 @@ class RecordingsScreen(Screen):
                     })
 
                 dirs_list = []
+                bd_iso_list = []
                 files_list = []
+                has_bdmv_dir = False
+                has_playlist_dir = False
+                has_clipinf_dir = False
                 for ent in entries:
                     if not isinstance(ent, dict):
                         continue
@@ -1379,6 +2069,13 @@ class RecordingsScreen(Screen):
                     etype = ent.get("type")
                     child_rel = f"{norm_sub}/{name}" if norm_sub else name
                     if etype == "dir":
+                        up = name.upper()
+                        if up == "BDMV":
+                            has_bdmv_dir = True
+                        elif up == "PLAYLIST":
+                            has_playlist_dir = True
+                        elif up == "CLIPINF":
+                            has_clipinf_dir = True
                         dirs_list.append({
                             "kind": "dir",
                             "is_nas": True,
@@ -1387,10 +2084,29 @@ class RecordingsScreen(Screen):
                         })
                     elif etype == "file":
                         low = name.lower()
-                        if not low.endswith(NAS_VIDEO_EXTS):
-                            continue
                         fsize = int(ent.get("size") or 0)
                         mtime = int(ent.get("mtime") or 0)
+                        if low.endswith(".iso"):
+                            title = os.path.splitext(name)[0] or name
+                            bd_iso_list.append({
+                                "kind": "bd_iso",
+                                "is_nas": True,
+                                "is_iso": True,
+                                "title": title,
+                                "disc_title": title,
+                                "channel": f"NAS ({ip})",
+                                "description": f"Obraz Blu-ray ISO (UDF 2.50): {norm_exp}/{child_rel}",
+                                "filename": f"nfs://{ip}:{port}{norm_exp}/{child_rel}",
+                                "rel_path": child_rel,
+                                "export_path": norm_exp,
+                                "begin_ts": mtime,
+                                "filesize": fsize,
+                                "filesize_readable": _fmt_filesize(fsize),
+                                "media_badge": "ISO",
+                            })
+                            continue
+                        if not low.endswith(NAS_VIDEO_EXTS):
+                            continue
                         badge = _infer_media_badge(name, is_default_dir=False)
                         title = os.path.splitext(name)[0] or name
                         full_key = f"nfs://{ip}:{port}{norm_exp}/{child_rel}"
@@ -1415,9 +2131,30 @@ class RecordingsScreen(Screen):
                             "media_badge": badge,
                         })
 
+                if has_bdmv_dir or (has_playlist_dir and has_clipinf_dir):
+                    disc_rel = norm_sub
+                    if not has_bdmv_dir and disc_rel.upper().endswith("BDMV"):
+                        disc_rel = disc_rel[:-4].rstrip("/")
+                    disc_lbl = os.path.basename(disc_rel.rstrip("/")) or os.path.basename(norm_exp.rstrip("/")) or "Blu-ray BDMV"
+                    items.append({
+                        "kind": "bd_bdmv",
+                        "is_nas": True,
+                        "is_iso": False,
+                        "title": f"» Otwórz płytę Blu-ray: {disc_lbl}",
+                        "disc_title": disc_lbl,
+                        "dirname": disc_rel,
+                        "rel_path": disc_rel,
+                        "export_path": norm_exp,
+                        "channel": f"NAS ({ip})",
+                        "description": f"Struktura Blu-ray BDMV po NFSv3: {norm_exp}/{disc_rel}",
+                        "media_badge": "BDMV",
+                    })
+
                 dirs_list.sort(key=lambda x: x["title"].lower())
+                bd_iso_list.sort(key=lambda x: x["title"].lower())
                 files_list.sort(key=lambda x: x["title"].lower())
                 items.extend(dirs_list)
+                items.extend(bd_iso_list)
                 items.extend(files_list)
                 Clock.schedule_once(lambda dt: self._on_nas_loaded(rid, items, norm_sub, norm_exp, "", ""))
             except Exception as e:
@@ -1436,6 +2173,10 @@ class RecordingsScreen(Screen):
         self.nas_last_error = err or ""
         self.nas_last_error_code = err_code or ""
         self.sel_idx = 0
+        for idx_i, x_i in enumerate(items):
+            if x_i.get("kind") == "bd_bdmv":
+                self.sel_idx = idx_i
+                break
         self.top_idx = 0
         if err:
             first_line = err.splitlines()[0].strip()
@@ -1444,8 +2185,12 @@ class RecordingsScreen(Screen):
         else:
             self.status_lbl.color = self.theme.color("accent") if self.theme else (0.40, 0.78, 0.96, 1)
             mc = sum(1 for x in items if x.get("kind") == "movie")
+            bc = sum(1 for x in items if x.get("kind") in ("bd_iso", "bd_bdmv"))
             dc = sum(1 for x in items if x.get("kind") == "dir")
-            self.status_lbl.text = f"NAS (NFS): {mc} plików wideo, {dc} folderów"
+            if bc > 0:
+                self.status_lbl.text = f"NAS (NFS): {bc} Blu-ray, {mc} wideo, {dc} folderów"
+            else:
+                self.status_lbl.text = f"NAS (NFS): {mc} plików wideo, {dc} folderów"
         self._refresh_tabs_ui()
         self._render_list()
         self._render_details()
@@ -1872,6 +2617,11 @@ class RecordingsScreen(Screen):
                 rw.bind_entry("[W GÓRĘ]", warn, f"[color={t_acc if sel else t_pri}][b]..  Katalog nadrzędny[/b][/color]", "", sel, tm)
             elif kind == "dir":
                 rw.bind_entry("[KATALOG]", acc, f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]", "Folder", sel, tm)
+            elif kind == "bd_bdmv":
+                rw.bind_entry("[BDMV]", acc2, f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]", "Blu-ray BDMV", sel, tm)
+            elif kind == "bd_iso":
+                sz_m = it.get("filesize_readable") or "Blu-ray ISO"
+                rw.bind_entry("[ISO]", warn, f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]", sz_m, sel, tm)
             elif kind == "movie":
                 fname = it.get("filename")
                 res_rec = self.resume_store.get(fname) if self.resume_store else None
@@ -1936,7 +2686,7 @@ class RecordingsScreen(Screen):
             self.det_resume_bar.set_progress(0.0, visible=False)
             self.det_resume_lbl.text = ""
             self.det_desc_lbl.text = (
-                "Obsługiwane formaty wideo: MKV, MP4, AVI, TS, M2TS, MOV, WEBM.\n"
+                "Obsługiwane formaty: MKV, MP4, AVI, TS, M2TS, MOV, WEBM, Blu-ray ISO / BDMV.\n"
                 "Użyj [ZIEL] aby zmienić udział NFS, [CZERW] aby otworzyć Ustawienia lub [NIEB] aby odświeżyć."
                 if self.active_tab == "nas"
                 else "Użyj ◄► aby zmienić zakładkę lub NIEBIESKI aby odświeżyć."
@@ -1951,6 +2701,22 @@ class RecordingsScreen(Screen):
             self.det_resume_bar.set_progress(0.0, visible=False)
             self.det_resume_lbl.text = ""
             self.det_desc_lbl.text = "Naciśnij OK, aby otworzyć katalog."
+            return
+        if kind in ("bd_iso", "bd_bdmv"):
+            self.det_title_lbl.text = it.get("disc_title") or it.get("title", "")
+            m_parts = ["BLU-RAY ISO (UDF 2.50)" if kind == "bd_iso" else "BLU-RAY BDMV (NFSv3)"]
+            if it.get("filesize_readable"):
+                m_parts.append(it["filesize_readable"])
+            if it.get("begin_ts"):
+                m_parts.append(_fmt_ts_short(it["begin_ts"]))
+            self.det_meta_lbl.text = "  •  ".join(m_parts)
+            self.det_resume_bar.set_progress(0.0, visible=False)
+            self.det_resume_lbl.text = "Natywny player Blu-ray (UDF 2.50 / BDMV • .mpls / .clpi)"
+            self.det_desc_lbl.text = (
+                f"{it.get('description', '')}\n\n"
+                "Naciśnij OK, aby otworzyć menu płyty Blu-ray — wybrać tytuł lub rozdział, "
+                "podejrzeć ścieżki Audio/PGS i uruchomić bezpośrednie odtwarzanie po NFSv3."
+            )
             return
 
         if kind == "movie":
@@ -2093,6 +2859,9 @@ class RecordingsScreen(Screen):
                 return
             self.dir_stack.append(self.current_dir)
             self._fetch_movies(it.get("dirname", ""))
+            return
+        if kind in ("bd_iso", "bd_bdmv"):
+            self._open_bluray_modal(it)
             return
         if kind == "movie":
             res_rec = self.resume_store.get(it.get("filename")) if self.resume_store else None

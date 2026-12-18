@@ -67,7 +67,7 @@ from theme_manager import (
     user_skin_filename,
     user_skin_slot_label,
 )
-from recordings_screen import ConfirmActionModal, RecordingsScreen, ResumeStore, TimerAddModal
+from recordings_screen import BlurayDiscModal, ConfirmActionModal, RecordingsScreen, ResumeStore, TimerAddModal
 from config_sync import ConfigBackupManager, ConfigBackupModal
 
 if platform not in ("android", "ios"):
@@ -75,7 +75,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "3.4"
+APP_VERSION = "3.5"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -4943,7 +4943,7 @@ class SettingsScreen(Screen):
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_NAS_IP: ("──  SERWER NAS (NFSv3 — OPCJONALNIE)  ──", (0.98, 0.78, 0.28, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.4)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.5)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):

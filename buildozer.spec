@@ -5,8 +5,8 @@ package.domain = pl.dom.enigma
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json
 source.exclude_dirs = venv, tests, bin, .buildozer, .git, _backup, screenshots, .github, __pycache__
-version = 3.4
-android.numeric_version = 1024340
+version = 3.5
+android.numeric_version = 1024350
 
 requirements = python3,kivy,pyjnius,openssl,certifi
 icon.filename = %(source.dir)s/icon.png
