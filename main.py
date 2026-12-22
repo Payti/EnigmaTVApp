@@ -75,7 +75,7 @@ if platform not in ("android", "ios"):
     Window.minimum_width = 960
     Window.minimum_height = 540
 
-APP_VERSION = "3.5"
+APP_VERSION = "3.6"
 
 DEFAULT_E2I_PROXY_PORT = "8099"
 E2I_HOST_LABELS = {
@@ -153,8 +153,9 @@ REMOTE_MODES = [
 ]
 
 LONG_OK_ACTIONS = [
-    ("hud", "Włącz / Wyłącz wybrany HUD (Pełny lub Mini)"),
+    ("hud", "Włącz / Wyłącz wybrany HUD (Pełny / Maxi / Mini)"),
     ("hud_full", "Włącz / Wyłącz Pełny HUD"),
+    ("hud_maxi", "Włącz / Wyłącz Maxi HUD"),
     ("hud_mini", "Włącz / Wyłącz Mini HUD"),
     ("audio", "Wybór Audio i Napisów"),
     ("subs", "Wybór Napisów"),
@@ -165,8 +166,9 @@ LONG_OK_ACTIONS = [
 ]
 
 LONG_OK_VOD_ACTIONS = [
-    ("hud", "Włącz / Wyłącz wybrany HUD (Pełny lub Mini)"),
+    ("hud", "Włącz / Wyłącz wybrany HUD (Pełny / Maxi / Mini)"),
     ("hud_full", "Włącz / Wyłącz Pełny HUD"),
+    ("hud_maxi", "Włącz / Wyłącz Maxi HUD"),
     ("hud_mini", "Włącz / Wyłącz Mini HUD"),
     ("audio", "Wybór Audio i Napisów"),
     ("subs", "Wybór Napisów"),
@@ -1710,6 +1712,9 @@ class DesktopVLCBackend:
     def set_video_engine(self, engine):
         pass
 
+    def set_next_stream_config(self, stream_cfg=None):
+        pass
+
     def set_deinterlace_mode(self, mode):
         self._deinterlace_mode = normalize_deinterlace_mode(mode)
 
@@ -1793,7 +1798,7 @@ class DesktopVLCBackend:
         self.is_playing = True
         return True, f"Nagranie VLC: {title}"
 
-    def play_pig(self, url, sref, name, widget=None):
+    def play_pig(self, url, sref, name, widget=None, stream_cfg=None):
         vlc = self._find_vlc()
         if not vlc:
             return False, f"Zainstaluj VLC lub otwórz ręcznie: {url}"
@@ -1806,7 +1811,7 @@ class DesktopVLCBackend:
         self.is_playing = True
         return True, f"Podgląd PIG w VLC: {name}"
 
-    def play_fullscreen(self, url, sref, name, infobar_data=None, show_quick_zap=False):
+    def play_fullscreen(self, url, sref, name, infobar_data=None, show_quick_zap=False, stream_cfg=None):
         vlc = self._find_vlc()
         if not vlc:
             return False, f"Nie znaleziono VLC. URL: {url}"
@@ -2049,6 +2054,22 @@ class AndroidLibVLCBackend:
             except Exception:
                 pass
 
+    def set_next_stream_config(self, stream_cfg=None):
+        if self._video_engine not in ("exo_hw", "exo_tunneled"):
+            return
+        if not self.is_embedded or not self._ctrl:
+            return
+        cfg = stream_cfg if isinstance(stream_cfg, dict) else {}
+        mime = str(cfg.get("mime_type") or "")
+        scheme = str(cfg.get("drm_scheme") or "")
+        lic_url = str(cfg.get("license_url") or "")
+        hdrs = cfg.get("headers")
+        hdrs_json = json.dumps(hdrs, ensure_ascii=False) if isinstance(hdrs, dict) and hdrs else ""
+        try:
+            self._ctrl.setNextStreamConfig(mime, scheme, lic_url, hdrs_json)
+        except Exception:
+            pass
+
     def set_deinterlace_mode(self, mode):
         self._deinterlace_mode = normalize_deinterlace_mode(mode)
         if self.is_embedded and self._ctrl:
@@ -2256,11 +2277,12 @@ class AndroidLibVLCBackend:
         except Exception:
             pass
 
-    def play_pig(self, url, sref, name, widget=None):
+    def play_pig(self, url, sref, name, widget=None, stream_cfg=None):
         if not self._ensure_init():
             self._open_intent(url)
             return True, f"Otwarto w zewnętrznym odtwarzaczu: {name}"
         self.set_vod_mode(False)
+        self.set_next_stream_config(stream_cfg)
         fx, fy, fw, fh = self._widget_norm_bounds(widget)
         self.current_sref = sref
         self.is_playing = True
@@ -2272,11 +2294,12 @@ class AndroidLibVLCBackend:
             Clock.schedule_once(lambda dt: self.sync_pig_widget(widget), 0.12)
         return True, f"PIG: {name} (łączenie...)"
 
-    def play_fullscreen(self, url, sref, name, infobar_data=None, show_quick_zap=False):
+    def play_fullscreen(self, url, sref, name, infobar_data=None, show_quick_zap=False, stream_cfg=None):
         if not self._ensure_init():
             self._open_intent(url)
             return False, f"Otwarto w zewnętrznym odtwarzaczu: {name}"
         self.set_vod_mode(False)
+        self.set_next_stream_config(stream_cfg)
         self.current_sref = sref
         self.is_playing = True
         allow_deint = (self._deinterlace_mode != "off") and (not is_uhd_4k_channel(name, sref))
@@ -2298,7 +2321,10 @@ class AndroidLibVLCBackend:
         self.current_sref = ""
         self.is_playing = True
         self.set_vod_mode(True, badge=vod_badge)
+        self.set_next_stream_config(None)
         allow_deint = (self._deinterlace_mode != "off") and (not is_uhd_4k_channel(title, ""))
+        if infobar_data:
+            self.show_infobar_rich(infobar_data, self._infobar_timeout_sec)
         try:
             self._ctrl.playWithOptions(url, 0.0, 0.0, 1.0, 1.0, True, bool(allow_deint))
             if start_pos_ms and int(start_pos_ms) >= 1000:
@@ -2306,8 +2332,6 @@ class AndroidLibVLCBackend:
         except Exception as e:
             self.set_vod_mode(False)
             return False, f"Błąd startu nagrania: {e}"
-        if infobar_data:
-            self.show_infobar_rich(infobar_data, self._infobar_timeout_sec)
         return True, f"Nagranie: {title}"
 
     def show_infobar_rich(self, data, duration=6.0):
@@ -4845,7 +4869,7 @@ class SettingsScreen(Screen):
             size_hint_y=None, height=field_h,
         )
         self.hud_style_field = TVSettingField(
-            "Styl nakładki HUD (Pełny / Mini)", hud_style_label("full"), "[OK / ◄ ►] zmień",
+            "Styl nakładki HUD (Pełny / Maxi / Mini)", hud_style_label("full"), "[OK / ◄ ►] zmień",
             size_hint_y=None, height=field_h,
         )
         self.hud_field = TVSettingField(
@@ -4943,7 +4967,7 @@ class SettingsScreen(Screen):
             self.IDX_BACKUP_IP: ("──  DEKODER ZAPASOWY (OPCJONALNIE)  ──", (1.0, 0.80, 0.30, 1)),
             self.IDX_NAS_IP: ("──  SERWER NAS (NFSv3 — OPCJONALNIE)  ──", (0.98, 0.78, 0.28, 1)),
             self.IDX_E2I_PORT: ("──  OPCJE WSPÓLNE, TUNER I ZAPPING  ──", C_MINT),
-            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.5)  ──", (0.76, 0.62, 1.0, 1)),
+            self.IDX_SKIN: ("──  WYGLĄD, SKÓRKI, INFOBAR I HUD (v3.6)  ──", (0.76, 0.62, 1.0, 1)),
             self.IDX_CONFIG_SYNC: ("──  KOPIA ZAPASOWA, CACHE I AKTUALIZACJE  ──", (0.96, 0.72, 0.28, 1)),
         }
         for idx, fld in enumerate(self.fields):
@@ -5079,6 +5103,7 @@ class SettingsScreen(Screen):
             active_ip = getattr(app.main_screen, "_active_stream_ip", "") or cfg.get("ip", "")
             notify_e2i_proxy_stop(cfg, ip_override=active_ip)
         app.main_screen._cancel_failover_monitor()
+        app.main_screen._clear_direct_dash_state()
         self.video_backend.hide()
 
         self.ip_field.text = cfg.get("ip", "192.168.1.50")
@@ -6245,6 +6270,8 @@ class FullscreenPlayerScreen(Screen):
             app.toggle_hud_live(0)
         elif act == "hud_full":
             app.toggle_hud_live(2)
+        elif act == "hud_maxi":
+            app.toggle_hud_live(3)
         elif act == "hud_mini":
             app.toggle_hud_live(1)
         elif act == "audio":
@@ -6264,6 +6291,8 @@ class FullscreenPlayerScreen(Screen):
             app.toggle_hud_live(0)
         elif act == "hud_full":
             app.toggle_hud_live(2)
+        elif act == "hud_maxi":
+            app.toggle_hud_live(3)
         elif act == "hud_mini":
             app.toggle_hud_live(1)
         elif act == "audio":
@@ -7470,6 +7499,12 @@ class EnigmaChannelSelectionScreen(Screen):
         self._e2i_variants_cache = {}
         self._e2i_selected_idx = {}
         self._e2i_var_req = 0
+        self._active_direct_dash_sref = ""
+        self._active_direct_dash_url = ""
+        self._active_direct_dash_cfg = None
+        self._direct_dash_pending_sref = ""
+        self._direct_checked_proxy_sref = ""
+        self._active_stream_url = ""
         self._play_attempt_id = 0
         self._active_stream_ip = ""
         self._webif_active_ip = ""
@@ -8348,6 +8383,14 @@ class EnigmaChannelSelectionScreen(Screen):
         sh = short_sref(sref)
         return mapping.get(sh) if sh and sh != sref else None
 
+    def _clear_direct_dash_state(self):
+        self._active_direct_dash_sref = ""
+        self._active_direct_dash_url = ""
+        self._active_direct_dash_cfg = None
+        self._direct_dash_pending_sref = ""
+        self._direct_checked_proxy_sref = ""
+        self._active_stream_url = ""
+
     def _stop_e2i_proxy_if_active(self, next_is_e2i=False, next_ip=""):
         cur_sref = getattr(self.video_backend, "current_sref", "")
         if not is_e2iplayer_sref(cur_sref):
@@ -8506,6 +8549,8 @@ class EnigmaChannelSelectionScreen(Screen):
             return
         it = self.get_selected_channel()
         if not it or it.get("sref") != expected_sref:
+            return
+        if self._direct_dash_pending_sref == expected_sref:
             return
         if (
             self.video_backend.is_playing
@@ -8867,50 +8912,180 @@ class EnigmaChannelSelectionScreen(Screen):
         if self._is_e2i_blocked(item):
             self._show_encrypted_modal(item)
             return
-        cfg = App.get_running_app().config_data
+        sref, name = item["sref"], item["name"]
+        app_ref = App.get_running_app()
+        cfg = app_ref.config_data
         primary_ip = (cfg.get("ip") or "").strip()
         backup_ip = (cfg.get("backup_ip") or "").strip()
-        is_e2i = is_e2iplayer_sref(item["sref"])
+        is_e2i = is_e2iplayer_sref(sref)
 
         # Od razu na zapasowy tylko gdy E2iStreamProxy działa wyłącznie tam, kanał jest na zapasowym albo cały host podstawowy nie odpowiada
         use_backup, failover_reason, direct_backup, _quiet = self._route_to_backup(
-            item["sref"], is_e2i, use_backup, failover_reason, primary_ip, backup_ip, force_primary=force_primary
+            sref, is_e2i, use_backup, failover_reason, primary_ip, backup_ip, force_primary=force_primary
         )
 
         target_ip = backup_ip if (use_backup and backup_ip) else primary_ip
+        pig_url = self._stream_url_for(sref, ip_override=target_ip, use_backup=use_backup)
+        is_exo_engine = getattr(self.video_backend, "_video_engine", "vlc") in ("exo_hw", "exo_tunneled")
+        was_using_backup = bool(self._using_backup_decoder)
+        same_active_stream = (
+            self.video_backend.is_embedded
+            and self.video_backend.is_playing
+            and self.video_backend.current_sref == sref
+            and self.video_backend.get_playback_state() == 2
+            and self._active_stream_ip == target_ip
+            and (not force_primary)
+            and (bool(use_backup) == was_using_backup)
+        )
+        reuse_direct_dash = bool(
+            same_active_stream
+            and is_e2i
+            and is_exo_engine
+            and self._active_direct_dash_sref == sref
+            and self._active_direct_dash_url
+        )
+        reuse_checked_proxy = bool(
+            same_active_stream
+            and is_e2i
+            and is_exo_engine
+            and self._direct_checked_proxy_sref == sref
+            and self._active_stream_url == pig_url
+        )
+        reused_direct_url = self._active_direct_dash_url if reuse_direct_dash else ""
+        reused_direct_cfg = self._active_direct_dash_cfg if reuse_direct_dash else None
+
         self._stop_e2i_proxy_if_active(next_is_e2i=is_e2i, next_ip=target_ip)
         self._begin_play_attempt(use_backup, direct_backup, force_primary=force_primary)
 
+        if not (reuse_direct_dash or reuse_checked_proxy):
+            self._clear_direct_dash_state()
         self._active_stream_ip = target_ip
         self.playing_item = item
-        app_ref = App.get_running_app()
         if save_last and app_ref:
-            app_ref.update_config_fields(last_sref=item["sref"], last_bouquet_idx=self.bouquet_idx)
-        if app_ref and app_ref.get_zap_before_stream() and (not is_e2i) and self._is_decoder_served_sref(item["sref"]):
-            app_ref.send_tuner_zap_async(item["sref"], use_backup=use_backup)
+            app_ref.update_config_fields(last_sref=sref, last_bouquet_idx=self.bouquet_idx)
+        if app_ref and app_ref.get_zap_before_stream() and (not is_e2i) and self._is_decoder_served_sref(sref):
+            app_ref.send_tuner_zap_async(sref, use_backup=use_backup)
 
-        ok, msg = self.video_backend.play_pig(
-            self._stream_url_for(item["sref"], ip_override=target_ip, use_backup=use_backup),
-            item["sref"],
-            item["name"],
-            self.pig_frame,
-        )
-        if use_backup:
-            self._toast_until = time.monotonic() + 4.5
-            self.subinfo_lbl.color = (1.0, 0.80, 0.30, 1)
-            why = f" ({failover_reason})" if failover_reason else ""
-            self.subinfo_lbl.text = f"Dekoder zapasowy ({backup_ip}){why}: {item['name']}"
-            Clock.schedule_once(self._restore_subinfo_color, 4.55)
-            self._start_backup_error_watch(
-                self._play_attempt_id, primary_ip, backup_ip, item=item, direct_backup=direct_backup
-            )
-        else:
-            self.subinfo_lbl.text = msg
-            if ok and (not force_primary) and backup_ip and backup_ip != primary_ip:
-                self._start_failover_monitor(item, "pig", primary_ip, backup_ip)
+        def _setup_post_pig_monitoring(ok_flag, status_msg):
+            if use_backup:
+                self._toast_until = time.monotonic() + 4.5
+                self.subinfo_lbl.color = (1.0, 0.80, 0.30, 1)
+                why = f" ({failover_reason})" if failover_reason else ""
+                self.subinfo_lbl.text = f"Dekoder zapasowy ({backup_ip}){why}: {name}"
+                Clock.schedule_once(self._restore_subinfo_color, 4.55)
+                self._start_backup_error_watch(
+                    self._play_attempt_id, primary_ip, backup_ip, item=item, direct_backup=direct_backup
+                )
             else:
-                self._cancel_failover_monitor()
-        self._render_viewport()
+                self.subinfo_lbl.text = status_msg
+                if ok_flag and (not force_primary) and backup_ip and backup_ip != primary_ip:
+                    self._start_failover_monitor(item, "pig", primary_ip, backup_ip)
+                else:
+                    self._cancel_failover_monitor()
+            self._render_viewport()
+
+        e2i_port = self._e2i_proxy_port()
+        if (
+            is_e2i
+            and is_exo_engine
+            and self.video_backend.is_embedded
+            and target_ip
+            and e2i_port
+            and not reuse_direct_dash
+            and not reuse_checked_proxy
+        ):
+            attempt_snap = self._play_attempt_id
+            self._direct_dash_pending_sref = sref
+            direct_url = f"http://{target_ip}:{e2i_port}/direct?ref={urllib.parse.quote(sref, safe='')}"
+            self._render_viewport()
+
+            def _direct_pig_worker():
+                resolved_url = pig_url
+                resolved_cfg = None
+                no_access_msg = ""
+                try:
+                    req = urllib.request.Request(direct_url, headers={"User-Agent": "EnigmaTV-Python"})
+                    with urllib.request.urlopen(req, timeout=8.0) as resp:
+                        data = json.loads(resp.read().decode("utf-8", "replace"))
+                    if isinstance(data, dict) and data.get("mode") == "no_access":
+                        no_access_msg = str(data.get("error") or "Brak dostępu do kanału w pakiecie CANAL+")
+                    elif isinstance(data, dict) and data.get("ok") and data.get("mode") == "direct_dash" and data.get("manifest_url"):
+                        resolved_url = str(data["manifest_url"])
+                        resolved_cfg = {
+                            "mime_type": "application/dash+xml",
+                            "drm_scheme": str(data.get("drm_scheme") or "widevine"),
+                            "license_url": str(data.get("license_url") or ""),
+                            "headers": data.get("headers") if isinstance(data.get("headers"), dict) else {},
+                        }
+                except Exception:
+                    pass
+
+                def _launch_pig_on_ui(dt):
+                    if self._direct_dash_pending_sref == sref:
+                        self._direct_dash_pending_sref = ""
+                    if attempt_snap != self._play_attempt_id:
+                        return
+                    if no_access_msg:
+                        self._clear_direct_dash_state()
+                        self._cancel_failover_monitor()
+                        self.video_backend.hide()
+                        self.playing_item = None
+                        self._toast_until = time.monotonic() + 4.5
+                        self.subinfo_lbl.color = C_ERROR
+                        self.subinfo_lbl.text = f"{name}: {no_access_msg}"
+                        Clock.schedule_once(self._restore_subinfo_color, 4.55)
+                        self._render_viewport()
+                        return
+                    cur_screen = app_ref.root.current if (app_ref and app_ref.root) else ""
+                    if cur_screen not in ("main", "epg"):
+                        return
+                    target_widget = (
+                        app_ref.epg_screen.pig_frame
+                        if (cur_screen == "epg" and hasattr(app_ref, "epg_screen") and app_ref.epg_screen)
+                        else self.pig_frame
+                    )
+                    if resolved_cfg:
+                        self._active_direct_dash_sref = sref
+                        self._active_direct_dash_url = resolved_url
+                        self._active_direct_dash_cfg = resolved_cfg
+                        self._direct_checked_proxy_sref = ""
+                    else:
+                        self._active_direct_dash_sref = ""
+                        self._active_direct_dash_url = ""
+                        self._active_direct_dash_cfg = None
+                        self._direct_checked_proxy_sref = sref
+                    self._active_stream_url = resolved_url
+                    ok_pig, msg_pig = self.video_backend.play_pig(
+                        resolved_url,
+                        sref,
+                        name,
+                        target_widget,
+                        stream_cfg=resolved_cfg,
+                    )
+                    _setup_post_pig_monitoring(ok_pig, msg_pig)
+
+                Clock.schedule_once(_launch_pig_on_ui)
+
+            threading.Thread(target=_direct_pig_worker, daemon=True).start()
+            return
+
+        launch_url = reused_direct_url if reuse_direct_dash else pig_url
+        launch_cfg = reused_direct_cfg if reuse_direct_dash else None
+        self._active_stream_url = launch_url
+        cur_screen = app_ref.root.current if (app_ref and app_ref.root) else ""
+        target_widget = (
+            app_ref.epg_screen.pig_frame
+            if (cur_screen == "epg" and hasattr(app_ref, "epg_screen") and app_ref.epg_screen)
+            else self.pig_frame
+        )
+        ok, msg = self.video_backend.play_pig(
+            launch_url,
+            sref,
+            name,
+            target_widget,
+            stream_cfg=launch_cfg,
+        )
+        _setup_post_pig_monitoring(ok, msg)
 
     def preview_selected_in_pig(self):
         it = self.get_selected_channel()
@@ -8925,6 +9100,7 @@ class EnigmaChannelSelectionScreen(Screen):
                 pass
             self.active_modal = None
         self._stop_e2i_proxy_if_active(next_is_e2i=False)
+        self._clear_direct_dash_state()
         self.video_backend.hide()
         self.playing_item = None
         self._render_viewport()
@@ -9167,6 +9343,12 @@ class EnigmaChannelSelectionScreen(Screen):
             self._show_encrypted_modal(it)
             return True
         sref = it["sref"]
+        if self._active_direct_dash_sref == sref or self._direct_dash_pending_sref == sref:
+            self._toast_until = time.monotonic() + 3.0
+            self.subinfo_lbl.color = C_CYAN
+            self.subinfo_lbl.text = "Direct DASH aktywny — przełączaj ścieżkę Audio na pełnym ekranie."
+            Clock.schedule_once(self._restore_subinfo_color, 3.05)
+            return True
         if sref in self._e2i_variants_cache:
             vars_list = self._e2i_variants_cache[sref]
             if vars_list:
@@ -9212,6 +9394,10 @@ class EnigmaChannelSelectionScreen(Screen):
         if not it or not it.get("e2i") or self._is_e2i_blocked(it):
             return False
         sref = it["sref"]
+        # W trybie Direct DASH (ExoPlayer) ścieżki audio i napisy pochodzą natywnie z manifestu MPD —
+        # pomijamy /resolve (brak zbędnych restartów i brak błędów 500 drm_server.py na kanałach 4K).
+        if self._active_direct_dash_sref == sref or self._direct_dash_pending_sref == sref:
+            return False
         if sref in self._e2i_variants_cache:
             vars_list = self._e2i_variants_cache[sref]
             if vars_list:
@@ -9271,12 +9457,45 @@ class EnigmaChannelSelectionScreen(Screen):
         )
 
         target_ip = backup_ip if (use_backup and backup_ip) else primary_ip
+        fallback_url = self._stream_url_for(sref, ip_override=target_ip, use_backup=use_backup)
+        is_exo_engine = getattr(self.video_backend, "_video_engine", "vlc") in ("exo_hw", "exo_tunneled")
+        was_using_backup = bool(self._using_backup_decoder)
+        same_active_stream = (
+            self.video_backend.is_embedded
+            and self.video_backend.is_playing
+            and self.video_backend.current_sref == sref
+            and self.video_backend.get_playback_state() == 2
+            and self._active_stream_ip == target_ip
+            and (not force_primary)
+            and (bool(use_backup) == was_using_backup)
+        )
+        reuse_direct_dash = bool(
+            same_active_stream
+            and is_e2i
+            and is_exo_engine
+            and self._active_direct_dash_sref == sref
+            and self._active_direct_dash_url
+        )
+        reuse_checked_proxy = bool(
+            same_active_stream
+            and is_e2i
+            and is_exo_engine
+            and self._direct_checked_proxy_sref == sref
+            and self._active_stream_url == fallback_url
+        )
+        reused_direct_url = self._active_direct_dash_url if reuse_direct_dash else ""
+        reused_direct_cfg = self._active_direct_dash_cfg if reuse_direct_dash else None
+        if reuse_direct_dash or reuse_checked_proxy:
+            quiet_backup = True
+
         self._stop_e2i_proxy_if_active(next_is_e2i=is_e2i, next_ip=target_ip)
         self._begin_play_attempt(use_backup, direct_backup, force_primary=force_primary)
 
         if self.playing_item and self.playing_item.get("sref") and self.playing_item.get("sref") != sref:
             self.prev_playing_item = dict(self.playing_item)
 
+        if not (reuse_direct_dash or reuse_checked_proxy):
+            self._clear_direct_dash_state()
         self._active_stream_ip = target_ip
         self.playing_item = item
         app.update_config_fields(last_sref=sref, last_bouquet_idx=self.bouquet_idx)
@@ -9290,31 +9509,119 @@ class EnigmaChannelSelectionScreen(Screen):
         self.video_backend.clear_signal_info()
         ib_data = self._build_infobar_data(item, use_backup=use_backup)
         show_mini = bool(quick_zap and app.get_quick_zap_minibar())
-        embedded_fs, msg = self.video_backend.play_fullscreen(
-            self._stream_url_for(sref, ip_override=target_ip, use_backup=use_backup),
-            sref, name, infobar_data=ib_data, show_quick_zap=show_mini,
-        )
-        if use_backup:
-            why = f" ({failover_reason})" if failover_reason else ""
-            if not quiet_backup:
-                self.video_backend.show_toast(
-                    "Dekoder zapasowy",
-                    f"Błąd na {primary_ip}{why} — łączę z {backup_ip}",
-                    4.5,
+
+        def _setup_post_launch_monitoring(status_msg):
+            if use_backup:
+                why = f" ({failover_reason})" if failover_reason else ""
+                if not quiet_backup:
+                    self.video_backend.show_toast(
+                        "Dekoder zapasowy",
+                        f"Błąd na {primary_ip}{why} — łączę z {backup_ip}",
+                        4.5,
+                    )
+                self._toast_until = time.monotonic() + 5.0
+                self.subinfo_lbl.color = (1.0, 0.80, 0.30, 1)
+                self.subinfo_lbl.text = f"Dekoder zapasowy ({backup_ip}){why}: {name}"
+                Clock.schedule_once(self._restore_subinfo_color, 5.05)
+                self._start_backup_error_watch(
+                    self._play_attempt_id, primary_ip, backup_ip, item=item, direct_backup=direct_backup
                 )
-            self._toast_until = time.monotonic() + 5.0
-            self.subinfo_lbl.color = (1.0, 0.80, 0.30, 1)
-            self.subinfo_lbl.text = f"Dekoder zapasowy ({backup_ip}){why}: {name}"
-            Clock.schedule_once(self._restore_subinfo_color, 5.05)
-            self._start_backup_error_watch(
-                self._play_attempt_id, primary_ip, backup_ip, item=item, direct_backup=direct_backup
-            )
-        else:
-            self.subinfo_lbl.text = msg
-            if (not force_primary) and backup_ip and backup_ip != primary_ip:
-                self._start_failover_monitor(item, "fullscreen", primary_ip, backup_ip)
             else:
-                self._cancel_failover_monitor()
+                self.subinfo_lbl.text = status_msg
+                if (not force_primary) and backup_ip and backup_ip != primary_ip:
+                    self._start_failover_monitor(item, "fullscreen", primary_ip, backup_ip)
+                else:
+                    self._cancel_failover_monitor()
+
+        e2i_port = self._e2i_proxy_port()
+        if (
+            is_e2i
+            and is_exo_engine
+            and self.video_backend.is_embedded
+            and target_ip
+            and e2i_port
+            and not reuse_direct_dash
+            and not reuse_checked_proxy
+        ):
+            attempt_snap = self._play_attempt_id
+            self._direct_dash_pending_sref = sref
+            direct_url = f"http://{target_ip}:{e2i_port}/direct?ref={urllib.parse.quote(sref, safe='')}"
+            self._render_viewport()
+            if target_ip:
+                app._clear_decoder_negative_caches(target_ip, clear_unsupported=False)
+            app.root.current = "player"
+            app.sync_long_ok_state()
+            app.sync_signal_polling(force_now=True)
+
+            def _direct_worker():
+                resolved_url = fallback_url
+                resolved_cfg = None
+                no_access_msg = ""
+                try:
+                    req = urllib.request.Request(direct_url, headers={"User-Agent": "EnigmaTV-Python"})
+                    with urllib.request.urlopen(req, timeout=8.0) as resp:
+                        data = json.loads(resp.read().decode("utf-8", "replace"))
+                    if isinstance(data, dict) and data.get("mode") == "no_access":
+                        no_access_msg = str(data.get("error") or "Brak dostępu do kanału w pakiecie CANAL+")
+                    elif isinstance(data, dict) and data.get("ok") and data.get("mode") == "direct_dash" and data.get("manifest_url"):
+                        resolved_url = str(data["manifest_url"])
+                        resolved_cfg = {
+                            "mime_type": "application/dash+xml",
+                            "drm_scheme": str(data.get("drm_scheme") or "widevine"),
+                            "license_url": str(data.get("license_url") or ""),
+                            "headers": data.get("headers") if isinstance(data.get("headers"), dict) else {},
+                        }
+                except Exception:
+                    pass
+
+                def _launch_on_ui(dt):
+                    if self._direct_dash_pending_sref == sref:
+                        self._direct_dash_pending_sref = ""
+                    if attempt_snap != self._play_attempt_id:
+                        return
+                    if no_access_msg:
+                        self._clear_direct_dash_state()
+                        self._cancel_failover_monitor()
+                        self.video_backend.hide()
+                        self.playing_item = None
+                        self._toast_until = time.monotonic() + 4.5
+                        self.subinfo_lbl.color = C_ERROR
+                        self.subinfo_lbl.text = f"{name}: {no_access_msg}"
+                        Clock.schedule_once(self._restore_subinfo_color, 4.55)
+                        self.video_backend.show_infobar_rich(ib_data, 4.5)
+                        self.video_backend.show_toast(name, no_access_msg, 4.0)
+                        self._render_viewport()
+                        return
+                    if resolved_cfg:
+                        self._active_direct_dash_sref = sref
+                        self._active_direct_dash_url = resolved_url
+                        self._active_direct_dash_cfg = resolved_cfg
+                        self._direct_checked_proxy_sref = ""
+                    else:
+                        self._active_direct_dash_sref = ""
+                        self._active_direct_dash_url = ""
+                        self._active_direct_dash_cfg = None
+                        self._direct_checked_proxy_sref = sref
+                    self._active_stream_url = resolved_url
+                    _ok_fs, launch_msg = self.video_backend.play_fullscreen(
+                        resolved_url, sref, name,
+                        infobar_data=ib_data, show_quick_zap=show_mini, stream_cfg=resolved_cfg,
+                    )
+                    _setup_post_launch_monitoring(launch_msg)
+
+                Clock.schedule_once(_launch_on_ui)
+
+            threading.Thread(target=_direct_worker, daemon=True).start()
+            return
+
+        launch_url = reused_direct_url if reuse_direct_dash else fallback_url
+        launch_cfg = reused_direct_cfg if reuse_direct_dash else None
+        self._active_stream_url = launch_url
+        embedded_fs, msg = self.video_backend.play_fullscreen(
+            launch_url,
+            sref, name, infobar_data=ib_data, show_quick_zap=show_mini, stream_cfg=launch_cfg,
+        )
+        _setup_post_launch_monitoring(msg)
 
         self._render_viewport()
         if embedded_fs and self.video_backend.is_embedded:
@@ -9918,8 +10225,11 @@ class EnigmaTVApp(App):
         cfg = self.config_data or {}
         if "hud_style" in cfg:
             return normalize_hud_style(cfg.get("hud_style"))
-        if str(cfg.get("hud_mode") or "").strip().lower() == "mini":
+        hm = str(cfg.get("hud_mode") or "").strip().lower()
+        if hm == "mini":
             return "mini"
+        if hm == "maxi":
+            return "maxi"
         return "full"
 
     def get_hud_mode(self):
@@ -10070,7 +10380,7 @@ class EnigmaTVApp(App):
             self.stop_signal_polling()
             return
         lvl = explicit_level if explicit_level is not None else self.video_backend.get_hud_level()
-        if lvl != 2:
+        if lvl < 2:
             self.stop_signal_polling()
             return
         item = self.main_screen.playing_item
@@ -10102,7 +10412,7 @@ class EnigmaTVApp(App):
         if not self.root or self.root.current != "player" or not self.video_backend.is_playing:
             self.stop_signal_polling()
             return
-        if self.video_backend.get_hud_level() != 2:
+        if self.video_backend.get_hud_level() < 2:
             self.stop_signal_polling()
             return
         primary_prof = get_decoder_profile(self.config_data, use_backup=False)
@@ -10220,7 +10530,7 @@ class EnigmaTVApp(App):
             return
         if primary_ip or backup_ip or nas_ip:
             self.video_backend.update_decoder_ping(primary_ip, primary_ms, backup_ip, backup_ms, nas_ip, nas_ms)
-        if recovered_ips and self.video_backend.get_hud_level() == 2:
+        if recovered_ips and self.video_backend.get_hud_level() >= 2:
             active_ip = (getattr(self.main_screen, "_active_stream_ip", "") or "").strip()
             if active_ip in recovered_ips and self._signal_fast_ev is None:
                 self._signal_fast_ev = Clock.schedule_once(self._poll_signal_once, 0.5)
@@ -10521,7 +10831,7 @@ class EnigmaTVApp(App):
         if not self.root or self.root.current != "player" or not self.video_backend.is_playing:
             self.stop_signal_polling()
             return
-        if self.video_backend.get_hud_level() != 2:
+        if self.video_backend.get_hud_level() < 2:
             self.stop_signal_polling()
             return
 
@@ -10662,7 +10972,7 @@ class EnigmaTVApp(App):
                 channel_tech=tech_info, ca_info=ca_info,
             )
         # Jeśli ExoPlayer jeszcze nie zdążył zdekodować pierwszej sekcji PMT (pierwsze ~0.45 s), ponów szybko za 0.7 s
-        if need_pmt_retry and self._signal_fast_ev is None and self.video_backend.get_hud_level() == 2:
+        if need_pmt_retry and self._signal_fast_ev is None and self.video_backend.get_hud_level() >= 2:
             self._signal_fast_ev = Clock.schedule_once(self._poll_signal_once, 0.7)
 
     def clear_picon_cache(self):
@@ -10923,7 +11233,7 @@ class EnigmaTVApp(App):
     def play_recording_fullscreen(self, movie_item, url, start_pos_ms=0):
         title = clean_epg_text(movie_item.get("title") or "Nagranie", single_line=True)
         vod_badge = str(movie_item.get("media_badge") or "REC").strip().upper() or "REC"
-        is_nas_nfs = bool(movie_item.get("is_nas")) or str(url or "").startswith("e2nfs://")
+        is_nas_nfs = bool(movie_item.get("is_nas")) or str(url or "").startswith(("e2nfs://", "e2bd://", "e2dvd://"))
         is_def_dir = False if is_nas_nfs else bool(movie_item.get("is_default_dir", vod_badge == "REC"))
         default_src = "NAS NFS" if is_nas_nfs else ("HDD" if is_def_dir else "NAS")
         ch = clean_epg_text(movie_item.get("channel") or default_src, single_line=True)
@@ -10944,6 +11254,8 @@ class EnigmaTVApp(App):
             "picon_path": "",
             "source_tag": "NAS NFS" if is_nas_nfs else ("HDD/NAS" if is_def_dir else "NAS"),
         }
+        if hasattr(self, "main_screen") and self.main_screen:
+            self.main_screen._clear_direct_dash_state()
         self.video_backend.set_infobar_hint(self._build_vod_infobar_hint_text())
         self.player_screen.set_vod_session(movie_item, url)
         ok, msg = self.video_backend.play_recording_fullscreen(
@@ -10990,6 +11302,7 @@ class EnigmaTVApp(App):
         short_map = {
             "hud": "HUD",
             "hud_full": "Pełny HUD",
+            "hud_maxi": "Maxi HUD",
             "hud_mini": "Mini HUD",
             "audio": "Audio/Napisy",
             "subs": "Napisy",
@@ -11285,6 +11598,7 @@ class EnigmaTVApp(App):
                     active_ip = getattr(self.main_screen, "_active_stream_ip", "") or self.config_data.get("ip", "")
                     notify_e2i_proxy_stop(self.config_data, ip_override=active_ip)
                 self.main_screen._cancel_failover_monitor()
+                self.main_screen._clear_direct_dash_state()
                 self.video_backend.hide()
                 self._resume_playback = True
         except Exception as e:

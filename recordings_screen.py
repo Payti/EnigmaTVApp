@@ -827,7 +827,7 @@ class BlurayDiscModal(ModalView):
             f"BLU-RAY  •  {self.disc_title}", 17.5, acc, bold=True, size_hint_x=0.72
         )
         self.hdr_badges_lbl = _make_lbl(
-            "ISO (UDF 2.50)" if self.is_iso else "BDMV (NFSv3)", 12.5, warn,
+            "ISO (UDF / ISO-9660)" if self.is_iso else "PŁYTA (NFSv3)", 12.5, warn,
             halign="right", bold=True, size_hint_x=0.28, shorten=False
         )
         hdr_row.add_widget(self.hdr_title_lbl)
@@ -888,7 +888,7 @@ class BlurayDiscModal(ModalView):
             "ANALIZA PŁYTY...", 13.5, acc, bold=True, size_hint_y=None, height=dp(22)
         )
         self.det_body_lbl = _make_lbl(
-            "Odczytywanie nagłówków UDF 2.50 / BDMV z serwera NAS...\nProszę chwilę poczekać.",
+            "Odczytywanie struktury płyty (BDMV / VIDEO_TS / ISO) z serwera NAS...\nProszę chwilę poczekać.",
             12.8, tm.color("text_primary") if tm else (0.92, 0.95, 0.98, 1),
             valign="top", markup=True, shorten=False,
         )
@@ -898,7 +898,7 @@ class BlurayDiscModal(ModalView):
         frame.add_widget(body)
 
         self.status_lbl = _make_lbl(
-            "Odczyt struktury płyty Blu-ray (UDF 2.50 / BDMV)...", 12.5, acc2,
+            "Odczyt struktury płyty (Blu-ray / DVD)...", 12.5, acc2,
             halign="center", size_hint_y=None, height=dp(20), shorten=False,
         )
         frame.add_widget(self.status_lbl)
@@ -968,15 +968,20 @@ class BlurayDiscModal(ModalView):
         self.sel_row_idx = 0
         self.top_idx = 0
 
-        is_uhd = bool(self.disc_data.get("is_uhd"))
+        is_dvd = bool(self.disc_data.get("is_dvd"))
+        is_uhd = (not is_dvd) and bool(self.disc_data.get("is_uhd"))
         meta_title = str(self.disc_data.get("meta_title") or "").strip()
         vol_label = str(self.disc_data.get("volume_label") or "").strip()
-        shown_title = meta_title or self.disc_title or vol_label or "Blu-ray"
-        self.hdr_title_lbl.text = f"{'BLU-RAY UHD' if is_uhd else 'BLU-RAY'}  •  {shown_title}"
+        shown_title = meta_title or self.disc_title or vol_label or ("DVD-Video" if is_dvd else "Blu-ray")
+        disc_hdr_prefix = "DVD-VIDEO" if is_dvd else ("BLU-RAY UHD" if is_uhd else "BLU-RAY")
+        self.hdr_title_lbl.text = f"{disc_hdr_prefix}  •  {shown_title}"
 
         idx_info = self.disc_data.get("index") or {}
         menu_tag = str(idx_info.get("top_menu") or "").strip()
-        badges = ["BD-UHD" if is_uhd else "BD-HD", "UDF 2.50" if self.is_iso else "BDMV"]
+        if is_dvd:
+            badges = ["DVD-VIDEO", "ISO" if self.is_iso else "VIDEO_TS"]
+        else:
+            badges = ["BD-UHD" if is_uhd else "BD-HD", "UDF 2.50" if self.is_iso else "BDMV"]
         if menu_tag and menu_tag != "none":
             badges.append(menu_tag)
         self.hdr_badges_lbl.text = "  •  ".join(badges)
@@ -987,11 +992,17 @@ class BlurayDiscModal(ModalView):
         mpls_tot = int(self.disc_data.get("mpls_total") or 0)
         mpls_unq = int(self.disc_data.get("mpls_unique") or 0)
         loops_skip = int(self.disc_data.get("loops_skipped") or 0)
-        sub_parts = [f"NFSv3 ({'ISO' if self.is_iso else 'BDMV'})"]
-        if sz_txt:
-            sub_parts.append(sz_txt)
-        loop_note = f", pętle: -{loops_skip}" if loops_skip > 0 else ""
-        sub_parts.append(f"Playlisty: {mpls_tot} (unikalne: {mpls_unq}{loop_note})")
+        if is_dvd:
+            sub_parts = [f"NFSv3 ({'DVD ISO' if self.is_iso else 'VIDEO_TS'})"]
+            if sz_txt:
+                sub_parts.append(sz_txt)
+            sub_parts.append(f"Tytuły IFO: {mpls_tot} (wyświetlane: {len(self.titles)})")
+        else:
+            sub_parts = [f"NFSv3 ({'ISO' if self.is_iso else 'BDMV'})"]
+            if sz_txt:
+                sub_parts.append(sz_txt)
+            loop_note = f", pętle: -{loops_skip}" if loops_skip > 0 else ""
+            sub_parts.append(f"Playlisty: {mpls_tot} (unikalne: {mpls_unq}{loop_note})")
         sub_parts.append(f"Analiza: {ms} ms")
         self.sub_hdr_lbl.text = "  •  ".join(sub_parts)
 
@@ -1045,7 +1056,8 @@ class BlurayDiscModal(ModalView):
         seg_cnt = len(cur_t.get("segments") or []) if cur_t else 0
         self.tab_titles_btn.lbl.text = f"TYTUŁY ({len(self.titles)})"
         self.tab_chapters_btn.lbl.text = f"ROZDZIAŁY ({ch_cnt})"
-        self.tab_clpi_btn.lbl.text = f"DANE PŁYTY / CLPI ({seg_cnt})"
+        is_dvd = bool((self.disc_data or {}).get("is_dvd"))
+        self.tab_clpi_btn.lbl.text = f"DANE PŁYTY / {'IFO' if is_dvd else 'CLPI'} ({seg_cnt})"
 
         self.tab_titles_btn.set_focus(self.active_tab == "titles", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc, frameless=is_fl)
         self.tab_chapters_btn.set_focus(self.active_tab == "chapters", focus_bg=foc_bg, idle_bg=idle_bg, accent=acc2, frameless=is_fl)
@@ -1102,7 +1114,8 @@ class BlurayDiscModal(ModalView):
                 has_dv = bool(item.get("has_dv"))
                 hdr_s = str(item.get("hdr") or "")
                 vfmt = str(item.get("video_format") or "")
-                badge = "DV P7" if has_dv else (hdr_s[:6].upper() if hdr_s else (vfmt or "BD"))
+                is_dvd = bool((self.disc_data or {}).get("is_dvd"))
+                badge = "DVD" if is_dvd else ("DV P7" if has_dv else (hdr_s[:6].upper() if hdr_s else (vfmt or "BD")))
                 bcol = warn if has_dv else (acc if is_main else acc2)
                 prefix = "[GŁÓWNY]  " if is_main else f"Tytuł #{idx + 1}  "
                 pl_tag = " [PL]" if (item.get("has_pl_audio") or item.get("has_pl_sub")) else ""
@@ -1130,7 +1143,9 @@ class BlurayDiscModal(ModalView):
                 b_sz = _fmt_filesize(item.get("bytes") or 0)
                 title_mk = f"[color={t_acc if sel else t_pri}][b]{idx + 1:02d}.  {escape_markup(clip)}[/b][/color]  [color={t_sec}]{_fmt_duration_hms(dur_ms // 1000)}[/color]"
                 meta = f"{b_sz}  •  EP:{ep_cnt}" if b_sz else f"EP:{ep_cnt} • ext:{exts}"
-                rw.bind_entry(f"EXT {exts}" if exts else "M2TS", warn if exts > 1 else acc, title_mk, meta, sel, tm)
+                is_dvd = bool((self.disc_data or {}).get("is_dvd"))
+                seg_b = f"CELL {idx + 1}" if is_dvd else (f"EXT {exts}" if exts else "M2TS")
+                rw.bind_entry(seg_b, warn if (not is_dvd and exts > 1) else acc, title_mk, meta, sel, tm)
 
         self._update_scrollbar()
 
@@ -1148,12 +1163,14 @@ class BlurayDiscModal(ModalView):
         c_sec = tm.hex_color("accent_secondary") if tm else "#58D4A0"
         c_mut = tm.hex_color("text_muted") if tm else "#8A99AD"
 
+        is_dvd = bool((self.disc_data or {}).get("is_dvd"))
         if self.active_tab == "clpi":
             self.det_hdr_lbl.text = f"DIAGNOSTYKA PŁYTY  •  {cur_t.get('mpls', '')}"
             idx_o = (self.disc_data or {}).get("index") or {}
+            idx_lbl = "VIDEO_TS.IFO" if is_dvd else "index.bdmv"
             lines = [
                 f"[color={c_acc}][b]Magazyn:[/b][/color] {escape_markup(str((self.disc_data or {}).get('storage_diag') or ''))}",
-                f"[color={c_acc}][b]index.bdmv:[/b][/color] {escape_markup(str(idx_o.get('magic') or '?'))}  •  Menu: {escape_markup(str(idx_o.get('top_menu') or '?'))}  •  Tytuły: {idx_o.get('title_count', 0)}",
+                f"[color={c_acc}][b]{idx_lbl}:[/b][/color] {escape_markup(str(idx_o.get('magic') or '?'))}  •  Menu: {escape_markup(str(idx_o.get('top_menu') or '?'))}  •  Tytuły: {idx_o.get('title_count', 0)}",
                 f"[color={c_acc}][b]Etykieta / Meta:[/b][/color] {escape_markup(str((self.disc_data or {}).get('volume_label') or '-'))} / {escape_markup(str((self.disc_data or {}).get('meta_title') or '-'))}",
                 f"[color={c_acc}][b]Suma klipów:[/b][/color] {_fmt_filesize(cur_t.get('total_bytes') or 0)}  •  Ekstenty: {cur_t.get('extent_count', 0)}  •  EP_map: {cur_t.get('ep_entries', 0)}",
                 f"[color={c_acc}][b]Strumień:[/b][/color] {escape_markup(str(cur_t.get('bd_uri') or '(poza limitem top 15)'))}",
@@ -1182,7 +1199,7 @@ class BlurayDiscModal(ModalView):
             f"[color={c_acc}][b]WIDEO:[/b][/color] {escape_markup(vfmt)}  •  {escape_markup(vcod)}  •  {escape_markup(fps_s)}  •  [color=#F5CA4E][b]{escape_markup(hdr_s)}[/b][/color]",
             f"[color={c_acc}][b]CZAS / SEGMENTY:[/b][/color] {cur_t.get('duration_str', '')}  •  {cur_t.get('segment_count', 0)} seg.  •  {cur_t.get('chapter_count', 0)} rozdz.",
             "",
-            f"[color={c_sec}][b]AUDIO (tabela STN):[/b][/color]",
+            f"[color={c_sec}][b]AUDIO ({'tabela IFO' if is_dvd else 'tabela STN'}):[/b][/color]",
         ]
         auds = cur_t.get("audio") or []
         if auds:
@@ -1200,7 +1217,7 @@ class BlurayDiscModal(ModalView):
 
         subs = cur_t.get("subtitles") or []
         lines.append("")
-        lines.append(f"[color={c_sec}][b]NAPISY PGS ({len(subs)}):[/b][/color]")
+        lines.append(f"[color={c_sec}][b]NAPISY {'VobSub' if is_dvd else 'PGS'} ({len(subs)}):[/b][/color]")
         if subs:
             langs = []
             for s in subs:
@@ -1209,7 +1226,7 @@ class BlurayDiscModal(ModalView):
                     langs.append(lg)
             lines.append(escape_markup(", ".join(langs[:12]) + (f" (+{len(langs) - 12})" if len(langs) > 12 else "")))
         else:
-            lines.append(f"[color={c_mut}]Brak napisów PGS[/color]")
+            lines.append(f"[color={c_mut}]Brak napisów {'VobSub' if is_dvd else 'PGS'}[/color]")
 
         segs = cur_t.get("segments") or []
         if segs:
@@ -1217,7 +1234,7 @@ class BlurayDiscModal(ModalView):
             preview = " → ".join(str(s.get("clip") or "") for s in segs[:3])
             if len(segs) > 3:
                 preview += f" → ... ({len(segs)})"
-            lines.append(f"[color={c_acc}][b]KLIPY .M2TS:[/b][/color] {escape_markup(preview)}")
+            lines.append(f"[color={c_acc}][b]{'KOMÓRKI .VOB' if is_dvd else 'KLIPY .M2TS'}:[/b][/color] {escape_markup(preview)}")
             lines.append(f"[color={c_mut}]EP_map: {cur_t.get('ep_entries', 0)}  •  Ekstenty: {cur_t.get('extent_count', 0)}  •  {_fmt_filesize(cur_t.get('total_bytes') or 0)}[/color]")
 
         if self.resume_store:
@@ -1693,7 +1710,7 @@ class RecordingsScreen(Screen):
         warn = self.theme.color("warning") if self.theme else (0.94, 0.76, 0.22, 1)
 
         m_cnt = sum(1 for x in self.movies_items if x.get("kind") == "movie")
-        n_cnt = sum(1 for x in self.nas_items if x.get("kind") in ("movie", "bd_iso", "bd_bdmv"))
+        n_cnt = sum(1 for x in self.nas_items if x.get("kind") in ("movie", "bd_iso", "bd_bdmv", "dvd_folder"))
         t_cnt = len(self.timers_items)
         self.tab_movies_btn.lbl.text = f"NAGRANIA ({m_cnt})"
         self.tab_nas_btn.lbl.text = f"NAS NFS ({n_cnt})" if n_cnt else "NAS (NFS)"
@@ -1854,11 +1871,12 @@ class RecordingsScreen(Screen):
             self.status_lbl.text = "Brak identyfikatora sesji Blu-ray (e2bd://) do odtwarzania."
             return
         dd = disc_data or {}
+        is_dvd = bool(dd.get("is_dvd")) or bd_uri.startswith("e2dvd://")
         is_iso = bool(dd.get("is_iso", disc_item.get("kind") == "bd_iso"))
-        is_uhd = bool(dd.get("is_uhd"))
+        is_uhd = (not is_dvd) and bool(dd.get("is_uhd"))
         meta_title = str(dd.get("meta_title") or "").strip()
         vol_label = str(dd.get("volume_label") or "").strip()
-        base_title = meta_title or disc_item.get("disc_title") or disc_item.get("title") or vol_label or "Blu-ray"
+        base_title = meta_title or disc_item.get("disc_title") or disc_item.get("title") or vol_label or ("DVD" if is_dvd else "Blu-ray")
         mpls = str(title_info.get("mpls") or "").strip()
         is_main = bool(title_info.get("is_main"))
         shown_title = base_title if is_main else f"{base_title} ({mpls})"
@@ -1866,14 +1884,14 @@ class RecordingsScreen(Screen):
         vfmt = str(title_info.get("video_format") or "").strip()
         vcod = str(title_info.get("video_codec") or "").strip()
         hdr_s = str(title_info.get("hdr") or "").strip()
-        ch_parts = ["BLU-RAY UHD" if is_uhd else "BLU-RAY"]
+        ch_parts = ["DVD-VIDEO" if is_dvd else ("BLU-RAY UHD" if is_uhd else "BLU-RAY")]
         if vfmt or vcod:
             ch_parts.append(" ".join(p for p in (vfmt, vcod) if p))
-        if hdr_s:
+        if hdr_s and not is_dvd:
             ch_parts.append(hdr_s)
         segs = int(title_info.get("segment_count") or 0)
         if segs > 1:
-            ch_parts.append(f"{segs} seg.")
+            ch_parts.append(f"{segs} {'kom.' if is_dvd else 'seg.'}")
 
         total_b = int(title_info.get("total_bytes") or 0)
         sz_txt = _fmt_filesize(total_b) if total_b > 0 else str(disc_item.get("filesize_readable") or "")
@@ -1883,13 +1901,14 @@ class RecordingsScreen(Screen):
         movie_item = {
             "kind": "movie",
             "is_nas": True,
-            "is_bluray": True,
+            "is_bluray": not is_dvd,
+            "is_dvd": is_dvd,
             "filename": resume_key,
             "title": shown_title,
             "channel": "  •  ".join(ch_parts),
             "dur_sec": dur_sec,
             "filesize_readable": sz_txt,
-            "media_badge": "ISO" if is_iso else "BDMV",
+            "media_badge": ("DVD ISO" if is_iso else "DVD") if is_dvd else ("ISO" if is_iso else "BDMV"),
         }
 
         if (not from_chapter) and int(start_pos_ms or 0) <= 0 and self.resume_store:
@@ -1897,7 +1916,7 @@ class RecordingsScreen(Screen):
             if res_rec and int(res_rec.get("pos_ms", 0)) >= 30000:
                 pos_ms = int(res_rec["pos_ms"])
                 self._open_modal(ConfirmActionModal(
-                    title="WZNÓW BLU-RAY",
+                    title="WZNÓW DVD" if is_dvd else "WZNÓW BLU-RAY",
                     message=f"{shown_title}\n\nZapisana pozycja: {_fmt_duration_hms(pos_ms // 1000)}\nWznowić od ostatniego momentu?",
                     yes_label="Wznów",
                     no_label="Od początku",
@@ -2060,6 +2079,8 @@ class RecordingsScreen(Screen):
                 has_bdmv_dir = False
                 has_playlist_dir = False
                 has_clipinf_dir = False
+                has_video_ts_dir = False
+                has_video_ts_ifo = False
                 for ent in entries:
                     if not isinstance(ent, dict):
                         continue
@@ -2076,6 +2097,8 @@ class RecordingsScreen(Screen):
                             has_playlist_dir = True
                         elif up == "CLIPINF":
                             has_clipinf_dir = True
+                        elif up == "VIDEO_TS":
+                            has_video_ts_dir = True
                         dirs_list.append({
                             "kind": "dir",
                             "is_nas": True,
@@ -2086,6 +2109,8 @@ class RecordingsScreen(Screen):
                         low = name.lower()
                         fsize = int(ent.get("size") or 0)
                         mtime = int(ent.get("mtime") or 0)
+                        if low == "video_ts.ifo":
+                            has_video_ts_ifo = True
                         if low.endswith(".iso"):
                             title = os.path.splitext(name)[0] or name
                             bd_iso_list.append({
@@ -2095,7 +2120,7 @@ class RecordingsScreen(Screen):
                                 "title": title,
                                 "disc_title": title,
                                 "channel": f"NAS ({ip})",
-                                "description": f"Obraz Blu-ray ISO (UDF 2.50): {norm_exp}/{child_rel}",
+                                "description": f"Obraz płyty ISO (Blu-ray / DVD): {norm_exp}/{child_rel}",
                                 "filename": f"nfs://{ip}:{port}{norm_exp}/{child_rel}",
                                 "rel_path": child_rel,
                                 "export_path": norm_exp,
@@ -2149,6 +2174,24 @@ class RecordingsScreen(Screen):
                         "description": f"Struktura Blu-ray BDMV po NFSv3: {norm_exp}/{disc_rel}",
                         "media_badge": "BDMV",
                     })
+                elif has_video_ts_dir or has_video_ts_ifo:
+                    disc_rel = norm_sub
+                    if not has_video_ts_dir and disc_rel.upper().endswith("VIDEO_TS"):
+                        disc_rel = disc_rel[:-8].rstrip("/")
+                    disc_lbl = os.path.basename(disc_rel.rstrip("/")) or os.path.basename(norm_exp.rstrip("/")) or "DVD VIDEO_TS"
+                    items.append({
+                        "kind": "dvd_folder",
+                        "is_nas": True,
+                        "is_iso": False,
+                        "title": f"» Otwórz płytę DVD: {disc_lbl}",
+                        "disc_title": disc_lbl,
+                        "dirname": disc_rel,
+                        "rel_path": disc_rel,
+                        "export_path": norm_exp,
+                        "channel": f"NAS ({ip})",
+                        "description": f"Struktura DVD VIDEO_TS po NFSv3: {norm_exp}/{disc_rel}",
+                        "media_badge": "DVD",
+                    })
 
                 dirs_list.sort(key=lambda x: x["title"].lower())
                 bd_iso_list.sort(key=lambda x: x["title"].lower())
@@ -2174,7 +2217,7 @@ class RecordingsScreen(Screen):
         self.nas_last_error_code = err_code or ""
         self.sel_idx = 0
         for idx_i, x_i in enumerate(items):
-            if x_i.get("kind") == "bd_bdmv":
+            if x_i.get("kind") in ("bd_bdmv", "dvd_folder"):
                 self.sel_idx = idx_i
                 break
         self.top_idx = 0
@@ -2185,10 +2228,10 @@ class RecordingsScreen(Screen):
         else:
             self.status_lbl.color = self.theme.color("accent") if self.theme else (0.40, 0.78, 0.96, 1)
             mc = sum(1 for x in items if x.get("kind") == "movie")
-            bc = sum(1 for x in items if x.get("kind") in ("bd_iso", "bd_bdmv"))
+            bc = sum(1 for x in items if x.get("kind") in ("bd_iso", "bd_bdmv", "dvd_folder"))
             dc = sum(1 for x in items if x.get("kind") == "dir")
             if bc > 0:
-                self.status_lbl.text = f"NAS (NFS): {bc} Blu-ray, {mc} wideo, {dc} folderów"
+                self.status_lbl.text = f"NAS (NFS): {bc} BD/DVD, {mc} wideo, {dc} folderów"
             else:
                 self.status_lbl.text = f"NAS (NFS): {mc} plików wideo, {dc} folderów"
         self._refresh_tabs_ui()
@@ -2619,8 +2662,10 @@ class RecordingsScreen(Screen):
                 rw.bind_entry("[KATALOG]", acc, f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]", "Folder", sel, tm)
             elif kind == "bd_bdmv":
                 rw.bind_entry("[BDMV]", acc2, f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]", "Blu-ray BDMV", sel, tm)
+            elif kind == "dvd_folder":
+                rw.bind_entry("[DVD]", acc2, f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]", "DVD VIDEO_TS", sel, tm)
             elif kind == "bd_iso":
-                sz_m = it.get("filesize_readable") or "Blu-ray ISO"
+                sz_m = it.get("filesize_readable") or "Obraz ISO"
                 rw.bind_entry("[ISO]", warn, f"[color={t_acc if sel else t_pri}][b]{escape_markup(it['title'])}[/b][/color]", sz_m, sel, tm)
             elif kind == "movie":
                 fname = it.get("filename")
@@ -2686,7 +2731,7 @@ class RecordingsScreen(Screen):
             self.det_resume_bar.set_progress(0.0, visible=False)
             self.det_resume_lbl.text = ""
             self.det_desc_lbl.text = (
-                "Obsługiwane formaty: MKV, MP4, AVI, TS, M2TS, MOV, WEBM, Blu-ray ISO / BDMV.\n"
+                "Obsługiwane formaty: MKV, MP4, AVI, TS, M2TS, VOB, MOV, WEBM, Blu-ray (BDMV/ISO), DVD (VIDEO_TS/ISO).\n"
                 "Użyj [ZIEL] aby zmienić udział NFS, [CZERW] aby otworzyć Ustawienia lub [NIEB] aby odświeżyć."
                 if self.active_tab == "nas"
                 else "Użyj ◄► aby zmienić zakładkę lub NIEBIESKI aby odświeżyć."
@@ -2702,20 +2747,28 @@ class RecordingsScreen(Screen):
             self.det_resume_lbl.text = ""
             self.det_desc_lbl.text = "Naciśnij OK, aby otworzyć katalog."
             return
-        if kind in ("bd_iso", "bd_bdmv"):
+        if kind in ("bd_iso", "bd_bdmv", "dvd_folder"):
             self.det_title_lbl.text = it.get("disc_title") or it.get("title", "")
-            m_parts = ["BLU-RAY ISO (UDF 2.50)" if kind == "bd_iso" else "BLU-RAY BDMV (NFSv3)"]
+            if kind == "dvd_folder":
+                m_parts = ["DVD VIDEO_TS (NFSv3)"]
+                r_lbl = "Natywny player DVD-Video (VIDEO_TS.IFO / VTS_xx_0.IFO • .VOB)"
+            elif kind == "bd_iso":
+                m_parts = ["OBRAZ PŁYTY ISO (Blu-ray / DVD)"]
+                r_lbl = "Auto-detekcja Blu-ray (UDF 2.50) lub DVD-Video (UDF 1.02 / ISO-9660)"
+            else:
+                m_parts = ["BLU-RAY BDMV (NFSv3)"]
+                r_lbl = "Natywny player Blu-ray (UDF 2.50 / BDMV • .mpls / .clpi)"
             if it.get("filesize_readable"):
                 m_parts.append(it["filesize_readable"])
             if it.get("begin_ts"):
                 m_parts.append(_fmt_ts_short(it["begin_ts"]))
             self.det_meta_lbl.text = "  •  ".join(m_parts)
             self.det_resume_bar.set_progress(0.0, visible=False)
-            self.det_resume_lbl.text = "Natywny player Blu-ray (UDF 2.50 / BDMV • .mpls / .clpi)"
+            self.det_resume_lbl.text = r_lbl
             self.det_desc_lbl.text = (
                 f"{it.get('description', '')}\n\n"
-                "Naciśnij OK, aby otworzyć menu płyty Blu-ray — wybrać tytuł lub rozdział, "
-                "podejrzeć ścieżki Audio/PGS i uruchomić bezpośrednie odtwarzanie po NFSv3."
+                "Naciśnij OK, aby otworzyć okno płyty — wybrać tytuł lub rozdział, "
+                "podejrzeć ścieżki Audio/Napisy i uruchomić bezpośrednie odtwarzanie po NFSv3."
             )
             return
 
@@ -2860,7 +2913,7 @@ class RecordingsScreen(Screen):
             self.dir_stack.append(self.current_dir)
             self._fetch_movies(it.get("dirname", ""))
             return
-        if kind in ("bd_iso", "bd_bdmv"):
+        if kind in ("bd_iso", "bd_bdmv", "dvd_folder"):
             self._open_bluray_modal(it)
             return
         if kind == "movie":

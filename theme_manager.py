@@ -76,6 +76,7 @@ AFR_MODES = [
 
 HUD_STYLES = [
     ("full", "Pełny HUD (diagnostyka + SNR + wykres 120s)"),
+    ("maxi", "Maxi HUD (pełne Wideo/Audio + ścieżki + BD/DVD)"),
     ("mini", "Mini HUD (kompaktowy pasek)"),
 ]
 
@@ -257,6 +258,8 @@ def normalize_hud_style(val):
     s = str(val or "").strip().lower()
     if s in ("mini", "1", "compact"):
         return "mini"
+    if s in ("maxi", "3", "max", "extended"):
+        return "maxi"
     return "full"
 
 
@@ -269,14 +272,19 @@ def hud_style_label(style_key):
 
 
 def hud_style_to_level(style_key):
-    return 1 if normalize_hud_style(style_key) == "mini" else 2
+    sk = normalize_hud_style(style_key)
+    if sk == "mini":
+        return 1
+    if sk == "maxi":
+        return 3
+    return 2
 
 
 def normalize_hud_mode(val):
     s = str(val or "").strip().lower()
     if s in ("off", "0", "none", "disabled", "false"):
         return "off"
-    if s in ("on", "always", "true", "yes", "1", "2", "mini", "full", "compact", "diagnostic", "diagnostics", "detailed"):
+    if s in ("on", "always", "true", "yes", "1", "2", "3", "mini", "full", "maxi", "max", "compact", "diagnostic", "diagnostics", "detailed"):
         return "on"
     if s == "auto":
         return "auto"
@@ -946,10 +954,10 @@ class ThemeManager:
 
         if "top_hud" in raw_data:
             th = str(raw_data["top_hud"]).strip().lower()
-            if th in ("auto", "off", "on", "mini", "full", "always"):
+            if th in ("auto", "off", "on", "mini", "full", "maxi", "always"):
                 out["top_hud"] = "on" if th == "always" else th
             else:
-                warnings.append(f"Nieznany tryb 'top_hud': {th!r} (dozwolone: auto, off, on, mini, full)")
+                warnings.append(f"Nieznany tryb 'top_hud': {th!r} (dozwolone: auto, off, on, mini, full, maxi)")
 
         # Sekcja "infobar" (v2.8 — konfiguracja wszystkich 4 stylów Infobaru + dopasowanie HUD)
         raw_ib = raw_data.get("infobar")
@@ -1246,11 +1254,11 @@ class ThemeManager:
         return get_panel_gradient_texture(top, bot)
 
     def effective_hud_style_level(self):
-        """Zwraca preferowany poziom nakładki HUD wybrany przez użytkownika: 1 = Mini HUD, 2 = Pełny HUD."""
+        """Zwraca preferowany poziom nakładki HUD wybrany przez użytkownika: 1 = Mini HUD, 2 = Pełny HUD, 3 = Maxi HUD."""
         return hud_style_to_level(self.hud_style_override)
 
     def effective_hud_level(self):
-        """Zwraca startowy poziom nakładki HUD: 0 = wyłączony, 1 = Mini HUD, 2 = Pełny HUD."""
+        """Zwraca startowy poziom nakładki HUD: 0 = wyłączony, 1 = Mini HUD, 2 = Pełny HUD, 3 = Maxi HUD."""
         pref = self.effective_hud_style_level()
         if self.hud_mode_override == "off":
             return 0
@@ -1263,6 +1271,8 @@ class ThemeManager:
             return 1
         if skin_hud == "full":
             return 2
+        if skin_hud == "maxi":
+            return 3
         if skin_hud in ("on", "always"):
             return pref
         default_lvl = int(self.layout("default_hud_level", 1 if self.layout("default_top_hud", False) else 0))

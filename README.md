@@ -1,19 +1,31 @@
 # Enigma2 TV
 
-### Lekki klient dekoderów Enigma2 dla Android TV z natywnymi silnikami LibVLC i ExoPlayer (Media3) oraz odtwarzaczem NAS (NFSv3) i Blu-ray 4K UHD (BDMV / ISO)
+### Lekki klient dekoderów Enigma2 dla Android TV z natywnymi silnikami LibVLC i ExoPlayer (Media3) oraz odtwarzaczem NAS (NFSv3), Blu-ray 4K UHD (BDMV / ISO) i DVD (VIDEO_TS / ISO)
 
 [![Build & Release APK](https://img.shields.io/github/actions/workflow/status/Payti/EnigmaTVApp/build-apk.yml?style=flat-square&label=Build%20%26%20Release%20APK&logo=githubactions&logoColor=white)](https://github.com/Payti/EnigmaTVApp/actions/workflows/build-apk.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Payti/EnigmaTVApp?style=flat-square&label=Latest%20Release)](https://github.com/Payti/EnigmaTVApp/releases)
 [![Last Commit](https://img.shields.io/github/last-commit/Payti/EnigmaTVApp?style=flat-square&label=Last%20Commit)](https://github.com/Payti/EnigmaTVApp/commits/main)
 [![License: All Rights Reserved](https://img.shields.io/badge/license-All%20Rights%20Reserved-red?style=flat-square)](#licencja-i-prawa-autorskie)
 
-Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera, oraz bezpośrednio z serwerem **NAS przez natywny klient NFSv3** (bez pośrednictwa dekodera), umożliwiając również natywne odtwarzanie pełnych płyt **Blu-ray 4K UHD / HD** (foldery **`BDMV`** oraz obrazy **`ISO UDF 2.50`**, w tym wielosegmentowe płyty **Seamless Branching** z wyborem wersji montażowej i rozdziałów). Odtwarzanie realizują dwa natywne silniki do wyboru w Ustawieniach: **LibVLC 3.6.0** oraz **ExoPlayer (AndroidX Media3 — tryb HW i Tunneled)** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu (**AFR / Safe AFR 50/60/24 Hz**). Aplikacja obsługuje kanały **SD / HD / Full HD / 4K UHD** (w tym **HDR10 / HDR10+ / HLG / Dolby Vision** z konwersją **Profil 7 → Profil 8.1** w locie dla MKV i płyt Blu-ray oraz **Dolby Atmos / DTS / TrueHD** passthrough z trybami **Auto ARC / HD eARC / PCM**), streamy IPTV z bukietów, **5 wbudowanych skórek wizualnych** (w tym bezramkową **`Frameless Glass`** + własne pliki `skin_user.json` oraz `skin_user01–16.json`), **6 niezależnych stylów dolnego Infobaru** (w tym **`E2TV ZZPicon`**, **`E2TV BIG Picon`**, **`E2TV MetrixHD`** i **`E2TV Frameless Glass`** z obsługą pikon `220×132`, panoramicznych **zzpikon `400×170`** oraz **BIG pikon `400×240`**), **Pełny i Mini HUD z sygnałem SAT, parametrami transpondera, statusem FTA/CA, pingiem dekoderów i NAS oraz wykresem bitrate 120 s**, **przeglądarkę nagrań (HDD/NAS), bezpośrednią przeglądarkę udziałów NAS (NFSv3) i menedżer timerów** oraz **eksport i import ustawień i skórek (JSON / QR / LAN)**.
+Aplikacja **Enigma2 TV** zaprojektowana typowo pod **Android TV** i pełną obsługę zwykłym pilotem. Łączy się bezpośrednio z dekoderem w sieci lokalnej przez **OpenWebif API** (domyślnie port `80` + strumień na porcie `8001`), bez transkodowania po stronie tunera, oraz bezpośrednio z serwerem **NAS przez natywny klient NFSv3** (bez pośrednictwa dekodera), umożliwiając również natywne odtwarzanie pełnych płyt **Blu-ray 4K UHD / HD** (foldery **`BDMV`** oraz obrazy **`ISO UDF 2.50`**, w tym wielosegmentowe płyty **Seamless Branching**) oraz płyt **DVD-Video** (foldery **`VIDEO_TS`** i obrazy **`ISO UDF 1.02 / ISO-9660`**) z wyborem tytułu, wersji montażowej i rozdziałów. Odtwarzanie realizują dwa natywne silniki do wyboru w Ustawieniach: **LibVLC 3.6.0** oraz **ExoPlayer (AndroidX Media3 — tryb HW i Tunneled)** ze sprzętowym dekodowaniem (H.264 / H.265 HEVC / MPEG-2) na bezpośredniej warstwie `SurfaceView` z automatycznym dopasowaniem odświeżania ekranu (**AFR / Safe AFR 50/60/24 Hz**). Aplikacja obsługuje kanały **SD / HD / Full HD / 4K UHD** (w tym **HDR10 / HDR10+ / HLG / Dolby Vision** z konwersją **Profil 7 → Profil 8.1** w locie dla MKV i płyt Blu-ray oraz **Dolby Atmos / E-AC3 / AC3 / DTS / TrueHD** passthrough z trybami **Auto ARC / HD eARC / PCM**), streamy IPTV z bukietów, **5 wbudowanych skórek wizualnych** (w tym bezramkową **`Frameless Glass`** + własne pliki `skin_user.json` oraz `skin_user01–16.json`), **6 niezależnych stylów dolnego Infobaru** (w tym **`E2TV ZZPicon`**, **`E2TV BIG Picon`**, **`E2TV MetrixHD`** i **`E2TV Frameless Glass`** z obsługą pikon `220×132`, panoramicznych **zzpikon `400×170`** oraz **BIG pikon `400×240`**), **Maxi, Pełny i Mini HUD z sygnałem SAT, parametrami transpondera, statusem FTA/CA, pingiem dekoderów i NAS, wykresem bitrate 120 s oraz pełną diagnostyką wideo/audio/ścieżek**, **przeglądarkę nagrań (HDD/NAS), bezpośrednią przeglądarkę udziałów NAS (NFSv3) i menedżer timerów** oraz **eksport i import ustawień i skórek (JSON / QR / LAN)**.
 
 Przetestowano na: **Philips 65OLED806 (Android TV 11)**, **Philips 65PUS8536 (Android TV 11)**, **NVIDIA Shield TV 2017**, **Xiaomi Mi Box 4K**.
 
 ---
 
 ## Zrzuty ekranu
+
+| NAS (NFSv3) — Wykrywanie folderów DVD (`VIDEO_TS`) | NAS (NFSv3) — Wykrywanie obrazów DVD (`ISO`) |
+| :---: | :---: |
+| ![DVD VIDEO_TS na NAS NFSv3](screenshots/dvd01.png) | ![DVD ISO na NAS NFSv3](screenshots/dvd02.png) |
+
+| DVD-Video — Wybór tytułu, rozdziałów i podgląd ścieżek (`IFO`) | DVD-Video — `Maxi HUD` na płycie `VIDEO_TS` |
+| :---: | :---: |
+| ![Wybór filmu i rozdziałów DVD](screenshots/dvd03.png) | ![Maxi HUD na płycie DVD VIDEO_TS](screenshots/dvdmaxihud04.png) |
+
+| DVD-Video — `Maxi HUD` na obrazie `DVD ISO` |
+| :---: |
+| ![Maxi HUD na obrazie DVD ISO](screenshots/dvdmaxihud05.png) |
 
 | NAS (NFSv3) — Wykrywanie folderów `BDMV` z NAS | Blu-ray 4K UHD — Wybór tytułu / wersji montażowej (`.mpls`) i rozdziałów z `BDMV` |
 | :---: | :---: |
@@ -121,32 +133,21 @@ Przetestowano na: **Philips 65OLED806 (Android TV 11)**, **Philips 65PUS8536 (An
 
 ---
 
-## Co nowego w v3.5
+## Co nowego w v3.6
 
-* **Natywne odtwarzanie płyt Blu-ray 4K UHD / HD prosto z NAS (`NFSv3`) — foldery `BDMV` i obrazy `ISO` (`UDF 2.50`):**
-  * Wbudowany, bezdodatkowy parser systemu plików **`UDF 2.50`** (*Metadata Partition*, pliki wieloekstentowe i obrazy 90+ GB czytane bezpośrednio po NFSv3 bez rozpakowywania i montowania) oraz pełny inspektor struktury **`BDMV`** (`index.bdmv`, metadane tytułu `bdmt_*.xml`, playlisty `.mpls`, informacje o klipach `.clpi`, tabele **STN** i indeksy klatek kluczowych **`EP_map`**).
-  * Automatyczne rozpoznawanie folderów Blu-ray oraz obrazów `.iso` w przeglądarce **NAS (NFS)** z odznakami `[BDMV]` / `[BD ISO]`, dedykowanym oknem **wyboru tytułu / wersji montażowej (`.mpls`)** (np. *Theatrical Cut* vs *Director's Cut* z rozdzielczością, HDR/DV, liczbą segmentów, rozdziałów, ścieżek audio i napisów `PGS`) oraz **listą rozdziałów** umożliwiającą start od wybranej sceny lub wznowienie od ostatniej pozycji.
-  * Pełna obsługa płyt wielosegmentowych (**Seamless Branching**, np. *Alien 4K* — 31 segmentów `.m2ts`) zarówno w **ExoPlayer Media3** (`ConcatenatingMediaSource2` + `BdM2tsDataSource`), jak i w **LibVLC 3.6** (ciągły remux TS w `NfsHttpBridge` z zachowaniem pełnej tabeli PMT/STN).
-* **Dolby Vision Profil 7 → Profil 8.1 w locie na płytach Blu-ray (`ExoPlayer Media3`):**
-  * Natywny `BdTsPayloadReaderFactory` + **`BdDvMerger`** ekstrahuje w locie metadane RPU z wtórnego PID wideo `0x1015` (warstwa EL), konwertuje je z **Profilu 7 do Profilu 8.1** i łączy z warstwą bazową HEVC (`0x1011`), uruchamiając natywne **Dolby Vision** na telewizorach z obsługą DV (np. **Philips OLED**).
-  * Zakładka **`WIDEO (DV/HDR)`** działa także na płytach Blu-ray (`Auto` ↔ `Wymuś DV P7→P8.1` ↔ `Wymuś HDR10`), a na urządzeniach bez wsparcia DV (np. **NVIDIA Shield TV 2017**, **Xiaomi Mi Box 4K**) opcja wymuszania DV jest automatycznie blokowana i materiał odtwarza się jako czyste **`HDR10`** (z pominięciem PID `0x1015`).
-* **Pełna obsługa ścieżek audio Blu-ray, napisów `PGS` i natychmiastowego przewijania `EP_map`:**
-  * Rozdzielanie ścieżek BDAV **`Dolby TrueHD + AC-3 Core`** (`0x83`) na dwie niezależne ścieżki — w trybie **`Auto ARC`** odtwarzacz domyślnie startuje od **`AC3 Core 5.1`** (zero ciszy i błędów na połączeniu TV → ARC → amplituner), a w trybie **`HD Bitstream (eARC)`** wybiera pełne **`TrueHD 5.1 / 7.1 Atmos`** oraz **`DTS-HD MA`**. Ścieżki **DTS-HD MA** po ARC automatycznie grają jako **DTS 5.1**.
-  * Pełne wsparcie graficznych napisów **`PGS`** (filtrowanych dokładnie według tabeli STN wybranej playlisty `.mpls`) oraz błyskawiczne przewijanie i start z rozdziałów po tablicy **`EP_map`** bez skanowania gigabajtowych plików (z bezpośrednim `seekTo` przed `prepare()` w ExoPlayerze eliminującym podwójne otwieranie segmentu 0).
-* **Spójne tryby Audio (`Auto ARC` / `HD Bitstream eARC` / `PCM`), `Safe AFR` w ExoPlayerze i poprawki pod `Mi Box 4K`:**
-  * Ujednolicone 3 tryby wyjścia audio w menu **`AUDIO`** obu silników (**ExoPlayer Media3** i **LibVLC 3.6**) z własnym `buildAudioSink()` w `TvExoController` filtrującym formaty HBR w trybie ARC oraz automatycznym bezpiecznikiem błędów `AudioSink` / `AudioCodec`.
-  * **`Safe AFR` i Pre-AFR w `ExoPlayer Media3`:** dla płyt Blu-ray odświeżanie `Display.Mode` (`23.976 Hz`) przełącza się jeszcze przed otwarciem `AudioTrack`, a zmiana Hz podczas odtwarzania czeka na sygnał `ACTION_HDMI_AUDIO_PLUG`, eliminując błąd `AudioTrack write failed: -6` na **NVIDIA Shield TV 2017**, oraz normalizacja `Surface.setFrameRate` do standardowych kadencji.
-  * **Poprawki pod `Xiaomi Mi Box 4K` (`LibVLC`):** respektowanie jawnego EDID `PCM-only` (`edid_pcm_only`, bez wymuszania passthrough na telewizorach obsługujących wyłącznie PCM) oraz usunięcie pętli przełączania `Safe AFR` (`24.0 Hz` ↔ `23.976 Hz`) na plikach MKV z zachowaniem pozycji wznowienia.
-
-### Co oznacza prefiks `#` przy ścieżkach audio i napisach na Blu-ray?
-
-Na płytach Blu-ray tabela strumieni (**STN** w pliku `.mpls`) przechowuje wyłącznie **język, kodek i liczbę kanałów** — w przeciwieństwie do kontenerów MKV nie zawiera opisów tekstowych typu *„Main Mix”*, *„Commentary”*, *„Isolated Score”* ani *„Forced / SDH”*.
-
-Gdy płyta zawiera **wiele ścieżek o identycznych parametrach** (np. w *Alien 4K* dwie ścieżki `ENG • DTS-HD MA 5.1`, dwie `ENG • AC3 5.1` albo kilka zestawów napisów `ENG (PGS)` / `POL (PGS)` — pełne dialogi, wymuszone *Forced*, napisy dla niesłyszących *SDH* lub komentarz reżysera), aplikacja automatycznie dopisuje z przodu prefiks **`#N`** (np. `#1 ENG • DTS-HD MA 5.1`, `#2 ENG • DTS-HD MA 5.1`, `#13 ENG • AC3 5.1`, `#14 ENG • AC3 5.1`, `#1 POL (PGS)`, `#15 POL (PGS)`).
-
-* **`#N`** oznacza **numer porządkowy danej ścieżki w tabeli STN wybranej playlisty `.mpls` płyty Blu-ray** (liczony od `#1`).
-* Pozwala łatwo odróżnić i zapamiętać właściwą ścieżkę, gdy dwie lub więcej mają ten sam język i kodek (najczęściej **`#1`** to główna ścieżka filmu, a kolejne numery to alternatywne miksy, komentarze lub ścieżki z audiodeskrypcją; przy napisach najniższy numer to zazwyczaj pełne napisy dialogowe, a wyższe to napisy *Forced* lub komentarzowe).
-* Jeśli dana kombinacja (dla audio: *język + kodek + kanały*, dla napisów: *język*) występuje na płycie **tylko raz**, prefiks `#N` jest pomijany dla zachowania czytelności listy.
+* **Natywne odtwarzanie kopii płyt DVD-Video prosto z NAS (`NFSv3`) — foldery `VIDEO_TS` i obrazy `ISO` (`UDF 1.02` / `ISO-9660`):**
+  * Wbudowany parser **`DvdDiscInspector`** odczytujący `VIDEO_TS.IFO` i `VTS_xx_0.IFO` (`TT_SRPT`, `VTSI_MAT`, `VTS_PTT_SRPT`, `VTS_PGCI`, 16-kolorową paletę YCrCb `CLUT`) oraz automatyczne rozpoznawanie rodzaju płyty w obrazach `.iso` (`BDMV` vs `VIDEO_TS`) wraz z czytnikiem **ISO-9660** i **UDF 1.02**.
+  * Wspólne 3-zakładkowe okno płyty (**`TYTUŁY`**, **`ROZDZIAŁY`**, **`DANE PŁYTY / IFO`**) z automatycznym wyborem głównego tytułu, obsługą rozdziałów oraz zapamiętywaniem pozycji wznowienia.
+  * **Pełne odtwarzanie w obu silnikach (z napisami DVD `VobSub` i bez dropów):**
+    * **ExoPlayer Media3:** dedykowany ekstraktor **`DvdVobExtractor`** rozdzielający podstrumienie PES `0xBD` (`AC3`, `DTS`, `MP2`) z rekonstrukcją prezentacyjnego PTS klatek B (zero dropów na `MPEG-2`), dokładnym przewijaniem po komórkach PGC oraz **transkodowaniem napisów DVD `VobSub` → `PGS` w locie** (z paletą kolorów z IFO i ciasnym przycinaniem przezroczystych marginesów).
+    * **LibVLC 3.6:** remukser **`DvdTsVlcRemuxer`** w `NfsHttpBridge` generujący czysty 188-bajtowy strumień MPEG-TS (PAT/PMT + PCR + PTS/DTS + napisy PGS od sekundy `00:00:00`) na sprzętowym torze **`mediacodec-dr` + sprzętowa warstwa `subtitlesView`** (zero dropów i ścinania podczas wyświetlania napisów).
+* **Nowy tryb nakładki `Maxi HUD` dla wszystkich 5 skórek (bez kolizji z Infobarem):**
+  * Rozbudowany 2-kolumnowy panel diagnostyczny pod wykresem bitrate 120 s (dostępny w Ustawieniach jako `Maxi HUD` oraz pod długim przytrzymaniem pilota dla TV i NAS/VOD) z dynamicznym limitem wysokości dopasowanym do aktywnego stylu Infobaru (w tym `BIG Picon`, `ZZPicon`, `MetrixHD` i `Frameless Glass`).
+  * **Lewa kolumna:** szczegółowy kodek z profilem/poziomem, rozdzielczość i proporcje (`DAR`/`SAR`), dokładny FPS vs `@Hz` (AFR), pełna kolorymetria (`BT.2020`/`BT.709`, `PQ`/`HLG`/`SDR`, zakres, głębia bitowa, możliwości HDR telewizora), aktywny dekoder wideo i klatki wyrenderowane/zrzucone oraz dla płyt **Blu-ray / DVD** sekcja **`PŁYTA` / `WERSJE`** (wykrywanie alternatywnych montaży z różnicą czasu).
+  * **Prawa kolumna:** aktywne audio (MIME, kodek, kanały, `kHz`, `kbps`, język, Atmos), tor wyjściowy (`ARC`/`eARC`/`SW PCM` + dekoder + `AudioSink caps`) oraz lista wszystkich dostępnych ścieżek audio i napisów z wyróżnieniem aktualnie grającej (`►`).
+* **Poprawki audio SAT (`E-AC3 Atmos`) i przewijania nagrań `REC .ts`:**
+  * **Naprawiony passthrough `E-AC3 Atmos` (`ENCODING_E_AC3_JOC`) na kanałach SAT (np. HBO `ORYG qaa`):** rzeczywista sonda `AudioTrack` w `TvExoController` i `TvVlcController` wykrywa odrzucenie kodowania `18` przez AudioFlinger i przełącza strumień na czysty passthrough **`ENCODING_E_AC3 (6)`** (pełne DD 5.1 zamiast spadku na PCM/2.0 lub błędu `-38`).
+  * **Naprawione przewijanie nagrań `REC .ts` (HDD/NAS) strzałkami `◄ ► ▲ ▼`:** wyeliminowano wyścig wątku read-ahead na HTTP `.ts`, zwiększono okno szukania PCR dla VOD, dodano przekazywanie czasu trwania nagrania przed startem oraz awaryjny liniowy `SeekMap` (ExoPlayer) i fallback `setPosition()` (LibVLC).
 
 ---
 
@@ -240,11 +241,17 @@ Po wgraniu pliku przez ADB:
 - Dostępne wartości `base_skin`: `"classic_e2"`, `"modern_ott"`, `"compact_telemetry"`, `"picon_wall"`, `"frameless_glass"`.
 - Dostępne wartości `infobar.style`: `"auto"`, `"classic"`, `"compact"`, `"zzpicon"`, `"bigpicon"`, `"metrix"`, `"glass"`.
 - Dostępne wartości `infobar.picon_type`: `"picon"` (`220×132`), `"zzpicon"` (`400×170`), `"bigpicon"` (`400×240`).
-- Dostępne wartości `top_hud`: `"auto"`, `"off"`, `"on"`, `"mini"`, `"full"`.
+- Dostępne wartości `top_hud`: `"auto"`, `"off"`, `"on"`, `"mini"`, `"full"`, `"maxi"`.
 - Kolory można podawać w formacie `#RRGGBB` lub `#RRGGBBAA` (z kanałem przezroczystości).
 
 <details>
-<summary><strong>Historia wcześniejszych zmian (v1.0 – v3.4)</strong></summary>
+<summary><strong>Historia wcześniejszych zmian (v1.0 – v3.5)</strong></summary>
+
+### v3.5
+* **Natywne odtwarzanie płyt Blu-ray 4K UHD / HD prosto z NAS (`NFSv3`) — foldery `BDMV` i obrazy `ISO` (`UDF 2.50`):**
+  * Wbudowany parser systemu plików **`UDF 2.50`** (*Metadata Partition*, pliki wieloekstentowe i obrazy 90+ GB) oraz pełny inspektor struktury **`BDMV`** (`index.bdmv`, `bdmt_*.xml`, playlisty `.mpls`, `.clpi`, tabele **STN** i indeksy **`EP_map`**).
+  * Obsługa płyt wielosegmentowych (**Seamless Branching**) w **ExoPlayer Media3** (`ConcatenatingMediaSource2` + `BdM2tsDataSource`) i **LibVLC 3.6** (ciągły remux TS w `NfsHttpBridge`).
+  * **Dolby Vision Profil 7 → Profil 8.1** w locie na płytach Blu-ray (`BdDvMerger`), rozdzielone ścieżki **`TrueHD` + `AC3 Core`**, napisy graficzne **`PGS`**, natychmiastowe przewijanie po `EP_map`, spójne tryby audio (`Auto ARC` / `HD Bitstream eARC` / `PCM`), `Safe AFR` i Pre-AFR w ExoPlayerze oraz poprawki pod `Xiaomi Mi Box 4K` (EDID `PCM-only` i brak pętli AFR).
 
 ### v3.4
 * **Konwersja Dolby Vision Profil 7 → Profil 8.1 w locie (`ExoPlayer Media3`):**
@@ -378,17 +385,17 @@ Po wgraniu pliku przez ADB:
 
 ## Najważniejsze funkcje
 
-- **Natywny odtwarzacz Blu-ray 4K UHD / HD prosto z NAS (`BDMV` + `ISO UDF 2.50`)** — bezpośredni odczyt struktur `BDMV` i obrazów `.iso` (`UDF 2.50` Metadata Partition) po **NFSv3**, wybór wersji montażowej (`.mpls`) i rozdziałów, obsługa płyt wielosegmentowych (**Seamless Branching**), natychmiastowe przewijanie po **`EP_map`**, **Dolby Vision Profil 7 → Profil 8.1** w locie (`BdDvMerger`), napisy graficzne **`PGS`** oraz rozdzielone ścieżki **`TrueHD` + `AC3 Core`** i **`DTS-HD MA`**.
+- **Natywny odtwarzacz Blu-ray 4K UHD / HD (`BDMV` + `ISO UDF 2.50`) i DVD-Video (`VIDEO_TS` + `ISO UDF 1.02 / ISO-9660`) prosto z NAS** — bezpośredni odczyt struktur `BDMV`, `VIDEO_TS` i obrazów `.iso` po **NFSv3**, wspólne 3-zakładkowe okno wyboru tytułu/wersji montażowej i rozdziałów, obsługa płyt wielosegmentowych (**Seamless Branching**), natychmiastowe przewijanie po **`EP_map`** (BD) i komórkach PGC (DVD), **Dolby Vision Profil 7 → Profil 8.1** w locie, napisy graficzne **`PGS`** oraz **DVD `VobSub`** (w obu silnikach) i rozdzielone ścieżki **`TrueHD` + `AC3 Core`** oraz **`DTS-HD MA`**.
 - **Natywny klient NFSv3 — bezpośrednie odtwarzanie z serwera NAS** — własna implementacja ONC RPC v2 / NFSv3 w Javie z 6-krotnym potokowaniem TCP i pulą buforów Zero-GC (obsługująca płynnie pliki 4K UHD `100+ Mbps` zarówno w **ExoPlayer Media3**, jak i **LibVLC 3.6**), z przeglądarką katalogów NAS, zapamiętywaniem pozycji wznowienia oraz pingiem `NAS` w HUD.
 - **Dwuwarstwowy system skórek (5 stylów + własne `skin_user01–16.json`)** — natychmiastowe przełączanie między **`Classic E2 FHD`**, **`Modern OTT`**, **`Compact / Telemetry`**, **`Picon Wall`** oraz bezramkową **`Frameless Glass`** bez utraty płynności (60 FPS), z obsługą do 16 własnych plików motywów użytkownika (`skin_user.json` oraz `skin_user01–16.json`).
 - **6 niezależnych stylów Infobaru i obsługa ZZPikon (`400×170`) oraz BIG Pikon (`400×240`)** — wybór między **`Podstawowy (Classic E2)`**, **`Minimalny (Compact)`**, **`E2TV ZZPicon (400×170)`**, **`E2TV BIG Picon (400×240)`**, **`E2TV MetrixHD (Flat OSD)`** oraz **`E2TV Frameless Glass`** (z pikonami `220×132`, zzpikonami `400×170` lub BIG pikonami `400×240` w prostokątnej oprawie, zegarem `HH:MM:SS` z datą, paskiem odznak technicznych, konfigurowalnym czasem wyświetlania i dopasowanym HUD), z osobnymi katalogami i pamięcią podręczną (`picons_cache`, `zzpicons_cache`, `bigpicons_cache`).
-- **Pełny i Mini HUD z sygnałem SAT, transponderem, FTA/CA, pingiem i wykresem bitrate 120 s** — wybór stylu nakładki (*Pełny HUD* o szerokości dolnego Infobaru z odznakami `HDR`/`ATMOS`, buforem w `ms`, `Drop`, pingiem dekoderów `PODST`/`ZAPAS` oraz serwera `NAS`, sygnałem `SNR`/`AGC`/`BER` z kaskadą OpenWebif, parametrami transpondera z `lamedb`, żywą detekcją `| FTA |` / `| CA: ... |` z PMT + ECM oraz ujednoliconym wykresem 120 s w obu silnikach, albo kompaktowy *Mini HUD*) oraz szybkie włączanie i wyłączanie pilotem (`długie OK` / `INFO` / `h`).
+- **Maxi, Pełny i Mini HUD z sygnałem SAT, transponderem, FTA/CA, pingiem i wykresem bitrate 120 s** — trzy poziomy nakładki (*Maxi HUD* z dwukolumnową diagnostyką kodeków, kolorymetrii, wszystkich ścieżek audio/napisów oraz wersji płyty Blu-ray/DVD bez nachodzenia na Infobar; *Pełny HUD* z odznakami `HDR`/`ATMOS`, buforem w `ms`, `Drop`, pingiem `PODST`/`ZAPAS`/`NAS`, sygnałem `SNR`/`AGC`/`BER`, parametrami transpondera z `lamedb`, żywą detekcją `| FTA |` / `| CA: ... |` z PMT + ECM oraz wykresem 120 s; albo kompaktowy *Mini HUD*) oraz szybkie włączanie i wyłączanie pilotem (`długie OK` / `INFO` / `h`).
 - **Kontrola tunera, szybki zapping i Recall** — opcjonalne zapowanie tunera przed streamem (`/api/zap` dla odbiorników 1-głowicowych), autostart ostatniego kanału na pełnym ekranie, dyskretny mini-infobar przy przełączaniu `CH±`, zapping numeryczny (`1`–`9`), powrót na poprzedni kanał (`0` / `LAST_CH`) oraz konfigurowalna akcja długiego przytrzymania `OK`.
 - **Eksport i import ustawień i skórek (JSON / Kod QR / Serwer LAN)** — kopia zapasowa do pliku `enigma_backup.json` (w tym konfiguracja NAS NFSv3), tymczasowy serwer WWW z kodem QR do pobierania i wgrywania ustawień oraz skórek `skin_user01–16.json` (i paczek `enigma_skins_bundle.json`) z telefonu/PC oraz bezpośrednie klonowanie konfiguracji i skórek między telewizorami/boxami w sieci LAN.
-- **Przeglądarka nagrań (HDD / NAS) i Menedżer Timerów** — przeglądanie katalogów i wolnego miejsca na dysku dekodera, bezpośrednia zakładka udziałów NAS (NFSv3) z obsługą plików wideo oraz płyt **Blu-ray (`BDMV` / `ISO`)**, wyświetlanie pikon stacji przy nagraniach i timerach, odtwarzanie nagrań i plików VOD z zapamiętywaniem pozycji wznowienia, pauza i przewijanie (`±30 s` / `±5 min`), zarządzanie timerami, planowanie nagrań REC/ZAP z marginesami z poziomu EPG oraz szybkie przełączanie widoku między dekoderem podstawowym i zapasowym.
+- **Przeglądarka nagrań (HDD / NAS) i Menedżer Timerów** — przeglądanie katalogów i wolnego miejsca na dysku dekodera, bezpośrednia zakładka udziałów NAS (NFSv3) z obsługą plików wideo oraz płyt **Blu-ray (`BDMV` / `ISO`)** i **DVD (`VIDEO_TS` / `ISO`)**, wyświetlanie pikon stacji przy nagraniach i timerach, odtwarzanie nagrań i plików VOD z zapamiętywaniem pozycji wznowienia, pauza i przewijanie (`±30 s` / `±5 min`), zarządzanie timerami, planowanie nagrań REC/ZAP z marginesami z poziomu EPG oraz szybkie przełączanie widoku między dekoderem podstawowym i zapasowym.
 - **Dwa silniki wideo do wyboru (`LibVLC 3.6` oraz `ExoPlayer Media3 HW / Tunneled`)** — przełączane bezpośrednio z pilota w Ustawieniach, z dekoderem audio FFmpeg (AC3, E-AC3, DTS, TrueHD, MP2) oraz pełną obsługą passthrough HDMI/ARC/eARC (`Auto ARC`, `HD Bitstream`, `PCM`) i automatycznym wykrywaniem urządzeń PCM-only.
 - **Obsługa HDR10 / HDR10+ / HLG / Dolby Vision (P7 → P8.1) i Dolby Atmos** — natywna obsługa wszystkich formatów HDR z automatyczną konwersją **Dolby Vision Profil 7 → Profil 8.1** na TV Philips/MediaTek (zarówno dla MKV, jak i płyt Blu-ray `BDMV`/`ISO`), automatycznym fallbackiem do **HDR10** na sprzęcie bez DV (np. NVIDIA Shield TV 2017, Mi Box 4K), wyborem **`Auto` / `Wymuś DV` / `Wymuś HDR10`** (zakładka `WIDEO (DV/HDR)`) oraz wykrywaniem **Dolby Atmos** (`E-AC3 JOC` i `TrueHD Atmos`).
-- **Płynne odtwarzanie na `SurfaceView` i Auto Frame Rate (AFR / Safe AFR)** — bezpośredni tor wideo do sprzętowego kompozytora `SurfaceFlinger` (VSync), tryby `Wyłączony` / `Auto (50/60/24 Hz)` / `Wymuś 50 Hz (SAT/Sport)` z ochroną `Safe AFR` i Pre-AFR dla Blu-ray (`Display.Mode` na Shield TV / Mi Box 4K oraz `Surface.setFrameRate()` na Android TV 11+, np. Philips TV).
+- **Płynne odtwarzanie na `SurfaceView` i Auto Frame Rate (AFR / Safe AFR)** — bezpośredni tor wideo do sprzętowego kompozytora `SurfaceFlinger` (VSync), tryby `Wyłączony` / `Auto (50/60/24 Hz)` / `Wymuś 50 Hz (SAT/Sport)` z ochroną `Safe AFR` i Pre-AFR (`Display.Mode` na Shield TV / Mi Box 4K oraz `Surface.setFrameRate()` na Android TV 11+, np. Philips TV).
 - **Konwersja 25i → 50p (deinterlace) z ochroną 4K UHD** — cztery tryby do wyboru w Ustawieniach dla LibVLC (*Wyłączony*, *50p Yadif 2x*, *50p Linear*, *50p Bob*) zwiększające płynność kanałów z przeplotem (`1080i`), z automatycznym zachowaniem pełnego trybu `HW` dla kanałów 4K UHD.
 - **Trzy tryby sterowania pilotem** — *Android (domyślny)*, *Enigma2 (jak w dekoderze)* oraz *Własne (konfiguracja klawiszy)* z uczeniem przycisków pilota i zapisem ustawień.
 - **Dekoder zapasowy (Failover) z własną konfiguracją** — opcjonalny drugi tuner Enigma2 z niezależnymi portami (`OpenWebif`, `strumień`) i danymi logowania (`HTTP Basic Auth` + autoryzacja strumienia). Przy błędzie startu, zerwaniu strumienia w trakcie oglądania lub braku odpowiedzi dekodera podstawowego aplikacja automatycznie przełącza strumień (pełny ekran i PIP), ładowanie bukietów, pikon/zzpikon/BIG pikon oraz pełny przewodnik EPG na dekoder zapasowy.
@@ -400,7 +407,7 @@ Po wgraniu pliku przez ADB:
   - *Enigma2 (ostatni oglądany)* — po uruchomieniu odtwarza ostatni oglądany kanał, a przeglądanie listy i bukietów nie przerywa podglądu.
   - *Auto (podąża za kursorem)* — automatycznie uruchamia podgląd po krótkim postoju na wybranym kanale.
 - **Infobar w stylu Enigma2 (`OK`)** — pikona `220×132`, zzpikona `400×170` lub BIG pikona `400×240`, aktualna i następna audycja EPG z paskiem postępu i czasem do końca, zegar z datą oraz diagnostyka strumienia na żywo: rozdzielczość (`4K UHD` / `FHD` / `HD` / `SD`), proporcje, weryfikowany na bieżąco FPS, realne odświeżanie `@Hz`, kodek wideo, aktywna ścieżka audio, liczba ścieżek napisów, bieżący bitrate (`Mbps` / `0.0 Mbps`), zgubione klatki (`Drop`) oraz tryb dekodowania (`HW` / `DEINT 50p` / `EXO HW` / `EXO TUNNELED`).
-- **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub, Teletext, SRT/ASS/VobSub i **Blu-ray PGS** oraz możliwością ich wyłączenia.
+- **Wybór ścieżki Audio i Napisów z pilota** — natywna nakładka na pełnym ekranie z obsługą napisów DVB Sub, Teletext, SRT/ASS, **DVD VobSub** i **Blu-ray PGS** oraz możliwością ich wyłączenia.
 - **Pełny przewodnik EPG** — Pojedynczy EPG, Multi EPG dla całego bukietu, okresowe odświeżanie `now/next`, szczegółowy opis z wyszukiwaniem podobnych audycji oraz zdalne planowanie timerów nagrywania.
 - **Zarządzanie cache pikon i bezpieczne aktualizacje OTA z GitHuba** — osobne czyszczenie pamięci podręcznej pikon, zzpikon i BIG pikon z poziomu Ustawień i menu oraz sprawdzanie, pobieranie z weryfikacją TLS i SHA-256 i instalowanie nowych wersji bezpośrednio pilotem bez utraty ustawień.
 
@@ -423,19 +430,19 @@ Po wgraniu pliku przez ADB:
 | | `2× Wstecz` | Zamknięcie aplikacji |
 | **Pełny ekran (Live TV)** | `OK` (krótkie) | Pokaż / ukryj Infobar |
 | | **`OK` (przytrzymanie)** | Akcja z Ustawień (domyślnie: Włącz / Wyłącz wybrany HUD) |
-| | `INFO` / `h` | Włącz / Wyłącz wybrany HUD (Pełny lub Mini) |
+| | `INFO` / `h` | Włącz / Wyłącz wybrany HUD (Maxi, Pełny lub Mini) |
 | | `▲` / `▼` | Szybki zapping kanałów (z mini-infobarem) |
 | | `1`–`9` | Bezpośredni wybór numeru kanału |
 | | `0` / `LAST_CH` / `DEL` | Powrót na poprzedni kanał (Recall) |
 | | `◄` / `MENU` / `AUDIO` / `SUB` | Wybór ścieżki Audio i Napisów |
 | | `►` / `EPG` | Otwórz przewodnik EPG |
 | | `Wstecz` | Powrót do listy kanałów |
-| **Pełny ekran (Nagrania / NAS VOD / Blu-ray)** | `OK` | Pokaż / ukryj pasek postępu |
+| **Pełny ekran (Nagrania / NAS VOD / Blu-ray / DVD)** | `OK` | Pokaż / ukryj pasek postępu |
 | | `PLAY / PAUSE` | Pauza / wznowienie odtwarzania |
 | | `◄` / `►` | Przewijanie `-30 s` / `+30 s` |
 | | `▲` / `▼` | Przewijanie `+5 min` / `-5 min` |
-| | `AUDIO` / **Żółty** / `SUB` / `INFO` | Audio (`Auto ARC` / `HD eARC` / `PCM`), Napisy (`PGS`/`SRT`), Wideo (`DV`/`HDR10`), Włącz / Wyłącz HUD |
-| | `Wstecz` / `STOP` | Zapis pozycji wznowienia i powrót do listy nagrań / NAS / Blu-ray |
+| | `AUDIO` / **Żółty** / `SUB` / `INFO` | Audio (`Auto ARC` / `HD eARC` / `PCM`), Napisy (`PGS`/`VobSub`/`SRT`), Wideo (`DV`/`HDR10`), Włącz / Wyłącz HUD |
+| | `Wstecz` / `STOP` | Zapis pozycji wznowienia i powrót do listy nagrań / NAS / płyty |
 
 ### Tryb `Enigma2` (jak w dekoderze)
 
@@ -453,7 +460,7 @@ Po wgraniu pliku przez ADB:
 | | `2× Wstecz` | Zamknięcie aplikacji |
 | **Pełny ekran (Live TV)** | `OK` (krótkie) | Pokaż / ukryj Infobar |
 | | **`OK` (przytrzymanie)** | Akcja z Ustawień (domyślnie: Włącz / Wyłącz wybrany HUD) |
-| | `INFO` / `h` | Włącz / Wyłącz wybrany HUD (Pełny lub Mini) |
+| | `INFO` / `h` | Włącz / Wyłącz wybrany HUD (Maxi, Pełny lub Mini) |
 | | `▲` / `▼` / **Czerwony** / `Wstecz` | Powrót do listy kanałów |
 | | `◄` / `►` / `CH-` / `CH+` | Szybki zapping kanałów (z mini-infobarem) |
 | | `1`–`9` / `0` (`LAST_CH`) | Wybór numeru kanału / Powrót na poprzedni kanał (Recall) |
@@ -464,13 +471,13 @@ Po wgraniu pliku przez ADB:
 | | **Zielony** | Menu bukietów i ustawień |
 | | **Niebieski** | Odświeżenie listy kanałów |
 
-### Przeglądarka nagrań (HDD / NAS NFS / Blu-ray) i Timery
+### Przeglądarka nagrań (HDD / NAS NFS / Blu-ray / DVD) i Timery
 
 | Klawisze pilota | Akcja |
 |---|---|
-| `▲` / `▼` / `CH±` | Nawigacja po nagraniach / plikach NAS / katalogach / płytach Blu-ray / timerach |
+| `▲` / `▼` / `CH±` | Nawigacja po nagraniach / plikach NAS / katalogach / płytach Blu-ray i DVD / timerach |
 | `◄` / `►` | Przełączanie zakładek **NAGRANIA** ↔ **NAS (NFS)** ↔ **TIMERY** |
-| `OK` | Odtwórz nagranie lub plik NAS (z opcją wznowienia) / Otwórz katalog lub wybór tytułu i rozdziałów **Blu-ray (`BDMV` / `ISO`)** / Wł. lub Wył. timer |
+| `OK` | Odtwórz nagranie lub plik NAS (z opcją wznowienia) / Otwórz katalog lub wybór tytułu i rozdziałów **Blu-ray (`BDMV` / `ISO`)** / **DVD (`VIDEO_TS` / `ISO`)** / Wł. lub Wył. timer |
 | **Czerwony** | Usuń nagranie lub timer (z potwierdzeniem) |
 | **Zielony** | Zmień katalog nagrań (`/api/getlocations`) / Wyczyść zakończone timery |
 | **Żółty** | Przełącz aktywny dekoder (**Podstawowy ↔ Zapasowy**) |
@@ -528,14 +535,14 @@ Zaakceptuj na ekranie telewizora komunikat **Zezwolić na debugowanie USB?** (*Z
 
 ```bash
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.5-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.6-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
 #### Krok 2b: Instalacja z komputera Windows (ADB / Platform-Tools)
 
 1. Pobierz oficjalną paczkę **SDK Platform-Tools for Windows** ze strony Google: [platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip).
-2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.5-armeabi-v7a_arm64-v8a-debug.apk`.
+2. Rozpakuj archiwum do prostego katalogu, np. `C:\adb` (lub `C:\platform-tools`), i skopiuj do tego samego folderu pobrany plik `enigma2tv-3.6-armeabi-v7a_arm64-v8a-debug.apk`.
 3. Otwórz **Wiersz poleceń (`cmd`)** w tym folderze (w pasku adresu Eksploratora Windows wpisz `cmd` i naciśnij `Enter`).
 4. Połącz się z telewizorem:
 
@@ -548,7 +555,7 @@ adb connect <IP_TELEWIZORA>:5555
 
 ```cmd
 adb devices
-adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.5-armeabi-v7a_arm64-v8a-debug.apk
+adb -s <IP_TELEWIZORA>:5555 install -r enigma2tv-3.6-armeabi-v7a_arm64-v8a-debug.apk
 adb disconnect <IP_TELEWIZORA>:5555
 ```
 
